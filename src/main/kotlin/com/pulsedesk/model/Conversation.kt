@@ -21,5 +21,11 @@ data class Conversation(
     val category: ConversationCategory = ConversationCategory.ALL,
     val customerEmail: String = "",
     val customerPhone: String = "",
-    val planTier: String = "SME Basic"
+    val planTier: String = "SME Basic",
+    val isGroup: Boolean = false,
+    val groupCode: String = "",
+    val memberCount: Int = 1,
+    val members: List<String> = emptyList(),
+    val isSpam: Boolean = false,
+    val spamReason: String = ""
 )

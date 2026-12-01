@@ -1,0 +1,148 @@
+erDiagram
+    %% Entities (Collections) - PulseDesk SME System (MongoDB Atlas)
+
+    USERS ||--o{ CONVERSATIONS : mo_ho_tro_hoac_phu_trach
+    USERS ||--o{ MESSAGES : gui_tin_nhan
+    USERS ||--o{ CONSULTATION_MEMORY : dong_gop_hoac_phe_duyet
+    USERS ||--o{ CHATBOT_QUERY_LOG : thuc_hien_truy_van_ai
+    USERS ||--o{ INVOICE_REQUEST : lap_hoac_duyet_hoa_don
+
+    CONVERSATIONS ||--o{ MESSAGES : chua_tin_nhan
+    CONVERSATIONS ||--o{ CONSULTATION_MEMORY : chung_cat_tri_thuc
+    CONVERSATIONS ||--o{ INVOICE_REQUEST : phat_sinh_yeu_cau_hoa_don
+
+    MESSAGES ||--o| FILE_ATTACHMENT : dinh_kem_tep
+
+    CONSULTATION_MEMORY }o--o{ CHATBOT_QUERY_LOG : tham_chieu_rag_memory
+    KNOWLEDGE_BASE }o--o{ CHATBOT_QUERY_LOG : tham_chieu_rag_kb
+
+    USERS {
+        String userId PK
+        String email UK
+        String staffId
+        String fullName
+        String passwordHash
+        String role
+        Boolean active
+        String avatarUrl
+        Date createdAt
+        Date updatedAt
+    }
+
+    CONVERSATIONS {
+        String conversationId PK
+        String customerId FK
+        String assignedStaffId FK
+        String customerName
+        String customerEmail
+        String status
+        String lockState
+        String assignedRole
+        String assignedShiftCode
+        Number lockVersion
+        Boolean isGroup
+        String groupCode
+        Array memberIds
+        Boolean spam
+        String spamReason
+        Number spamScore
+        String spamMarkedBy
+        Date spamMarkedAt
+        Date lastMessageAt
+        Date createdAt
+        Date updatedAt
+    }
+
+    MESSAGES {
+        String messageId PK
+        String conversationId FK
+        String senderId FK
+        String senderName
+        String senderType
+        String content
+        Object attachment
+        Date timestamp
+    }
+
+    FILE_ATTACHMENT {
+        String attachmentId PK
+        String messageId FK
+        String fileName
+        String fileType
+        Number fileSizeBytes
+        String fileUrl
+        String sha256
+    }
+
+    CONSULTATION_MEMORY {
+        String memoryId PK
+        String contributorId FK
+        String sourceConversationId FK
+        String sourceMessageId FK
+        String canonicalQuestion
+        String verifiedAnswer
+        String category
+        String department
+        Array tags
+        String scope
+        String approvalStatus
+        Number version
+        String supersedesMemoryId
+        Boolean piiRedacted
+        Number reuseCount
+        Number helpfulCount
+        Number unhelpfulCount
+        String reviewedBy
+        Date reviewedAt
+        Date updatedAt
+    }
+
+    KNOWLEDGE_BASE {
+        String knowledgeId PK
+        String title
+        String content
+        String category
+        String source
+        Boolean internalOnly
+        Array tags
+        Array embeddingVector
+        Number viewCount
+        Number helpfulCount
+        Date createdAt
+        Date updatedAt
+    }
+
+    CHATBOT_QUERY_LOG {
+        String queryLogId PK
+        String userId FK
+        String userRole
+        String question
+        String answerPreview
+        Number confidenceScore
+        String routingDecision
+        Array matchedMemoryIds FK
+        Array matchedKbIds FK
+        String feedback
+        Date createdAt
+    }
+
+    INVOICE_REQUEST {
+        String invoiceRequestId PK
+        String conversationId FK
+        String requestedById FK
+        String approvedById FK
+        String orderCode
+        String buyerName
+        String taxCode
+        String buyerEmail
+        String itemSummary
+        Number subtotalVnd
+        Number vatPercent
+        Number vatAmountVnd
+        Number totalVnd
+        String status
+        String invoiceNumber
+        String pdfSha256
+        Date createdAt
+        Date updatedAt
+    }

@@ -1,7 +1,6 @@
 package com.pulsedesk.server.config;
 
-import com.mongodb.client.MongoClient;
-import org.bson.Document;
+import com.pulsedesk.server.service.DatabaseService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,7 +9,6 @@ import org.springframework.boot.autoconfigure.mongo.MongoClientSettingsBuilderCu
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
-import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.convert.DbRefResolver;
 import org.springframework.data.mongodb.core.convert.DefaultDbRefResolver;
 import org.springframework.data.mongodb.core.convert.DefaultMongoTypeMapper;
@@ -95,38 +93,29 @@ public class MongoConnectionConfig {
     }
 
     /**
-     * Startup Check: Ping trực tiếp đến MongoDB khi server vừa bật.
-     * Cung cấp thông báo lỗi chi tiết, thân thiện nếu MongoDB chưa được bật hoặc sai mật khẩu.
+     * Startup Check (Non-blocking): Ping bất đồng bộ đến MongoDB Atlas sau khi các cổng REST/TCP/UDP/RMI đã khởi động,
+     * đảm bảo ứng dụng không bị treo hoặc sập nếu Atlas tạm thời chặn IP hoặc mất mạng.
      */
     @Bean
-    public ApplicationRunner mongoStartupCheck(MongoTemplate mongoTemplate, MongoClient mongoClient) {
+    public ApplicationRunner mongoStartupCheck(DatabaseService databaseService) {
         return args -> {
             log.info("=================================================================");
-            log.info("🚀 PulseDesk MongoDB Connection Startup Verification...");
-            long startTime = System.currentTimeMillis();
-
-            try {
-                // Gửi lệnh ping tới database
-                Document pingResult = mongoTemplate.getDb().runCommand(new Document("ping", 1));
-                long latency = System.currentTimeMillis() - startTime;
-
-                String dbName = mongoTemplate.getDb().getName();
-                log.info("✅ KẾT NỐI MONGODB THÀNH CÔNG!");
-                log.info("   - Database: {}", dbName);
-                log.info("   - Độ trễ phản hồi (Latency): {} ms", latency);
-                log.info("   - Ping Status: {}", pingResult.get("ok"));
-                log.info("   - Ready for Real-Time TCP Socket & AI RAG operations.");
-                log.info("=================================================================");
-            } catch (Exception ex) {
-                log.error("❌ KẾT NỐI MONGODB THẤT BÀI!");
-                log.error("   - Lỗi chi tiết: {}", ex.getMessage());
-                log.warn("⚠️ HƯỚNG DẪN KHẮC PHỤC:");
-                log.warn("   1. Kiểm tra MongoDB Service đã khởi động chưa: `sudo systemctl status mongod` hoặc `docker ps`");
-                log.warn("   2. Kiểm tra chuỗi kết nối trong 'application.yml' hoặc biến môi trường 'MONGODB_URI'");
-                log.warn("   3. Khởi động nhanh MongoDB qua Docker nếu cần:");
-                log.warn("      docker run -d -p 27017:27017 --name pulsedesk-mongo mongo:latest");
-                log.info("=================================================================");
-            }
+            log.info("🚀 PulseDesk Backend Services Ready! Verifying MongoDB Atlas async...");
+            databaseService.pingAsync().whenComplete((result, ex) -> {
+                if (ex == null && result != null && result.success()) {
+                    log.info("✅ KẾT NỐI MONGODB ATLAS THÀNH CÔNG!");
+                    log.info("   - Database: {} | Latency: {} ms | Status: {}",
+                            result.databaseName(), result.latencyMs(), result.message());
+                    log.info("=================================================================");
+                } else {
+                    String reason = result != null ? result.message()
+                            : (ex != null ? ex.getMessage() : "Unknown error");
+                    log.warn("⚠️ MONGODB ATLAS TẠM CHƯA KẾT NỐI ĐƯỢC (Backend 8080/8888 vẫn đang chạy): {}", reason);
+                    log.warn("   -> Khắc phục: Thêm IP public hiện tại (hoặc 0.0.0.0/0 khi test) vào MongoDB Atlas > Network Access.");
+                    log.warn("   -> Có thể kiểm tra chuỗi kết nối MONGODB_URI trong 'server/src/main/resources/application.yml'.");
+                    log.info("=================================================================");
+                }
+            });
         };
     }
 }

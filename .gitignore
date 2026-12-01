@@ -3,6 +3,16 @@
 build/
 bin/
 
+# Local secrets & SQLite DB
+.env
+.env.local
+pulsedesk.db
+pulsedesk.db-wal
+pulsedesk.db-shm
+pulsedesk_*.db
+pulsedesk_*.db-wal
+pulsedesk_*.db-shm
+
 # IDE
 .idea/
 .vscode/

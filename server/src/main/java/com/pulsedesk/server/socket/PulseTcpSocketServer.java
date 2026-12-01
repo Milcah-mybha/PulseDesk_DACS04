@@ -2,11 +2,16 @@ package com.pulsedesk.server.socket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pulsedesk.server.ai.OrgKnowledgeInheritanceService;
+import com.pulsedesk.server.ai.SecureAiRagEngine;
 import com.pulsedesk.server.model.FileAttachmentInfo;
-import com.pulsedesk.server.model.KnowledgeBaseDocument;
 import com.pulsedesk.server.model.MessageDocument;
 import com.pulsedesk.server.model.SenderType;
+import com.pulsedesk.server.model.UserDocument;
+import com.pulsedesk.server.model.UserRole;
+import com.pulsedesk.server.security.*;
 import com.pulsedesk.server.service.DatabaseService;
+import com.pulsedesk.server.service.SupportShiftAndLockService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -25,10 +30,11 @@ import java.util.concurrent.*;
 
 /**
  * TCP Socket Server thời gian thực cho hệ thống PulseDesk (mặc định cổng 8888).
- * Tích hợp trực tiếp với MongoDB Atlas:
- * - Tự động lưu mọi tin nhắn gửi nhận vào Cloud.
- * - Broadcast tin nhắn hai chiều giữa Khách hàng và Nhân viên CSKH.
- * - Tự động kích hoạt AI RAG từ Knowledge Base trên MongoDB khi có câu hỏi mới.
+ * Tích hợp toàn diện các nguyên lý An Ninh Mạng:
+ * 1. Confidentiality: Trao đổi khóa phiên AES-256 qua khóa công khai RSA 2048-bit (chống Sniffing/MITM).
+ * 2. Authentication: Thách đố Nonce Challenge-Response (AP 3.1 / AP 4.0) chống Playback/Replay Attack.
+ * 3. Integrity & Non-repudiation: SHA-256 Checksum cho tệp tin, chữ ký số RSA cho phản hồi AI RAG.
+ * 4. Access Control & DoS Defense: Phân quyền vai trò RBAC và Bộ lọc Rate Limiter theo địa chỉ IP.
  */
 @Component
 public class PulseTcpSocketServer {
@@ -39,12 +45,56 @@ public class PulseTcpSocketServer {
     private int port;
 
     private final DatabaseService databaseService;
+    private final NonceChallengeManager nonceChallengeManager;
+    private final SecureAiRagEngine secureAiRagEngine;
+    private final RsaKeyManager rsaKeyManager;
+    private final SecuritySessionManager securitySessionManager;
+    private final RateLimiterFilter rateLimiterFilter;
+    private final SupportShiftAndLockService shiftAndLockService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private OrgKnowledgeInheritanceService orgKnowledgeService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApiSessionManager apiSessionManager;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MessageModerationService messageModerationService = new MessageModerationService();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SpamDetectionService spamDetectionService = new SpamDetectionService();
+
+    public void setApiSessionManager(ApiSessionManager apiSessionManager) {
+        this.apiSessionManager = apiSessionManager;
+    }
+
+    public MessageModerationService getMessageModerationService() {
+        if (messageModerationService == null) {
+            messageModerationService = new MessageModerationService();
+        }
+        return messageModerationService;
+    }
+
+    public void setMessageModerationService(MessageModerationService messageModerationService) {
+        this.messageModerationService = messageModerationService;
+    }
+
+    public SpamDetectionService getSpamDetectionService() {
+        if (spamDetectionService == null) {
+            spamDetectionService = new SpamDetectionService();
+        }
+        return spamDetectionService;
+    }
+
+    public void setSpamDetectionService(SpamDetectionService spamDetectionService) {
+        this.spamDetectionService = spamDetectionService;
+    }
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private ServerSocket serverSocket;
     private volatile boolean isRunning = false;
 
-    // Quản lý danh sách các client đang kết nối đồng thời (Thread-safe)
     private final Set<ClientHandler> activeClients = ConcurrentHashMap.newKeySet();
 
     private final ExecutorService clientExecutor = Executors.newCachedThreadPool(r -> {
@@ -55,8 +105,22 @@ public class PulseTcpSocketServer {
 
     private Thread serverAcceptThread;
 
-    public PulseTcpSocketServer(DatabaseService databaseService) {
+    public PulseTcpSocketServer(
+            DatabaseService databaseService,
+            NonceChallengeManager nonceChallengeManager,
+            SecureAiRagEngine secureAiRagEngine,
+            RsaKeyManager rsaKeyManager,
+            SecuritySessionManager securitySessionManager,
+            RateLimiterFilter rateLimiterFilter,
+            SupportShiftAndLockService shiftAndLockService
+    ) {
         this.databaseService = databaseService;
+        this.nonceChallengeManager = nonceChallengeManager;
+        this.secureAiRagEngine = secureAiRagEngine;
+        this.rsaKeyManager = rsaKeyManager;
+        this.securitySessionManager = securitySessionManager;
+        this.rateLimiterFilter = rateLimiterFilter;
+        this.shiftAndLockService = shiftAndLockService;
     }
 
     @PostConstruct
@@ -71,8 +135,8 @@ public class PulseTcpSocketServer {
             serverSocket = new ServerSocket(port);
             isRunning = true;
             log.info("⚡ PulseDesk Real-Time TCP Socket Server started on PORT: {}", port);
-            log.info("   - Protocol: Newline-Delimited JSON UTF-8");
-            log.info("   - Storage Engine: MongoDB Atlas Cloud (Live)");
+            log.info("   - Security Suites: RSA-2048 + AES-256-GCM + Nonce AP 4.0 + SHA-256 Signatures");
+            log.info("   - Network Defense: Rate Limiter + Role-Based Access Control + MongoDB Atlas");
 
             while (isRunning && !serverSocket.isClosed()) {
                 Socket clientSocket = serverSocket.accept();
@@ -98,32 +162,185 @@ public class PulseTcpSocketServer {
                 client.closeConnection();
             }
             activeClients.clear();
-            clientExecutor.shutdownNow();
+            clientExecutor.shutdown();
             log.info("PulseDesk TCP Socket Server đã dừng an toàn.");
-        } catch (Exception ex) {
-            log.warn("Lỗi khi dừng TCP Socket Server: {}", ex.getMessage());
+        } catch (Exception e) {
+            log.error("Lỗi dừng TCP Socket Server: {}", e.getMessage());
         }
     }
 
-    /**
-     * Broadcast tin nhắn tới tất cả client đang kết nối (trừ người gửi nếu cần).
-     */
-    public void broadcastJson(String jsonLine, ClientHandler excludeClient) {
+    public void broadcastJson(String json, ClientHandler sender) {
         for (ClientHandler client : activeClients) {
-            if (client != excludeClient) {
-                client.sendRaw(jsonLine);
+            if (client != sender) {
+                client.sendRaw(json);
             }
         }
     }
 
+    public void broadcastChatMessage(String json, String conversationId, ClientHandler sender) {
+        for (ClientHandler client : activeClients) {
+            if (client != sender && canClientReceiveConversation(client, conversationId)) {
+                client.sendRaw(json);
+            }
+        }
+    }
+
+    public void broadcastChatMessageFromHttp(MessageDocument savedMsg) {
+        if (savedMsg == null || savedMsg.getConversationId() == null) return;
+        try {
+            String convId = savedMsg.getConversationId();
+            boolean isCustomer = savedMsg.getSenderType() == SenderType.CUSTOMER;
+            String senderStr = switch (savedMsg.getSenderType()) {
+                case CUSTOMER -> "CUSTOMER";
+                case ADMIN -> "ADMIN";
+                default -> "AGENT";
+            };
+            String senderName = savedMsg.getSenderName() != null && !savedMsg.getSenderName().isBlank()
+                    ? savedMsg.getSenderName()
+                    : (isCustomer ? "Khách hàng" : "Nhân viên CSKH");
+            String customerFacingName = (!isCustomer && SupportShiftAndLockService.isSupportConversation(convId))
+                    ? SupportShiftAndLockService.CUSTOMER_FACING_SUPPORT_NAME
+                    : senderName;
+            Map<String, Object> outbound = new HashMap<>();
+            outbound.put("type", "CHAT_MESSAGE");
+            outbound.put("id", savedMsg.getId());
+            outbound.put("conversationId", convId);
+            outbound.put("senderId", savedMsg.getSenderId() != null ? savedMsg.getSenderId() : "");
+            outbound.put("senderName", senderName);
+            outbound.put("customerFacingName", customerFacingName);
+            outbound.put("internalSenderId", savedMsg.getSenderId() != null ? savedMsg.getSenderId() : "");
+            outbound.put("internalSenderName", senderName);
+            outbound.put("sender", senderStr);
+            outbound.put("message", savedMsg.getContent() != null ? savedMsg.getContent() : "");
+            outbound.put("timestamp", System.currentTimeMillis());
+            if (savedMsg.getAttachment() != null) {
+                var att = savedMsg.getAttachment();
+                Map<String, Object> attMap = new HashMap<>();
+                attMap.put("fileName", att.getFileName());
+                attMap.put("fileSizeBytes", att.getFileSizeBytes());
+                attMap.put("verificationHash", att.getSha256());
+                attMap.put("isVerified", true);
+                outbound.put("attachment", attMap);
+            }
+            broadcastChatMessage(objectMapper.writeValueAsString(outbound), convId, null);
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast HTTP message qua TCP: {}", e.getMessage());
+        }
+    }
+
+    private boolean canClientReceiveConversation(ClientHandler client, String conversationId) {
+        if (client == null || conversationId == null || conversationId.isBlank()) {
+            return false;
+        }
+        String rawRole = (!"GUEST".equalsIgnoreCase(client.authenticatedRole) && client.authenticatedRole != null)
+                ? client.authenticatedRole
+                : client.boundUserRole;
+        Optional<UserRole> roleOpt = UserRole.parseRole(rawRole);
+        if (roleOpt.isEmpty()) {
+            return false;
+        }
+        return ApiSessionManager.canAccessConversation(
+                roleOpt.get(),
+                client.authenticatedEmail,
+                client.boundUserKey,
+                client.authenticatedUserId,
+                conversationId
+        );
+    }
+
+    private boolean isStaffOrAdminClient(ClientHandler client) {
+        if (client == null) return false;
+        Optional<UserRole> roleOpt = UserRole.parseRole(client.authenticatedRole);
+        return roleOpt.map(r -> r == UserRole.STAFF || r == UserRole.ADMIN).orElse(false);
+    }
+
+    public void broadcastJsonAll(String json) {
+        for (ClientHandler client : activeClients) {
+            client.sendRaw(json);
+        }
+    }
+
+    public void broadcastConversationState(SupportShiftAndLockService.ConversationLockRecord lock) {
+        if (lock == null) return;
+        try {
+            Map<String, Object> packet = new HashMap<>();
+            packet.put("type", "CONVERSATION_STATE_CHANGED");
+            packet.put("conversationId", lock.conversationId());
+            packet.put("lock", shiftAndLockService.toLockMap(lock));
+            packet.put("timestamp", System.currentTimeMillis());
+            String payload = objectMapper.writeValueAsString(packet);
+            for (ClientHandler client : activeClients) {
+                if (canClientReceiveConversation(client, lock.conversationId())) {
+                    client.sendRaw(payload);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast CONVERSATION_STATE_CHANGED: {}", e.getMessage());
+        }
+    }
+
+    public void broadcastLockChanges(List<SupportShiftAndLockService.ConversationLockRecord> locks) {
+        if (locks == null) return;
+        for (var lock : locks) {
+            broadcastConversationState(lock);
+        }
+    }
+
+    public void broadcastShiftState(SupportShiftAndLockService.AgentShiftSession session) {
+        if (session == null) return;
+        try {
+            Map<String, Object> packet = new HashMap<>();
+            packet.put("type", "SHIFT_STATE_CHANGED");
+            packet.put("agent", shiftAndLockService.toSessionMap(session));
+            packet.put("timestamp", System.currentTimeMillis());
+            String payload = objectMapper.writeValueAsString(packet);
+            for (ClientHandler client : activeClients) {
+                if (isStaffOrAdminClient(client)) {
+                    client.sendRaw(payload);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast SHIFT_STATE_CHANGED: {}", e.getMessage());
+        }
+    }
+
+    public void broadcastSpamStatus(SpamDetectionService.SpamRecord record) {
+        if (record == null) return;
+        try {
+            Map<String, Object> packet = new HashMap<>();
+            packet.put("type", "SPAM_STATUS_UPDATE");
+            packet.put("conversationId", record.conversationId());
+            packet.put("spam", record.spam());
+            packet.put("reason", record.reason());
+            packet.put("spamScore", record.spamScore());
+            packet.put("markedBy", record.markedBy());
+            packet.put("timestamp", System.currentTimeMillis());
+            String payload = objectMapper.writeValueAsString(packet);
+            for (ClientHandler client : activeClients) {
+                if (isStaffOrAdminClient(client)) {
+                    client.sendRaw(payload);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast SPAM_STATUS_UPDATE: {}", e.getMessage());
+        }
+    }
+
     /**
-     * Lớp đại diện cho một phiên kết nối Client (Desktop App hoặc Web Client).
+     * Đại diện phiên kết nối TCP của từng Client.
      */
     public class ClientHandler implements Runnable {
         private final Socket socket;
         private BufferedReader reader;
         private PrintWriter writer;
         private String clientIp;
+        private String activeSessionId;
+        private volatile String authenticatedUserId;
+        private volatile String authenticatedEmail;
+        private volatile String authenticatedRole = "GUEST";
+        private volatile String boundUserKey;
+        private volatile String boundUserName;
+        private volatile String boundUserRole;
 
         public ClientHandler(Socket socket) {
             this.socket = socket;
@@ -133,16 +350,18 @@ public class PulseTcpSocketServer {
         public void run() {
             try {
                 clientIp = socket.getRemoteSocketAddress().toString();
-                log.info("🟢 Client kết nối thành công: {}", clientIp);
+                log.info("🟢 TCP Client kết nối: {}", clientIp);
 
                 reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
                 writer = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
 
-                // Gửi tin nhắn chào mừng (Welcome Packet)
+                // Gửi bản tin chào mừng & Đặc tả các cơ chế an ninh hỗ trợ
                 Map<String, Object> welcome = Map.of(
                         "type", "SYSTEM",
                         "sender", "SYSTEM",
-                        "message", "Connected to PulseDesk Server (MongoDB Atlas Live)",
+                        "message", "Connected to PulseDesk Server (Network Security Architecture Active)",
+                        "securitySuites", List.of("RSA_2048_EXCHANGE", "AES_256_GCM", "NONCE_AP4", "SHA256_DIGEST_SIGNATURE"),
+                        "serverRsaPublicKey", rsaKeyManager.getPublicKeyBase64(),
                         "timestamp", System.currentTimeMillis()
                 );
                 sendRaw(objectMapper.writeValueAsString(welcome));
@@ -157,104 +376,637 @@ public class PulseTcpSocketServer {
             } finally {
                 closeConnection();
                 activeClients.remove(this);
+                if (activeSessionId != null) {
+                    securitySessionManager.removeSession(activeSessionId);
+                }
+                if (boundUserKey != null && !"CUSTOMER".equalsIgnoreCase(boundUserRole)) {
+                    var offlineSession = shiftAndLockService.markAgentSocketClosed(boundUserKey);
+                    broadcastShiftState(offlineSession);
+                }
                 log.info("🔴 Client đã thoát: {} (Còn lại: {} clients)", clientIp, activeClients.size());
             }
         }
 
         private void handleIncomingPacket(String rawJson) {
             try {
+                // 1. Kiểm tra phòng vệ DoS (Rate Limiting Filter)
+                if (!rateLimiterFilter.allowGeneralRequest(clientIp)) {
+                    sendJson(Map.of("type", "RATE_LIMIT_EXCEEDED", "error", "Yêu cầu vượt quá ngưỡng lưu lượng an toàn!"));
+                    return;
+                }
+
                 JsonNode root = objectMapper.readTree(rawJson);
-                String convId = root.path("conversationId").asText("conv_1");
-                String senderStr = root.path("sender").asText("CUSTOMER");
-                String text = root.path("message").asText("");
-                String action = root.path("action").asText("MESSAGE");
+                String action = root.path("action").asText("MESSAGE").toUpperCase();
 
-                SenderType senderType = SenderType.CUSTOMER;
-                if ("AGENT".equalsIgnoreCase(senderStr) || "STAFF".equalsIgnoreCase(senderStr)) {
-                    senderType = SenderType.STAFF;
-                } else if ("ADMIN".equalsIgnoreCase(senderStr)) {
-                    senderType = SenderType.ADMIN;
-                }
-
-                log.info("📩 Nhận tin nhắn TCP [{}]: conv={}, sender={}, text='{}'",
-                        clientIp, convId, senderType, text);
-
-                // 1. Lưu tin nhắn trực tiếp vào MongoDB Atlas (Bất đồng bộ)
-                databaseService.saveIncomingMessageAsync(
-                        convId,
-                        senderType.name().toLowerCase() + "_client",
-                        senderType == SenderType.CUSTOMER ? "Customer" : "Staff Member",
-                        senderType,
-                        text,
-                        null
-                ).thenAccept(savedMsg -> {
-                    // 2. Broadcast tin nhắn tới các client khác
-                    try {
-                        Map<String, Object> outbound = Map.of(
-                                "id", savedMsg.getId(),
-                                "conversationId", convId,
-                                "sender", senderStr,
-                                "message", text,
-                                "timestamp", System.currentTimeMillis()
-                        );
-                        broadcastJson(objectMapper.writeValueAsString(outbound), this);
-                    } catch (Exception e) {
-                        log.error("Lỗi serialize broadcast: {}", e.getMessage());
+                // 2. Hỗ trợ bóc gỡ gói tin đã mã hóa phiên (Confidentiality / AES-256-GCM)
+                if ("SECURE_PAYLOAD".equals(action)) {
+                    String cipherText = root.path("cipherText").asText("");
+                    SecuritySessionManager.SecureSession session = securitySessionManager.getSession(activeSessionId);
+                    if (session == null) {
+                        sendJson(Map.of("type", "SECURITY_ERROR", "error", "Phiên bảo mật chưa được thiết lập khóa!"));
+                        return;
                     }
-                });
-
-                // 3. Nếu tin nhắn từ Khách hàng -> Tìm kiếm AI RAG từ Knowledge Base trên Atlas
-                if (senderType == SenderType.CUSTOMER && !text.isBlank()) {
-                    triggerAiRagSuggestion(convId, text);
+                    String decryptedJson = securitySessionManager.decryptPayload(session, cipherText);
+                    root = objectMapper.readTree(decryptedJson);
+                    action = root.path("action").asText("MESSAGE").toUpperCase();
                 }
 
+                switch (action) {
+                    case "GET_PUBLIC_KEY" -> handleGetPublicKey();
+                    case "EXCHANGE_SESSION_KEY" -> handleExchangeSessionKey(root);
+                    case "REQUEST_NONCE" -> handleNonceRequest(root);
+                    case "AUTH_LOGIN" -> handleTcpLogin(root);
+                    case "AUTH_TOKEN" -> handleAuthToken(root);
+                    case "FILE_TRANSFER" -> handleFileTransfer(root);
+                    case "AI_QUERY" -> handleAiQuery(root);
+                    case "GROUP_SYNC" -> handleGroupSync(root);
+                    case "SET_SHIFT_STATUS" -> handleSetShiftStatus(root);
+                    case "CLAIM_CONVERSATION" -> handleClaimConversation(root);
+                    case "RELEASE_CONVERSATION" -> handleReleaseConversation(root);
+                    case "TRANSFER_CONVERSATION" -> handleTransferConversation(root);
+                    case "RESOLVE_CONVERSATION" -> handleResolveConversation(root);
+                    case "CHAT_SEND", "MESSAGE" -> handleChatMessage(root);
+                    default -> handleChatMessage(root);
+                }
             } catch (Exception ex) {
-                log.warn("Lỗi phân tích JSON từ client: {} - Raw: {}", ex.getMessage(), rawJson);
+                log.warn("Lỗi phân tích gói tin từ client {}: {} - Raw: {}", clientIp, ex.getMessage(), rawJson);
             }
         }
 
-        private void triggerAiRagSuggestion(String convId, String userQuestion) {
-            databaseService.searchKnowledgeBaseAsync(userQuestion, 2)
-                    .thenAccept(kbList -> {
-                        if (!kbList.isEmpty()) {
-                            KnowledgeBaseDocument bestMatch = kbList.get(0);
-                            String suggestion = "AI Suggestion: " + bestMatch.getTitle();
-                            try {
-                                Map<String, Object> aiPacket = Map.of(
-                                        "type", "AI_SUGGESTION",
-                                        "conversationId", convId,
-                                        "sender", "AI_ASSISTANT",
-                                        "message", suggestion,
-                                        "source", bestMatch.getSource(),
-                                        "content", bestMatch.getContent(),
-                                        "timestamp", System.currentTimeMillis()
-                                );
-                                String aiJson = objectMapper.writeValueAsString(aiPacket);
-                                // Gửi gợi ý AI tới tất cả nhân viên tư vấn
-                                for (ClientHandler c : activeClients) {
-                                    c.sendRaw(aiJson);
-                                }
-                                log.info("💡 Đã gửi gợi ý AI RAG từ MongoDB: '{}'", bestMatch.getTitle());
-                            } catch (Exception e) {
-                                log.error("Lỗi gửi AI suggestion: {}", e.getMessage());
-                            }
-                        }
-                    });
+        // A. Cung cấp Public Key của Server (Bảo đảm tin cậy / KDC-CA model)
+        private void handleGetPublicKey() {
+            sendJson(Map.of(
+                    "type", "PUBLIC_KEY_RESPONSE",
+                    "publicKey", rsaKeyManager.getPublicKeyBase64(),
+                    "algorithm", "RSA-2048",
+                    "timestamp", System.currentTimeMillis()
+            ));
         }
 
-        public void sendRaw(String text) {
+        // B. Trao đổi khóa phiên đối xứng (Confidentiality: RSA Decrypt AES Key)
+        private void handleExchangeSessionKey(JsonNode root) {
             try {
-                if (writer != null) {
-                    writer.println(text);
+                String encryptedAesKey = root.path("encryptedAesKey").asText("");
+                byte[] rawAesKey = rsaKeyManager.decryptWithPrivateKey(encryptedAesKey);
+
+                if (rawAesKey.length != 32) {
+                    sendJson(Map.of("type", "KEY_EXCHANGE_ERROR", "error", "Khóa AES-256 không hợp lệ (yêu cầu đúng 256 bits)!"));
+                    return;
                 }
-            } catch (Exception ignored) {}
+
+                var session = securitySessionManager.registerSession(clientIp, rawAesKey);
+                this.activeSessionId = session.sessionId();
+
+                sendJson(Map.of(
+                        "type", "SESSION_KEY_ACK",
+                        "status", "ESTABLISHED",
+                        "sessionId", activeSessionId,
+                        "cipherSuite", "AES-256-GCM",
+                        "timestamp", System.currentTimeMillis()
+                ));
+                log.info("🔑 Trao đổi khóa phiên thành công cho Client [{}]. SessionId: {}", clientIp, activeSessionId);
+            } catch (Exception e) {
+                log.error("Lỗi trao đổi khóa phiên: {}", e.getMessage());
+                sendJson(Map.of("type", "KEY_EXCHANGE_ERROR", "error", "Giải mã khóa phiên thất bại!"));
+            }
+        }
+
+        // C. Cấp phát Nonce Challenge (Chống Replay Attack / AP 3.1 & AP 4.0)
+        private void handleNonceRequest(JsonNode root) {
+            if (!rateLimiterFilter.allowAuthRequest(clientIp)) {
+                sendJson(Map.of("type", "AUTH_ERROR", "error", "Thao tác xác thực quá thường xuyên, vui lòng đợi 1 phút!"));
+                return;
+            }
+
+            String identifier = root.path("identifier").asText("").trim();
+            String nonce = nonceChallengeManager.issueNonce(identifier.isEmpty() ? clientIp : identifier);
+            sendJson(Map.of(
+                    "type", "NONCE_CHALLENGE",
+                    "nonce", nonce,
+                    "ttlSeconds", 60,
+                    "timestamp", System.currentTimeMillis()
+            ));
+        }
+
+        // D. Xác thực định danh có kèm Nonce và phân quyền vai trò (RBAC)
+        private void handleTcpLogin(JsonNode root) {
+            String identifier = root.path("identifier").asText("").trim();
+            String password = root.path("password").asText("");
+            String nonce = root.path("nonce").asText("");
+            String expectedRole = root.path("expectedRole").asText(root.path("role").asText("")).trim();
+
+            // 1. Kiểm tra và hủy Nonce ngay lập tức (Single-use)
+            if (!nonceChallengeManager.validateAndConsumeNonce(nonce, identifier.isEmpty() ? clientIp : identifier)) {
+                sendJson(Map.of("type", "AUTH_RESPONSE", "status", "FAILED", "error", "Nonce không hợp lệ hoặc đã bị replay!"));
+                return;
+            }
+
+            // 2. Xác thực với MongoDB Atlas (mật khẩu đã băm BCrypt + Salt)
+            databaseService.authenticateAsync(identifier, password).thenAccept(userOpt -> {
+                if (userOpt.isPresent()) {
+                    UserDocument user = userOpt.get();
+                    String roleMismatchError = UserRole.validateExpectedRole(
+                            user.getRole(),
+                            user.getEmail(),
+                            expectedRole
+                    );
+                    if (roleMismatchError != null) {
+                        sendJson(Map.of(
+                                "type", "AUTH_RESPONSE",
+                                "status", "FAILED",
+                                "code", "ROLE_MISMATCH",
+                                "error", roleMismatchError
+                        ));
+                        return;
+                    }
+                    authenticatedUserId = user.getId();
+                    authenticatedEmail = user.getEmail();
+                    authenticatedRole = user.getRole().name();
+                    String canonicalId = (user.getEmail() != null && !user.getEmail().isBlank())
+                            ? user.getEmail()
+                            : user.getId();
+                    bindSessionIdentity(canonicalId, user.getFullName(), authenticatedRole);
+
+                    if (activeSessionId != null) {
+                        securitySessionManager.bindUserToSession(activeSessionId, user.getId(), user.getEmail(), authenticatedRole);
+                    }
+
+                    sendJson(Map.of(
+                            "type", "AUTH_RESPONSE",
+                            "status", "SUCCESS",
+                            "userId", user.getId(),
+                            "email", user.getEmail(),
+                            "fullName", user.getFullName(),
+                            "role", authenticatedRole,
+                            "sessionId", activeSessionId != null ? activeSessionId : ""
+                    ));
+                } else {
+                    sendJson(Map.of("type", "AUTH_RESPONSE", "status", "FAILED", "error", "Email hoặc mật khẩu không chính xác!"));
+                }
+            });
+        }
+
+        private void handleAuthToken(JsonNode root) {
+            if (apiSessionManager == null) {
+                sendJson(Map.of("type", "AUTH_ERROR", "error", "Dịch vụ xác thực token chưa sẵn sàng."));
+                return;
+            }
+            String token = root.path("token").asText("").trim();
+            var sessionOpt = apiSessionManager.resolveToken(token);
+            if (sessionOpt.isEmpty()) {
+                sendJson(Map.of("type", "AUTH_ERROR", "code", "UNAUTHORIZED", "error", "Token Socket không hợp lệ hoặc đã hết hạn."));
+                return;
+            }
+            var session = sessionOpt.get();
+            authenticatedUserId = session.userId();
+            authenticatedEmail = session.email();
+            authenticatedRole = session.role().name();
+            bindSessionIdentity(session.preferredSenderId(), session.preferredDisplayName(), authenticatedRole);
+            sendJson(Map.of(
+                    "type", "AUTH_TOKEN_OK",
+                    "status", "SUCCESS",
+                    "email", authenticatedEmail != null ? authenticatedEmail : "",
+                    "role", authenticatedRole
+            ));
+        }
+
+        private boolean requireAuthenticatedSocket() {
+            if (authenticatedRole == null || "GUEST".equalsIgnoreCase(authenticatedRole)) {
+                sendJson(Map.of(
+                        "type", "SECURITY_ERROR",
+                        "code", "UNAUTHORIZED",
+                        "error", "Phiên Socket chưa xác thực (cần AUTH_TOKEN hoặc AUTH_LOGIN)."
+                ));
+                return false;
+            }
+            return true;
+        }
+
+        private boolean requireStaffSocketRole() {
+            if (!requireAuthenticatedSocket()) return false;
+            if (!isStaffOrAdminClient(this)) {
+                sendJson(Map.of(
+                        "type", "SECURITY_ERROR",
+                        "code", "FORBIDDEN",
+                        "error", "Chỉ Nhân viên CSKH hoặc Quản trị viên mới được phép thực hiện thao tác này."
+                ));
+                return false;
+            }
+            return true;
+        }
+
+        private String resolvedSocketUserId() {
+            if (authenticatedEmail != null && !authenticatedEmail.isBlank()) return authenticatedEmail;
+            if (boundUserKey != null && !boundUserKey.isBlank()) return boundUserKey;
+            return authenticatedUserId != null ? authenticatedUserId : "";
+        }
+
+        // E. Truyền tệp tin kèm kiểm tra toàn vẹn SHA-256 (Message Integrity)
+        private void handleFileTransfer(JsonNode root) {
+            if (!requireAuthenticatedSocket()) return;
+            String convId = root.path("conversationId").asText("");
+            if (!canClientReceiveConversation(this, convId)) {
+                sendJson(Map.of("type", "SECURITY_ERROR", "code", "FORBIDDEN", "error", "Không có quyền gửi tệp vào hội thoại này."));
+                return;
+            }
+            String fileName = root.path("fileName").asText("file.bin");
+            String fileType = root.path("fileType").asText("application/octet-stream");
+            String expectedSha256 = root.path("sha256").asText("").toLowerCase();
+            String base64Content = root.path("content").asText("");
+
+            try {
+                byte[] fileBytes = Base64.getDecoder().decode(base64Content);
+                String actualSha256 = SecurityCryptoUtils.calculateSha256(fileBytes).toLowerCase();
+
+                if (!actualSha256.equals(expectedSha256)) {
+                    log.warn("🛡️ Integrity Breach: Tệp tin bị sai lệch SHA-256! Expected: {}, Actual: {}", expectedSha256, actualSha256);
+                    sendJson(Map.of(
+                            "type", "FILE_ERROR",
+                            "error", "Toàn vẹn tệp tin bị vi phạm! SHA-256 không khớp.",
+                            "expectedSha256", expectedSha256,
+                            "actualSha256", actualSha256
+                    ));
+                    return;
+                }
+
+                FileAttachmentInfo attachment = new FileAttachmentInfo(
+                        fileName,
+                        fileType,
+                        fileBytes.length,
+                        "/uploads/" + actualSha256 + "_" + fileName,
+                        actualSha256
+                );
+
+                SenderType senderType = "CUSTOMER".equalsIgnoreCase(authenticatedRole)
+                        ? SenderType.CUSTOMER
+                        : ("ADMIN".equalsIgnoreCase(authenticatedRole) ? SenderType.ADMIN : SenderType.STAFF);
+                String senderName = (boundUserName != null && !boundUserName.isBlank()) ? boundUserName : authenticatedRole;
+
+                databaseService.saveIncomingMessageAsync(
+                        convId,
+                        resolvedSocketUserId(),
+                        senderName,
+                        senderType,
+                        "[Đính kèm tệp tin: " + fileName + " (SHA-256 Checksum Verified)]",
+                        attachment
+                ).thenAccept(saved -> {
+                    sendJson(Map.of("type", "FILE_SUCCESS", "messageId", saved.getId(), "sha256", actualSha256));
+                    broadcastChatMessage(createJsonString(Map.of(
+                            "type", "FILE_ATTACHMENT",
+                            "conversationId", convId,
+                            "fileName", fileName,
+                            "sha256", actualSha256,
+                            "sizeBytes", fileBytes.length
+                    )), convId, this);
+                });
+
+            } catch (Exception e) {
+                sendJson(Map.of("type", "FILE_ERROR", "error", "Lỗi giải mã tệp tin: " + e.getMessage()));
+            }
+        }
+
+        // F. Luồng Chat AI RAG Bảo Mật: Prompt Injection Shield + Trích dẫn + Ký số Non-repudiation
+        private void handleAiQuery(JsonNode root) {
+            if (!requireAuthenticatedSocket()) return;
+            String question = root.path("question").asText("").trim();
+            String convId = root.path("conversationId").asText("conv_1");
+
+            var ragResult = secureAiRagEngine.processSecureRagQuery(question, authenticatedRole, authenticatedUserId);
+
+            Map<String, Object> aiPacket = new HashMap<>();
+            aiPacket.put("type", "AI_RESPONSE");
+            aiPacket.put("conversationId", convId);
+            aiPacket.put("answer", ragResult.answer());
+            aiPacket.put("citations", ragResult.citations());
+            aiPacket.put("isSecurityBlocked", ragResult.isSecurityBlocked());
+            aiPacket.put("sha256Digest", ragResult.sha256Digest());
+            aiPacket.put("digitalSignature", ragResult.digitalSignature());
+            aiPacket.put("timestamp", System.currentTimeMillis());
+
+            sendJson(aiPacket);
+        }
+
+        // G. Đồng bộ nhóm chat mới tạo giữa các Client đang trực tuyến
+        private void handleGroupSync(JsonNode root) {
+            if (!requireStaffSocketRole()) return;
+            try {
+                String groupId = root.path("id").asText("grp_" + System.currentTimeMillis());
+                Map<String, Object> outbound = new HashMap<>();
+                outbound.put("type", "GROUP_SYNC");
+                outbound.put("id", groupId);
+                outbound.put("customerName", root.path("customerName").asText("Nhóm mới"));
+                outbound.put("topic", root.path("topic").asText("Thảo luận nội bộ"));
+                outbound.put("groupCode", root.path("groupCode").asText(""));
+                outbound.put("memberCount", root.path("memberCount").asInt(2));
+                outbound.put("members", objectMapper.convertValue(root.path("members"), List.class));
+                outbound.put("senderId", resolvedSocketUserId());
+                outbound.put("senderName", (boundUserName != null && !boundUserName.isBlank()) ? boundUserName : root.path("senderName").asText("Quản trị viên"));
+                outbound.put("timestamp", System.currentTimeMillis());
+                broadcastChatMessage(objectMapper.writeValueAsString(outbound), groupId, this);
+            } catch (Exception e) {
+                log.warn("Lỗi đồng bộ nhóm: {}", e.getMessage());
+            }
+        }
+
+        // G2. Quản lý ca trực (Shift & On-Duty) và khóa hội thoại (Claim / Release / Transfer / Resolve)
+        private void bindSessionIdentity(String userId, String userName, String role) {
+            if (userId != null && !userId.isBlank()) {
+                this.boundUserKey = userId.trim();
+            }
+            if (userName != null && !userName.isBlank()) {
+                this.boundUserName = userName.trim();
+            }
+            if (role != null && !role.isBlank()) {
+                this.boundUserRole = role.trim().toUpperCase();
+            }
+        }
+
+        private void handleSetShiftStatus(JsonNode root) {
+            if (!requireStaffSocketRole()) return;
+            String userId = resolvedSocketUserId();
+            String internalName = (boundUserName != null && !boundUserName.isBlank()) ? boundUserName : userId;
+            String role = authenticatedRole;
+            String shiftCode = root.path("shiftCode").asText("CA_SANG");
+            var shiftStatus = SupportShiftAndLockService.ShiftStatus.fromString(root.path("shiftStatus").asText("ON_DUTY"));
+
+            var result = shiftAndLockService.setShiftStatus(userId, internalName, role, shiftCode, shiftStatus, true);
+            broadcastLockChanges(result.changedLocks());
+            shiftAndLockService.getAllAgentSessions().stream()
+                    .filter(s -> SupportShiftAndLockService.normalizeKey(s.userId())
+                            .equals(SupportShiftAndLockService.normalizeKey(userId)))
+                    .findFirst()
+                    .ifPresent(PulseTcpSocketServer.this::broadcastShiftState);
+        }
+
+        private void handleClaimConversation(JsonNode root) {
+            if (!requireStaffSocketRole()) return;
+            String convId = root.path("conversationId").asText("");
+            String userId = resolvedSocketUserId();
+            String internalName = (boundUserName != null && !boundUserName.isBlank()) ? boundUserName : userId;
+            String role = authenticatedRole;
+            String shiftCode = root.path("shiftCode").asText("CA_SANG");
+
+            var res = shiftAndLockService.claimConversation(convId, userId, internalName, role, shiftCode);
+            if (!res.success()) {
+                Map<String, Object> err = new HashMap<>();
+                err.put("type", "CONVERSATION_LOCKED_BY_OTHER");
+                err.put("code", res.code());
+                err.put("conversationId", convId);
+                err.put("message", res.message());
+                if (res.lockRecord() != null) {
+                    err.put("lock", shiftAndLockService.toLockMap(res.lockRecord()));
+                }
+                sendJson(err);
+                return;
+            }
+            broadcastLockChanges(res.changedLocks());
+        }
+
+        private void handleReleaseConversation(JsonNode root) {
+            if (!requireStaffSocketRole()) return;
+            String convId = root.path("conversationId").asText("");
+            String userId = resolvedSocketUserId();
+            var res = shiftAndLockService.releaseConversation(convId, userId);
+            if (!res.success()) {
+                Map<String, Object> err = new HashMap<>();
+                err.put("type", "CONVERSATION_LOCKED_BY_OTHER");
+                err.put("code", res.code());
+                err.put("conversationId", convId);
+                err.put("message", res.message());
+                if (res.lockRecord() != null) {
+                    err.put("lock", shiftAndLockService.toLockMap(res.lockRecord()));
+                }
+                sendJson(err);
+                return;
+            }
+            broadcastLockChanges(res.changedLocks());
+        }
+
+        private void handleTransferConversation(JsonNode root) {
+            if (!requireStaffSocketRole()) return;
+            String convId = root.path("conversationId").asText("");
+            String fromUserId = resolvedSocketUserId();
+            String targetUserId = root.path("targetUserId").asText("");
+            var res = shiftAndLockService.transferConversation(convId, fromUserId, targetUserId);
+            if (!res.success()) {
+                Map<String, Object> err = new HashMap<>();
+                err.put("type", "CONVERSATION_LOCKED_BY_OTHER");
+                err.put("code", res.code());
+                err.put("conversationId", convId);
+                err.put("message", res.message());
+                if (res.lockRecord() != null) {
+                    err.put("lock", shiftAndLockService.toLockMap(res.lockRecord()));
+                }
+                sendJson(err);
+                return;
+            }
+            broadcastLockChanges(res.changedLocks());
+        }
+
+        private void handleResolveConversation(JsonNode root) {
+            if (!requireStaffSocketRole()) return;
+            String convId = root.path("conversationId").asText("");
+            String userId = resolvedSocketUserId();
+            String role = authenticatedRole;
+            var res = shiftAndLockService.resolveConversation(convId, userId, role);
+            if (!res.success()) {
+                Map<String, Object> err = new HashMap<>();
+                err.put("type", "CONVERSATION_LOCKED_BY_OTHER");
+                err.put("code", res.code());
+                err.put("conversationId", convId);
+                err.put("message", res.message());
+                sendJson(err);
+                return;
+            }
+            broadcastLockChanges(res.changedLocks());
+            if (orgKnowledgeService != null) {
+                String resolverName = boundUserName != null && !boundUserName.isBlank() ? boundUserName : userId;
+                orgKnowledgeService.distillFromConversationAsync(convId, userId, resolverName, role);
+            }
+        }
+
+        // H. Tin nhắn trao đổi chat & tệp đính kèm thực tế giữa nhiều người dùng (kèm kiểm tra khóa hội thoại)
+        private void handleChatMessage(JsonNode root) {
+            if (!requireAuthenticatedSocket()) return;
+            String convId = root.path("conversationId").asText("");
+            if (!canClientReceiveConversation(this, convId)) {
+                sendJson(Map.of(
+                        "type", "SECURITY_ERROR",
+                        "code", "FORBIDDEN",
+                        "conversationId", convId,
+                        "error", "Bạn không có quyền gửi tin nhắn vào cuộc hội thoại này."
+                ));
+                return;
+            }
+
+            String clientMessageId = root.path("id").asText("").trim();
+            boolean isCustomerSender = "CUSTOMER".equalsIgnoreCase(authenticatedRole);
+            String senderId = resolvedSocketUserId();
+            String requestedName = root.path("senderName").asText("").trim();
+            String senderName = (!isCustomerSender && !requestedName.isBlank())
+                    ? requestedName
+                    : ((boundUserName != null && !boundUserName.isBlank())
+                    ? boundUserName
+                    : (isCustomerSender ? "Khách hàng" : "Nhân viên CSKH"));
+            String senderStr = isCustomerSender
+                    ? "CUSTOMER"
+                    : ("ADMIN".equalsIgnoreCase(authenticatedRole) ? "ADMIN" : "AGENT");
+            String senderAvatar = root.path("senderAvatar").asText("");
+            String shiftCode = root.path("shiftCode").asText("CA_SANG");
+            String rawText = root.path("message").asText("");
+            String text = rawText.isBlank() ? "" : rawText.trim();
+
+            UserRole socketUserRole = UserRole.parseRole(authenticatedRole).orElse(UserRole.CUSTOMER);
+            var moderation = getMessageModerationService().evaluateOutgoingMessage(text, socketUserRole, convId);
+            if (!moderation.allowed()) {
+                log.warn("🛡️ Chặn tin nhắn thiếu chuẩn mực từ [{}] tại [{}]: {}", senderId, convId, moderation.matchedTerms());
+                Map<String, Object> blocked = new HashMap<>();
+                blocked.put("type", "MESSAGE_MODERATION_BLOCKED");
+                blocked.put("code", moderation.code());
+                blocked.put("conversationId", convId);
+                blocked.put("message", moderation.message());
+                blocked.put("matchedTerms", moderation.matchedTerms());
+                blocked.put("politeSuggestion", moderation.politeSuggestion());
+                sendJson(blocked);
+                return;
+            }
+            text = moderation.processedContent();
+
+            var spamCheck = getSpamDetectionService().evaluateIncomingMessage(convId, senderId, socketUserRole, text);
+            if (spamCheck.blocked()) {
+                log.warn("🚫 Chặn tin nhắn Spam từ [{}] tại [{}]: {}", senderId, convId, spamCheck.reason());
+                Map<String, Object> spamBlocked = new HashMap<>();
+                spamBlocked.put("type", "SPAM_BLOCKED");
+                spamBlocked.put("code", spamCheck.code());
+                spamBlocked.put("conversationId", convId);
+                spamBlocked.put("reason", spamCheck.reason());
+                spamBlocked.put("message", spamCheck.userMessage());
+                spamBlocked.put("retryAfterSeconds", spamCheck.retryAfterSeconds());
+                spamBlocked.put("movedToSpam", spamCheck.conversationInSpam());
+                sendJson(spamBlocked);
+                getSpamDetectionService().getSpamRecord(convId).ifPresent(PulseTcpSocketServer.this::broadcastSpamStatus);
+                return;
+            }
+
+            var lockCheck = shiftAndLockService.validateAndAcquireForSend(
+                    convId,
+                    isCustomerSender,
+                    senderId,
+                    senderName,
+                    authenticatedRole,
+                    shiftCode
+            );
+            if (!lockCheck.success()) {
+                Map<String, Object> err = new HashMap<>();
+                err.put("type", "CONVERSATION_LOCKED_BY_OTHER");
+                err.put("code", lockCheck.code());
+                err.put("conversationId", convId);
+                err.put("message", lockCheck.message());
+                if (lockCheck.lockRecord() != null) {
+                    err.put("lock", shiftAndLockService.toLockMap(lockCheck.lockRecord()));
+                }
+                sendJson(err);
+                return;
+            }
+            broadcastLockChanges(lockCheck.changedLocks());
+
+            SenderType senderType = isCustomerSender
+                    ? SenderType.CUSTOMER
+                    : ("ADMIN".equalsIgnoreCase(authenticatedRole) ? SenderType.ADMIN : SenderType.STAFF);
+
+            String customerFacingName = (!isCustomerSender && SupportShiftAndLockService.isSupportConversation(convId))
+                    ? SupportShiftAndLockService.CUSTOMER_FACING_SUPPORT_NAME
+                    : senderName;
+
+            FileAttachmentInfo attachmentInfo = null;
+            JsonNode attNode = root.path("attachment");
+            Map<String, Object> attachmentMap = null;
+            if (!attNode.isMissingNode() && !attNode.isNull()) {
+                String fileId = attNode.path("fileId").asText("");
+                String fileName = attNode.path("fileName").asText("file.bin");
+                String fileSize = attNode.path("fileSize").asText("0 B");
+                long fileSizeBytes = attNode.path("fileSizeBytes").asLong(0L);
+                String hash = attNode.path("verificationHash").asText("");
+                boolean isVerified = attNode.path("isVerified").asBoolean(true);
+                attachmentInfo = new FileAttachmentInfo(
+                        fileName,
+                        "application/octet-stream",
+                        fileSizeBytes,
+                        "/files/" + fileId,
+                        hash
+                );
+                attachmentMap = new HashMap<>();
+                attachmentMap.put("fileId", fileId);
+                attachmentMap.put("fileName", fileName);
+                attachmentMap.put("fileSize", fileSize);
+                attachmentMap.put("fileSizeBytes", fileSizeBytes);
+                attachmentMap.put("verificationHash", hash);
+                attachmentMap.put("isVerified", isVerified);
+            }
+
+            final Map<String, Object> finalAttachmentMap = attachmentMap;
+            final String finalText = text;
+            databaseService.saveIncomingMessageAsync(
+                    clientMessageId,
+                    convId,
+                    senderId,
+                    senderName,
+                    senderType,
+                    finalText,
+                    attachmentInfo
+            ).thenAccept(savedMsg -> {
+                try {
+                    Map<String, Object> outbound = new HashMap<>();
+                    outbound.put("type", "CHAT_MESSAGE");
+                    outbound.put("id", savedMsg.getId());
+                    outbound.put("conversationId", convId);
+                    outbound.put("senderId", senderId);
+                    outbound.put("senderName", senderName);
+                    outbound.put("customerFacingName", customerFacingName);
+                    outbound.put("internalSenderId", senderId);
+                    outbound.put("internalSenderName", senderName);
+                    outbound.put("shiftCode", shiftCode);
+                    outbound.put("senderAvatar", senderAvatar);
+                    outbound.put("sender", senderStr);
+                    outbound.put("message", finalText);
+                    outbound.put("timestamp", System.currentTimeMillis());
+                    if (finalAttachmentMap != null) {
+                        outbound.put("attachment", finalAttachmentMap);
+                    }
+                    broadcastChatMessage(objectMapper.writeValueAsString(outbound), convId, this);
+                } catch (Exception e) {
+                    log.error("Lỗi serialize broadcast: {}", e.getMessage());
+                }
+            });
+        }
+
+        private void sendJson(Map<String, Object> data) {
+            try {
+                sendRaw(objectMapper.writeValueAsString(data));
+            } catch (Exception e) {
+                log.error("Lỗi ghi JSON ra socket: {}", e.getMessage());
+            }
+        }
+
+        public synchronized void sendRaw(String raw) {
+            if (writer != null) {
+                writer.println(raw);
+            }
+        }
+
+        private String createJsonString(Map<String, Object> map) {
+            try {
+                return objectMapper.writeValueAsString(map);
+            } catch (Exception e) {
+                return "{}";
+            }
         }
 
         public void closeConnection() {
             try {
+                if (socket != null && !socket.isClosed()) socket.close();
                 if (reader != null) reader.close();
                 if (writer != null) writer.close();
-                if (socket != null && !socket.isClosed()) socket.close();
             } catch (Exception ignored) {}
         }
     }

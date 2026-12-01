@@ -18,6 +18,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.security:spring-security-crypto")
+    implementation("org.json:json:20240303")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
 }

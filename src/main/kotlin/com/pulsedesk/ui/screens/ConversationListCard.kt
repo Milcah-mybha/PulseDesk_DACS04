@@ -6,10 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -21,6 +17,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pulsedesk.model.Conversation
+import com.pulsedesk.model.ConversationLockStateDto
+import com.pulsedesk.model.TicketLockState
+import com.pulsedesk.model.isSupportConversation
+import com.pulsedesk.network.PulseAuthApiClient
+import com.pulsedesk.ui.components.UserAvatarBadge
 import com.pulsedesk.ui.theme.*
 
 @Composable
@@ -28,69 +29,130 @@ fun ConversationListCard(
     conversation: Conversation,
     isSelected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    peerAvatarSpec: String = "",
+    lockState: ConversationLockStateDto? = null,
+    currentStaffIdentity: String = "",
+    showSupportLockBadge: Boolean = false
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
-                if (isSelected) Color(0x2800E5BC) else Color(0x14FFFFFF)
+                if (isSelected) Color(0xFFE0F2FE) else Color(0xFFF8FAFC)
             )
             .border(
-                width = if (isSelected) 1.5.dp else 0.8.dp,
-                color = if (isSelected) NeonCyan else Color.White.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(18.dp)
+                width = if (isSelected) 1.5.dp else 1.dp,
+                color = if (isSelected) NeonCyan else Color(0xFFE2E8F0),
+                shape = RoundedCornerShape(14.dp)
             )
             .clickable(
                 role = androidx.compose.ui.semantics.Role.Button,
                 onClick = onClick
             )
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Avatar hình người outline tròn kính mờ
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x22FFFFFF))
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Person,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
+            val resolvedAvatarSpec = peerAvatarSpec.ifBlank {
+                if (conversation.avatarInitials.isNotBlank()) {
+                    "preset:${conversation.avatarColorIndex}:${conversation.avatarInitials}"
+                } else {
+                    ""
+                }
             }
+            UserAvatarBadge(
+                avatarSpec = resolvedAvatarSpec,
+                fallbackName = conversation.customerName,
+                size = 40.dp,
+                borderColor = when {
+                    isSelected -> NeonCyan
+                    conversation.isOnline -> NeonTeal.copy(alpha = 0.7f)
+                    else -> Color(0xFFCBD5E1)
+                }
+            )
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
-            // Thông tin hội thoại
+            // Thông tin hội thoại (tối đa 3 dòng gọn gàng)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = conversation.customerName,
                     color = TextWhite,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = conversation.topic,
-                    color = TextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
+                if (conversation.isSpam) {
+                    val spamLabel = if (conversation.spamReason.isNotBlank()) {
+                        "🚫 Spam · ${conversation.spamReason}"
+                    } else {
+                        "🚫 Spam"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(StatusError.copy(alpha = 0.14f))
+                            .border(0.6.dp, StatusError.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = spamLabel,
+                            color = StatusError,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (showSupportLockBadge && isSupportConversation(conversation.id)) {
+                    val effectiveState = lockState?.state ?: TicketLockState.WAITING
+                    val handlerName = lockState?.assignedInternalName?.takeIf { it.isNotBlank() }
+                    val isMine = effectiveState == TicketLockState.ASSIGNED &&
+                        (PulseAuthApiClient.isSameAccount(lockState?.assignedUserId.orEmpty(), currentStaffIdentity) ||
+                            PulseAuthApiClient.isSameAccount(lockState?.assignedInternalName.orEmpty(), currentStaffIdentity))
+                    val (badgeText, badgeColor) = when {
+                        effectiveState == TicketLockState.RESOLVED ->
+                            (if (handlerName != null) "✅ Đã xử lý: $handlerName" else "✅ Đã xử lý") to NeonGreen
+                        isMine -> "🟢 Bạn đang xử lý" to NeonTeal
+                        effectiveState == TicketLockState.ASSIGNED ->
+                            "🔒 ${handlerName ?: "Người khác"} đang xử lý" to StatusError
+                        else -> "⏳ Chờ tiếp nhận" to AmberVip
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(badgeColor.copy(alpha = 0.14f))
+                            .border(0.6.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = badgeText,
+                            color = badgeColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Text(
+                        text = conversation.topic,
+                        color = TextMuted,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = conversation.lastMessage,
                     color = TextDim,
@@ -102,17 +164,17 @@ fun ConversationListCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Thời gian & Icon bong bóng chat phát sáng màu xanh ngọc
+            // Thời gian & Huy hiệu số tin chưa đọc (chỉ hiện khi có tin chưa đọc)
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.height(48.dp)
+                modifier = Modifier.heightIn(min = 42.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (conversation.isOnline) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(NeonGreen)
                         )
@@ -121,25 +183,26 @@ fun ConversationListCard(
                     Text(
                         text = conversation.timestamp,
                         color = TextDim,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Normal
                     )
                 }
 
-                // Icon chat bubble màu xanh ngọc phát sáng
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x2000E5BC)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = "Chat",
-                        tint = NeonTeal,
-                        modifier = Modifier.size(13.dp)
-                    )
+                if (conversation.unreadCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(NeonCyan)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (conversation.unreadCount > 99) "99+" else conversation.unreadCount.toString(),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

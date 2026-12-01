@@ -4,15 +4,15 @@ server:
 spring:
   application:
     name: pulsedesk-server
+  config:
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
 
   data:
     mongodb:
-      # Kết nối trực tiếp tới MongoDB Atlas Cluster0 của PulseDesk
-      # Kết nối trực tiếp tới MongoDB Atlas Cluster0 của PulseDesk
-      uri: ${MONGODB_URI:mongodb+srv://buihamy2006_db_user:RSFXUkFgsrW3oeCH@cluster0.0bo9ldx.mongodb.net/pulsedesk?authSource=admin&retryWrites=true&w=majority}
+      uri: ${MONGODB_URI:}
       database: ${MONGODB_DATABASE:pulsedesk}
-      # Tự động tạo index theo khai báo @Indexed và @CompoundIndex trong Document
-      auto-index-creation: true
+      # Không tự tạo index khi Spring khởi động để backend vẫn chạy dù MongoDB Atlas tạm mất kết nối hoặc chưa mở IP
+      auto-index-creation: false
 
 pulsedesk:
   mongodb:
@@ -27,6 +27,20 @@ pulsedesk:
   tcp-server:
     port: ${TCP_SERVER_PORT:8888}
     worker-threads: ${TCP_WORKER_THREADS:16}
+    protocol-port: ${TCP_PROTOCOL_PORT:8887}
+
+  udp-server:
+    port: ${UDP_SERVER_PORT:8889}
+
+  rmi:
+    port: ${RMI_PORT:1099}
+
+  ai:
+    gemini:
+      api-key: ${GEMINI_API_KEY:}
+      model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+      embedding-model: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}
+      temperature: 0.2
 
 # Cấu hình Spring Boot Actuator Health Check
 management:

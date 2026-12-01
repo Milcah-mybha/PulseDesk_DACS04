@@ -2,29 +2,29 @@ package com.pulsedesk.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val BgNavy = Color(0xFF070B14)
-val BgDeepBlue = Color(0xFF0A1128)
-val BgPurple = Color(0xFF140727)
-val BgTeal = Color(0xFF041C24)
+val BgNavy = Color(0xFFF3F8FB)
+val BgDeepBlue = Color(0xFFEAF6F8)
+val BgPurple = Color(0xFFF6F2FA)
+val BgTeal = Color(0xFFE8F8F3)
 
-val NeonCyan = Color(0xFF00F0FF)
-val NeonTeal = Color(0xFF00E5BC)
-val NeonPurple = Color(0xFF9D4EDD)
-val NeonPink = Color(0xFFFF007F)
-val NeonGreen = Color(0xFF00FF88)
-val AmberVip = Color(0xFFFFB703)
+val NeonCyan = Color(0xFF0284C7)
+val NeonTeal = Color(0xFF0D9488)
+val NeonPurple = Color(0xFF7C3AED)
+val NeonPink = Color(0xFFE11D48)
+val NeonGreen = Color(0xFF16A34A)
+val AmberVip = Color(0xFFD97706)
 
-val GlassSurface = Color(0xFF162038)
-val GlassSurfaceLight = Color(0xFF223055)
-val GlassHighlight = Color(0x55FFFFFF)
-val GlassBorder = Color(0x30FFFFFF)
-val GlassBorderCyan = Color(0x4500F0FF)
-val GlassShadow = Color(0x40000000)
+val GlassSurface = Color(0xFFFFFFFF)
+val GlassSurfaceLight = Color(0xFFF1F5F9)
+val GlassHighlight = Color(0xFFE2E8F0)
+val GlassBorder = Color(0xFFCBD5E1)
+val GlassBorderCyan = Color(0xFF7DD3FC)
+val GlassShadow = Color(0x180F172A)
 
-val TextWhite = Color(0xFFF8FAFC)
-val TextMuted = Color(0xFFCBD5E1)
-val TextDim = Color(0xFF94A3B8) // Cải thiện độ tương phản trên nền tối (WCAG AA compliant)
-val StatusError = Color(0xFFFF4D4F)
+val TextWhite = Color(0xFF0F172A)
+val TextMuted = Color(0xFF334155)
+val TextDim = Color(0xFF64748B) // Cải thiện độ tương phản chuẩn WCAG AA trên nền sáng
+val StatusError = Color(0xFFDC2626)
 val StatusOffline = Color(0xFF64748B)
 
 val AvatarColors = listOf(

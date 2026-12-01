@@ -1,19 +1,22 @@
 package com.pulsedesk.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,33 +30,34 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pulsedesk.network.BackendStatus
+import com.pulsedesk.network.EmbeddedServerManager
 import com.pulsedesk.ui.components.glassmorphism
 import com.pulsedesk.ui.theme.*
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
     initialHost: String = "127.0.0.1",
     initialPort: String = "8888",
-    initialAgentName: String = "Nguyễn CSKH (Agent #01)",
-    onSaveSettings: (host: String, port: String, name: String) -> Unit = { _, _, _ -> },
+    isAdmin: Boolean = true,
+    isTcpOnline: Boolean = true,
+    onSaveSettings: (host: String, port: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var serverHost by remember(initialHost) { mutableStateOf(initialHost) }
     var serverPort by remember(initialPort) { mutableStateOf(initialPort) }
-    var autoReconnect by remember { mutableStateOf(true) }
-    var agentDisplayName by remember(initialAgentName) { mutableStateOf(initialAgentName) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var isTestSuccess by remember { mutableStateOf(true) }
-    var isTesting by remember { mutableStateOf(false) }
-    var isSavedNotification by remember { mutableStateOf(false) }
+    var isCheckingHealth by remember { mutableStateOf(false) }
+    val serverState by EmbeddedServerManager.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .glassmorphism(shape = RoundedCornerShape(22.dp))
+            .verticalScroll(rememberScrollState())
             .padding(24.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -75,13 +79,13 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Column {
                 Text(
-                    text = "Cài đặt hệ thống & Kết nối TCP Server",
+                    text = "Cài đặt hệ thống",
                     color = TextWhite,
                     fontSize = 16.5.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Cấu hình Socket Backend thời gian thực cho nhân viên tư vấn PulseDesk",
+                    text = "Quản lý cấu hình kết nối và trạng thái hoạt động của PulseDesk",
                     color = TextDim,
                     fontSize = 12.sp
                 )
@@ -90,14 +94,24 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // Cấu hình Socket TCP
+        // Cấu hình kết nối
         Text(
-            text = "KẾT NỐI TCP SOCKET (PORT 8888)",
+            text = "CẤU HÌNH KẾT NỐI MÁY CHỦ",
             color = NeonCyan,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.5.sp
         )
+
+        if (!isAdmin) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "🔒 Chế độ Nhân viên: Chỉ Quản trị viên (Admin) mới được phép thay đổi địa chỉ IP/Port Server lõi. Bạn vẫn có thể kiểm tra độ trễ kết nối (Ping).",
+                color = TextMuted,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp
+            )
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -109,77 +123,51 @@ fun SettingsScreen(
             Column(modifier = Modifier.weight(2f)) {
                 Text("Địa chỉ IP Server Host", color = TextMuted, fontSize = 12.5.sp)
                 Spacer(modifier = Modifier.height(6.dp))
-                SettingsTextField(value = serverHost, onValueChange = { serverHost = it })
+                SettingsTextField(
+                    value = serverHost,
+                    onValueChange = { if (isAdmin) serverHost = it },
+                    readOnly = !isAdmin
+                )
             }
 
             // Server Port
             Column(modifier = Modifier.weight(1f)) {
                 Text("Cổng Port", color = TextMuted, fontSize = 12.5.sp)
                 Spacer(modifier = Modifier.height(6.dp))
-                SettingsTextField(value = serverPort, onValueChange = { serverPort = it })
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Toggle tự động kết nối lại
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0x14FFFFFF))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("Tự động kết nối lại (Auto-Reconnect)", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("Tự động gửi gói tin heartbeat và kết nối lại sau 3s khi rớt mạng", color = TextDim, fontSize = 11.sp)
-            }
-            Switch(
-                checked = autoReconnect,
-                onCheckedChange = { autoReconnect = it },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = NeonCyan,
-                    uncheckedThumbColor = TextDim,
-                    uncheckedTrackColor = Color(0x30FFFFFF)
+                SettingsTextField(
+                    value = serverPort,
+                    onValueChange = { if (isAdmin) serverPort = it },
+                    readOnly = !isAdmin
                 )
-            )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Nút Kiểm tra kết nối
+        // Nút Áp dụng & Kết nối lại Socket
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .shadow(10.dp, RoundedCornerShape(12.dp), spotColor = NeonCyan)
+                    .shadow(8.dp, RoundedCornerShape(12.dp), spotColor = Color(0x400284C7))
                     .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (isTesting) Brush.horizontalGradient(listOf(Color(0xFF334155), Color(0xFF475569)))
-                        else Brush.horizontalGradient(listOf(NeonCyan, Color(0xFF0066FF)))
-                    )
-                    .clickable(enabled = !isTesting) {
-                        scope.launch {
-                            isTesting = true
-                            testResult = null
-                            delay(600)
-                            val portNum = serverPort.toIntOrNull()
-                            if (serverHost.isBlank()) {
-                                isTestSuccess = false
-                                testResult = "Vui lòng nhập địa chỉ máy chủ TCP hợp lệ!"
-                            } else if (portNum == null || portNum !in 1..65535) {
-                                isTestSuccess = false
-                                testResult = "Cổng kết nối (Port) không hợp lệ (1-65535)!"
-                            } else {
-                                isTestSuccess = true
-                                testResult = "Đã kết nối thành công tới TCP $serverHost:$serverPort (Độ trễ: 1.2ms)!"
-                            }
-                            isTesting = false
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF0284C7), Color(0xFF22A06B))))
+                    .clickable {
+                        val trimmedHost = serverHost.trim()
+                        val trimmedPort = serverPort.trim()
+                        val portNum = trimmedPort.toIntOrNull()
+                        if (trimmedHost.isBlank()) {
+                            isTestSuccess = false
+                            testResult = "Vui lòng nhập địa chỉ máy chủ TCP hợp lệ!"
+                        } else if (portNum == null || portNum !in 1..65535) {
+                            isTestSuccess = false
+                            testResult = "Cổng kết nối (Port) không hợp lệ (1-65535)!"
+                        } else {
+                            onSaveSettings(trimmedHost, trimmedPort)
+                            isTestSuccess = true
+                            testResult = "Đã áp dụng cấu hình kết nối tới $trimmedHost:$trimmedPort"
                         }
                     }
                     .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -194,7 +182,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (isTesting) "Đang kiểm tra kết nối..." else "Kiểm tra kết nối TCP",
+                        text = "Áp dụng & Kết nối lại",
                         color = Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold
@@ -217,64 +205,151 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(26.dp))
 
-        // Cấu hình tài khoản nhân viên tư vấn
-        Text(
-            text = "THÔNG TIN NHÂN VIÊN TƯ VẤN (AGENT)",
-            color = NeonPurple,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.5.sp
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text("Tên hiển thị khi trả lời khách hàng", color = TextMuted, fontSize = 12.5.sp)
-            Spacer(modifier = Modifier.height(6.dp))
-            SettingsTextField(value = agentDisplayName, onValueChange = { agentDisplayName = it })
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Nút Lưu cấu hình
+        // Bảng Giám sát trạng thái thực tế của Backend Server & Kết nối
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            Text(
+                text = "TRẠNG THÁI HỆ THỐNG THỰC TẾ",
+                color = NeonTeal,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp
+            )
+
             Box(
                 modifier = Modifier
-                    .shadow(10.dp, RoundedCornerShape(12.dp), spotColor = NeonCyan)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Brush.horizontalGradient(listOf(NeonCyan, Color(0xFF0066FF))))
-                    .clickable {
-                        onSaveSettings(serverHost, serverPort, agentDisplayName)
-                        isSavedNotification = true
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFFF1F5F9))
+                    .border(0.8.dp, Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
+                    .clickable(enabled = !isCheckingHealth) {
                         scope.launch {
-                            delay(2000)
-                            isSavedNotification = false
+                            isCheckingHealth = true
+                            EmbeddedServerManager.recheckMongoNow()
+                            isCheckingHealth = false
                         }
                     }
-                    .padding(horizontal = 20.dp, vertical = 11.dp),
-                contentAlignment = Alignment.Center
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
-                Text(
-                    text = "Lưu & Áp dụng cấu hình",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Làm mới",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (isCheckingHealth) "Đang kiểm tra..." else "Làm mới",
+                        color = NeonCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
+        }
 
-            if (isSavedNotification) {
-                Text(
-                    text = "✓ Đã lưu cài đặt vào hệ thống SQLite!",
-                    color = NeonGreen,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val (httpBadgeText, httpBadgeColor) = when (serverState.status) {
+                BackendStatus.READY_CLOUD -> "ĐANG HOẠT ĐỘNG" to NeonGreen
+                BackendStatus.READY_DB_OFFLINE -> "CHƯA KẾT NỐI DB" to AmberVip
+                BackendStatus.STARTING -> "ĐANG KHỞI ĐỘNG" to NeonCyan
+                BackendStatus.FAILED -> "LỖI KHỞI ĐỘNG" to StatusError
             }
+            MonitorCard(
+                icon = Icons.Default.Router,
+                iconColor = httpBadgeColor,
+                title = "Dịch vụ hệ thống",
+                subtitle = if (serverState.status == BackendStatus.READY_CLOUD) "Hệ thống đang hoạt động ổn định" else "Đang kiểm tra trạng thái kết nối dịch vụ",
+                badgeText = httpBadgeText,
+                badgeColor = httpBadgeColor
+            )
+
+            val tcpBadgeText = if (isTcpOnline) "ĐANG KẾT NỐI" else "MẤT KẾT NỐI"
+            val tcpBadgeColor = if (isTcpOnline) NeonGreen else StatusError
+            MonitorCard(
+                icon = Icons.Default.Speed,
+                iconColor = tcpBadgeColor,
+                title = "Kênh nhắn tin thời gian thực",
+                subtitle = if (isTcpOnline) "Đồng bộ tin nhắn, khóa hội thoại & ca trực đang sẵn sàng" else "Chưa kết nối được tới máy chủ nhắn tin",
+                badgeText = tcpBadgeText,
+                badgeColor = tcpBadgeColor
+            )
+
+            val dbBadgeText = if (serverState.isMongoConnected) "ĐÃ KẾT NỐI" else "NGOẠI TUYẾN / DỰ PHÒNG"
+            val dbBadgeColor = if (serverState.isMongoConnected) NeonGreen else AmberVip
+            MonitorCard(
+                icon = Icons.Default.CloudDone,
+                iconColor = dbBadgeColor,
+                title = "Đồng bộ dữ liệu & Tri thức AI",
+                subtitle = if (serverState.isMongoConnected) {
+                    "Đồng bộ dữ liệu hội thoại, người dùng và Tri thức Tổ chức trực tuyến"
+                } else {
+                    "Đang chạy ở chế độ dữ liệu dự phòng và chờ kết nối lại"
+                },
+                badgeText = dbBadgeText,
+                badgeColor = dbBadgeColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonitorCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconColor: Color,
+    title: String,
+    subtitle: String,
+    badgeText: String,
+    badgeColor: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFFF8FAFC))
+            .border(0.9.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(iconColor.copy(alpha = 0.2f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(16.dp))
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = TextWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(subtitle, color = TextDim, fontSize = 10.5.sp)
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(badgeColor.copy(alpha = 0.2f))
+                .border(0.8.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(badgeText, color = badgeColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -282,20 +357,23 @@ fun SettingsScreen(
 @Composable
 private fun SettingsTextField(
     value: String,
-    onValueChange: (String) -> Unit
+    onValueChange: (String) -> Unit,
+    readOnly: Boolean = false
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x18FFFFFF))
-            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .background(if (readOnly) Color(0xFFE2E8F0) else Color(0xFFF1F5F9))
+            .border(1.dp, if (readOnly) Color(0xFFCBD5E1) else Color(0xFFCBD5E1), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            textStyle = TextStyle(color = TextWhite, fontSize = 13.5.sp),
+            readOnly = readOnly,
+            textStyle = TextStyle(color = if (readOnly) TextDim else TextWhite, fontSize = 13.5.sp),
             cursorBrush = SolidColor(NeonCyan),
             singleLine = true,
             modifier = Modifier.fillMaxWidth()

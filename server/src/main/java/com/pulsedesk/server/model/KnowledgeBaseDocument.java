@@ -32,6 +32,9 @@ public class KnowledgeBaseDocument {
     private String content;
 
     private String source; // Ví dụ: "Return Policy v2.1", "FAQ-Billing-2026", "Internal Guide"
+    private String category = "General";
+    private String sourceUrl;
+    private boolean internalOnly = false;
 
     @Indexed
     private List<String> tags = new ArrayList<>();
@@ -73,6 +76,15 @@ public class KnowledgeBaseDocument {
 
     public String getSource() { return source; }
     public void setSource(String source) { this.source = source; }
+
+    public String getCategory() { return category; }
+    public void setCategory(String category) { this.category = category; }
+
+    public String getSourceUrl() { return sourceUrl; }
+    public void setSourceUrl(String sourceUrl) { this.sourceUrl = sourceUrl; }
+
+    public boolean isInternalOnly() { return internalOnly; }
+    public void setInternalOnly(boolean internalOnly) { this.internalOnly = internalOnly; }
 
     public List<String> getTags() { return tags; }
     public void setTags(List<String> tags) { this.tags = tags; }
