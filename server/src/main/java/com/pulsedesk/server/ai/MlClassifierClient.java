@@ -40,6 +40,15 @@ public class MlClassifierClient {
 
     public record SpamPrediction(boolean isSpam, double confidence, String reason, String source) {}
     public record TopicPrediction(String topic, double confidence, String source) {}
+    public record ToxicPrediction(
+            boolean isToxic,
+            double confidence,
+            double toxicProbability,
+            String label,
+            String reason,
+            String disclaimer,
+            String source
+    ) {}
 
     private final boolean enabled;
     private final String baseUrl;
@@ -120,6 +129,29 @@ public class MlClassifierClient {
             return Optional.of(new SpamPrediction(isSpam, confidence, reason, "ML_PYTHON"));
         } catch (Exception ex) {
             log.debug("ML service /predict-spam không khả dụng, fallback luật Java: {}", ex.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    public Optional<ToxicPrediction> predictToxic(String text) {
+        if (!enabled || baseUrl.isBlank() || text == null || text.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            JsonNode root = postText("/predict-toxic", text);
+            if (root == null) {
+                return Optional.empty();
+            }
+            boolean isToxic = root.path("isToxic").asBoolean(false);
+            double confidence = root.path("confidence").asDouble(0.0);
+            double toxicProb = root.path("toxicProbability").asDouble(isToxic ? confidence : (1.0 - confidence));
+            String label = root.path("label").asText(isToxic ? "OFFENSIVE" : "CLEAN");
+            String reason = root.path("reason").asText("");
+            String disclaimer = root.path("disclaimer").asText(
+                    "Kết quả dự đoán xác suất từ mô hình TF-IDF + LogisticRegression, cần kiểm duyệt viên xác nhận.");
+            return Optional.of(new ToxicPrediction(isToxic, confidence, toxicProb, label, reason, disclaimer, "ML_PYTHON_TFIDF"));
+        } catch (Exception ex) {
+            log.debug("ML service /predict-toxic không khả dụng, bỏ qua cảnh báo xác suất ML: {}", ex.getMessage());
             return Optional.empty();
         }
     }

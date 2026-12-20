@@ -1102,7 +1102,8 @@ public class SettingsView extends BorderPane {
         applyStatusClass(serverCardVal, s.serverUp() ? "lg-text-success" : "lg-text-danger");
 
         boolean tcpUp = tcpClient.isConnected();
-        tcpCardVal.setText(tcpUp ? "Đang kết nối" : "Chưa kết nối");
+        boolean tcpEnc = tcpClient.isEncrypted();
+        tcpCardVal.setText(tcpUp ? (tcpEnc ? "Mã hóa AES-256" : "Đang kết nối") : "Chưa kết nối");
         applyStatusClass(tcpCardVal, tcpUp ? "lg-text-success" : "lg-text-warning");
 
         sqliteCardVal.setText(s.sqliteConnected() ? "Sẵn sàng" : "Chưa sẵn sàng");

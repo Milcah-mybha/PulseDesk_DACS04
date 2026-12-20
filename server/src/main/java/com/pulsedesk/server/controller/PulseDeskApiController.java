@@ -10,6 +10,7 @@ import com.pulsedesk.server.repository.AttachmentRepository;
 import com.pulsedesk.server.repository.ConversationRepository;
 import com.pulsedesk.server.repository.KnowledgeBaseRepository;
 import com.pulsedesk.server.repository.MessageRepository;
+import com.pulsedesk.server.repository.ModerationReviewRepository;
 import com.pulsedesk.server.security.ApiRateLimitServletFilter;
 import com.pulsedesk.server.security.ApiSessionManager;
 import com.pulsedesk.server.security.MessageModerationService;
@@ -86,6 +87,13 @@ public class PulseDeskApiController {
 
     @Autowired(required = false)
     private MlClassifierClient mlClassifierClient;
+
+    @Autowired(required = false)
+    private ModerationReviewRepository moderationReviewRepository;
+
+    public void setModerationReviewRepository(ModerationReviewRepository moderationReviewRepository) {
+        this.moderationReviewRepository = moderationReviewRepository;
+    }
 
     @Autowired(required = false)
     private PulseRmiServerRegistry rmiServerRegistry;
@@ -2000,6 +2008,7 @@ public class PulseDeskApiController {
         String shiftCode = body.get("shiftCode") != null ? String.valueOf(body.get("shiftCode")).trim() : "CA_SANG";
 
         var moderation = getMessageModerationService().evaluateOutgoingMessage(content, session.role(), conversationId);
+        recordModerationReviewBestEffort(preferredId, conversationId, senderId, content, moderation);
         if (!moderation.allowed()) {
             return CompletableFuture.completedFuture(ResponseEntity.badRequest().body(Map.of(
                     "status", "FAILED",
@@ -3804,5 +3813,192 @@ public class PulseDeskApiController {
             if (!rawSha.isBlank() && unquoted.equalsIgnoreCase(rawSha)) return true;
         }
         return false;
+    }
+
+    // ==================== KIỂM DUYỆT NGÔN TỪ ML & DUYỆT CẢNH BÁO ====================
+
+    private void recordModerationReviewBestEffort(
+            String messageId,
+            String conversationId,
+            String senderId,
+            String rawContent,
+            MessageModerationService.ModerationResult moderation
+    ) {
+        if (moderationReviewRepository == null || rawContent == null || rawContent.isBlank()) {
+            return;
+        }
+        try {
+            if (!moderation.allowed()) {
+                moderationReviewRepository.save(new ModerationReviewDocument(
+                        messageId, conversationId, senderId, rawContent,
+                        "TOXIC_BLOCKED", 0.96, "RULE_JAVA"));
+                return;
+            }
+            if (moderation.masked()) {
+                moderationReviewRepository.save(new ModerationReviewDocument(
+                        messageId, conversationId, senderId, rawContent,
+                        "SEVERE_PROFANITY_MASKED", 0.95, "RULE_JAVA"));
+                return;
+            }
+            if (mlClassifierClient != null && rawContent.trim().length() >= 6) {
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        mlClassifierClient.predictToxic(rawContent).ifPresent(pred -> {
+                            if (pred.isToxic() && pred.toxicProbability() >= 0.65) {
+                                moderationReviewRepository.save(new ModerationReviewDocument(
+                                        messageId, conversationId, senderId, rawContent,
+                                        "OFFENSIVE_SUSPECTED", pred.toxicProbability(), pred.source()));
+                            }
+                        });
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @GetMapping("/moderation/reviews")
+    public ResponseEntity<Map<String, Object>> listModerationReviews(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestParam(defaultValue = "PENDING") String status,
+            @RequestParam(defaultValue = "100") int limit
+    ) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (sessionOpt.get().role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được xem danh sách duyệt cảnh báo.");
+        }
+        if (moderationReviewRepository == null) {
+            return ResponseEntity.ok(Map.of(
+                    "status", "SUCCESS",
+                    "items", List.of(),
+                    "pendingCount", 0L,
+                    "disclaimer", "Kết quả dự đoán từ mô hình xác suất chỉ mang tính cảnh báo — cần kiểm duyệt viên xác nhận."
+            ));
+        }
+        List<Map<String, Object>> items = moderationReviewRepository.findAll(status, limit).stream()
+                .map(PulseDeskApiController::toModerationReviewMap)
+                .toList();
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "items", items,
+                "pendingCount", moderationReviewRepository.countPending(),
+                "disclaimer", "Kết quả dự đoán từ mô hình TF-IDF + LogisticRegression chỉ là xác suất — cần kiểm duyệt viên xác nhận."
+        ));
+    }
+
+    @PostMapping("/moderation/reviews/{id}/decision")
+    public ResponseEntity<Map<String, Object>> decideModerationReview(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String id,
+            @RequestBody Map<String, Object> body
+    ) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được duyệt cảnh báo kiểm duyệt.");
+        }
+        if (moderationReviewRepository == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Kho lưu trữ moderation_reviews chưa sẵn sàng."
+            ));
+        }
+        String rawDecision = String.valueOf(body.getOrDefault("decision", "")).trim().toUpperCase(Locale.ROOT);
+        String newStatus = switch (rawDecision) {
+            case "CONFIRM", "CONFIRMED", "CONFIRMED_VIOLATION" -> ModerationReviewDocument.STATUS_CONFIRMED;
+            case "DISMISS", "DISMISSED", "DISMISSED_FALSE_POSITIVE", "FALSE_POSITIVE" -> ModerationReviewDocument.STATUS_DISMISSED;
+            default -> "";
+        };
+        if (newStatus.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Quyết định không hợp lệ (chỉ chấp nhận CONFIRM hoặc DISMISS)."
+            ));
+        }
+        Optional<ModerationReviewDocument> updatedOpt = moderationReviewRepository.updateDecision(
+                id, newStatus, session.preferredDisplayName());
+        if (updatedOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Không tìm thấy bản ghi kiểm duyệt '" + id + "'."
+            ));
+        }
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "item", toModerationReviewMap(updatedOpt.get()),
+                "pendingCount", moderationReviewRepository.countPending()
+        ));
+    }
+
+    @PostMapping("/moderation/analyze")
+    public ResponseEntity<Map<String, Object>> analyzeModerationText(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body
+    ) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (sessionOpt.get().role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được dùng công cụ kiểm thử mô hình kiểm duyệt.");
+        }
+        String text = String.valueOf(body.getOrDefault("text", "")).trim();
+        if (text.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Vui lòng nhập nội dung tin nhắn cần phân tích."
+            ));
+        }
+        var ruleResult = getMessageModerationService().evaluateOutgoingMessage(text, UserRole.STAFF, "");
+        Optional<MlClassifierClient.ToxicPrediction> mlOpt =
+                mlClassifierClient != null ? mlClassifierClient.predictToxic(text) : Optional.empty();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "SUCCESS");
+        out.put("text", text);
+        out.put("ruleBlocked", !ruleResult.allowed());
+        out.put("ruleCode", ruleResult.code());
+        out.put("matchedTerms", ruleResult.matchedTerms());
+        out.put("mlAvailable", mlOpt.isPresent());
+        if (mlOpt.isPresent()) {
+            var pred = mlOpt.get();
+            out.put("mlToxic", pred.isToxic());
+            out.put("mlLabel", pred.label());
+            out.put("mlToxicProbability", pred.toxicProbability());
+            out.put("mlConfidence", pred.confidence());
+            out.put("mlReason", pred.reason());
+            out.put("mlSource", pred.source());
+            out.put("disclaimer", pred.disclaimer());
+        } else {
+            out.put("mlToxic", false);
+            out.put("mlLabel", "UNAVAILABLE");
+            out.put("mlToxicProbability", 0.0);
+            out.put("mlReason", "Dịch vụ Python ML đang tắt — chỉ dùng luật cứng Java.");
+            out.put("disclaimer", "Kết quả dự đoán xác suất chỉ mang tính cảnh báo — cần kiểm duyệt viên xác nhận.");
+        }
+        return ResponseEntity.ok(out);
+    }
+
+    private static Map<String, Object> toModerationReviewMap(ModerationReviewDocument d) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", d.getId() != null ? d.getId() : "");
+        m.put("messageId", d.getMessageId() != null ? d.getMessageId() : "");
+        m.put("conversationId", d.getConversationId() != null ? d.getConversationId() : "");
+        m.put("senderId", d.getSenderId() != null ? d.getSenderId() : "");
+        m.put("content", d.getContent() != null ? d.getContent() : "");
+        m.put("predictedLabel", d.getPredictedLabel() != null ? d.getPredictedLabel() : "");
+        m.put("confidence", d.getConfidence());
+        m.put("modelSource", d.getModelSource() != null ? d.getModelSource() : "");
+        m.put("reviewStatus", d.getReviewStatus() != null ? d.getReviewStatus() : ModerationReviewDocument.STATUS_PENDING);
+        m.put("reviewedBy", d.getReviewedBy() != null ? d.getReviewedBy() : "");
+        m.put("createdAt", d.getCreatedAt() != null ? d.getCreatedAt().toEpochMilli() : 0L);
+        return m;
     }
 }

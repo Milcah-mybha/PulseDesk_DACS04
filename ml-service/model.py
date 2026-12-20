@@ -4,7 +4,7 @@ from sklearn.metrics import confusion_matrix, f1_score, precision_score, recall_
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import FeatureUnion, Pipeline
 
-from dataset import SPAM_DATASET, TOPIC_DATASET
+from dataset import SPAM_DATASET, TOPIC_DATASET, TOXIC_DATASET
 
 
 def _build_pipeline() -> Pipeline:
@@ -21,6 +21,7 @@ class PulseMlModels:
     def __init__(self):
         self.spam_metrics = self._evaluate_binary(SPAM_DATASET)
         self.topic_metrics = self._evaluate_multiclass(TOPIC_DATASET)
+        self.toxic_metrics = self._evaluate_binary(TOXIC_DATASET)
 
         self.spam_pipeline = _build_pipeline()
         spam_texts = [t for t, _ in SPAM_DATASET]
@@ -31,6 +32,11 @@ class PulseMlModels:
         topic_texts = [t for t, _ in TOPIC_DATASET]
         topic_labels = [y for _, y in TOPIC_DATASET]
         self.topic_pipeline.fit(topic_texts, topic_labels)
+
+        self.toxic_pipeline = _build_pipeline()
+        toxic_texts = [t for t, _ in TOXIC_DATASET]
+        toxic_labels = [y for _, y in TOXIC_DATASET]
+        self.toxic_pipeline.fit(toxic_texts, toxic_labels)
 
     def _evaluate_binary(self, dataset):
         texts = [t for t, _ in dataset]
@@ -98,4 +104,32 @@ class PulseMlModels:
             "topic": str(classes[best_idx]),
             "confidence": round(float(probs[best_idx]), 4),
             "scores": scores,
+        }
+
+    def predict_toxic(self, text: str) -> dict:
+        disclaimer = "Kết quả dự đoán xác suất từ mô hình TF-IDF + LogisticRegression, cần kiểm duyệt viên xác nhận."
+        clean = (text or "").strip()
+        if not clean:
+            return {
+                "isToxic": False,
+                "confidence": 0.0,
+                "toxicProbability": 0.0,
+                "label": "CLEAN",
+                "disclaimer": disclaimer,
+                "reason": "Nội dung trống",
+            }
+        probs = self.toxic_pipeline.predict_proba([clean])[0]
+        toxic_prob = float(probs[1])
+        is_toxic = toxic_prob >= 0.58
+        if is_toxic:
+            reason = f"Mô hình dự đoán có dấu hiệu ngôn từ xúc phạm/thiếu chuẩn mực ({round(toxic_prob * 100)}%)"
+        else:
+            reason = "Chưa ghi nhận dấu hiệu xúc phạm rõ rệt"
+        return {
+            "isToxic": is_toxic,
+            "confidence": round(toxic_prob if is_toxic else float(probs[0]), 4),
+            "toxicProbability": round(toxic_prob, 4),
+            "label": "OFFENSIVE" if is_toxic else "CLEAN",
+            "disclaimer": disclaimer,
+            "reason": reason,
         }

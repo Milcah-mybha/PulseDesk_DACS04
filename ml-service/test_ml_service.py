@@ -4,7 +4,7 @@ import unittest
 import urllib.request
 
 from app import create_server
-from dataset import SPAM_DATASET, TOPIC_DATASET
+from dataset import SPAM_DATASET, TOPIC_DATASET, TOXIC_DATASET
 from model import PulseMlModels
 
 
@@ -40,13 +40,16 @@ class TestPulseMlService(unittest.TestCase):
     def test_datasets_are_balanced_and_deduplicated(self):
         self.assertGreaterEqual(len(SPAM_DATASET), 100)
         self.assertGreaterEqual(len(TOPIC_DATASET), 100)
+        self.assertGreaterEqual(len(TOXIC_DATASET), 90)
         self.assertEqual(len({t.lower() for t, _ in SPAM_DATASET}), len(SPAM_DATASET))
         self.assertEqual(len({t.lower() for t, _ in TOPIC_DATASET}), len(TOPIC_DATASET))
+        self.assertEqual(len({t.lower() for t, _ in TOXIC_DATASET}), len(TOXIC_DATASET))
 
     def test_model_metrics_and_health_endpoint(self):
         health = self._get("/health")
         self.assertEqual(health["status"], "UP")
         self.assertGreaterEqual(health["spamMetrics"]["f1"], 0.80)
+        self.assertGreaterEqual(health["toxicMetrics"]["f1"], 0.75)
         self.assertGreaterEqual(health["topicMetrics"]["f1Macro"], 0.70)
 
     def test_predict_spam_endpoint(self):
@@ -66,6 +69,20 @@ class TestPulseMlService(unittest.TestCase):
 
         shipping = self._post("/classify-topic", {"text": "Mã vận đơn giao thất bại em muốn hẹn giao hàng lại chiều mai"})
         self.assertEqual(shipping["topic"], "Giao nhận")
+
+    def test_predict_toxic_endpoint(self):
+        toxic = self._post("/predict-toxic", {"text": "Nhân viên bên này ngu dốt mất dạy toàn đồ lừa đảo"})
+        self.assertTrue(toxic["isToxic"])
+        self.assertEqual(toxic["label"], "OFFENSIVE")
+        self.assertGreaterEqual(toxic["toxicProbability"], 0.58)
+        self.assertIn("xác suất", toxic["disclaimer"])
+
+        polite_complaint = self._post(
+            "/predict-toxic",
+            {"text": "Tôi chưa hài lòng vì đơn hàng giao trễ 2 ngày nhờ anh chị kiểm tra hỗ trợ giúp"},
+        )
+        self.assertFalse(polite_complaint["isToxic"])
+        self.assertEqual(polite_complaint["label"], "CLEAN")
 
 
 if __name__ == "__main__":

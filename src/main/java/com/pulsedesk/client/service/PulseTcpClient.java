@@ -8,6 +8,9 @@ import com.pulsedesk.client.model.UserSession;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
@@ -15,8 +18,13 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.security.spec.X509EncodedKeySpec;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,9 +53,16 @@ public class PulseTcpClient {
         default void onSecurityError(String conversationId, String messageId, String message) {}
     }
 
+    private static final int GCM_IV_LENGTH = 12;
+    private static final int GCM_TAG_BITS = 128;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     private final List<TcpListener> listeners = new CopyOnWriteArrayList<>();
     private volatile boolean active = false;
     private volatile boolean connected = false;
+    private volatile boolean secureChannelActive = false;
+    private volatile boolean authTokenSent = false;
+    private volatile byte[] aesSessionKey;
     private volatile UserSession session;
     private volatile Socket socket;
     private volatile BufferedWriter writer;
@@ -63,6 +78,10 @@ public class PulseTcpClient {
 
     public boolean isConnected() {
         return connected;
+    }
+
+    public boolean isEncrypted() {
+        return connected && secureChannelActive && aesSessionKey != null;
     }
 
     public synchronized void connect(UserSession userSession) {
@@ -96,15 +115,13 @@ public class PulseTcpClient {
                 BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
 
                 connected = true;
+                secureChannelActive = false;
+                authTokenSent = false;
+                aesSessionKey = null;
                 notifyConnection(true);
 
-                UserSession cur = this.session;
-                if (cur != null && cur.token() != null && !cur.token().isBlank()) {
-                    sendJson(new JSONObject()
-                            .put("action", "AUTH_TOKEN")
-                            .put("token", cur.token()));
-                }
-
+                // Chờ gói SYSTEM chào mừng chứa serverRsaPublicKey để bắt tay RSA-2048 + AES-256-GCM
+                // trước khi gửi AUTH_TOKEN.
                 String line;
                 while (active && (line = reader.readLine()) != null) {
                     if (!line.isBlank()) {
@@ -114,6 +131,9 @@ public class PulseTcpClient {
             } catch (Exception ignored) {
             } finally {
                 connected = false;
+                secureChannelActive = false;
+                authTokenSent = false;
+                aesSessionKey = null;
                 notifyConnection(false);
                 closeSocketQuietly();
             }
@@ -129,10 +149,43 @@ public class PulseTcpClient {
     }
 
     void handleLine(String line) {
+        handleLine(line, true);
+    }
+
+    private void handleLine(String line, boolean allowDecrypt) {
         try {
             JSONObject json = new JSONObject(line);
             String type = json.optString("type", "").toUpperCase();
+            if ("SECURE_PAYLOAD".equals(type) && allowDecrypt) {
+                byte[] key = this.aesSessionKey;
+                String cipherText = json.optString("cipherText", "");
+                if (key != null && !cipherText.isBlank()) {
+                    String decrypted = decryptAesGcm(cipherText, key);
+                    handleLine(decrypted, false);
+                }
+                return;
+            }
             switch (type) {
+                case "SYSTEM" -> {
+                    String pubKeyB64 = json.optString("serverRsaPublicKey", "").trim();
+                    if (!pubKeyB64.isEmpty() && !secureChannelActive && aesSessionKey == null && connected) {
+                        initiateSessionKeyExchange(pubKeyB64);
+                    } else if (connected && !authTokenSent) {
+                        sendPendingAuthTokenIfNeeded();
+                    }
+                }
+                case "SESSION_KEY_ACK" -> {
+                    if ("ESTABLISHED".equalsIgnoreCase(json.optString("status", "")) && aesSessionKey != null) {
+                        secureChannelActive = true;
+                        notifyConnection(true);
+                    }
+                    sendPendingAuthTokenIfNeeded();
+                }
+                case "KEY_EXCHANGE_ERROR" -> {
+                    aesSessionKey = null;
+                    secureChannelActive = false;
+                    sendPendingAuthTokenIfNeeded();
+                }
                 case "CONVERSATION_STATE_CHANGED" -> {
                     SupportLockDto lock = SupportLockDto.fromJson(json.optJSONObject("lock") != null ? json.optJSONObject("lock") : json);
                     if (!lock.conversationId().isBlank()) {
@@ -414,11 +467,67 @@ public class PulseTcpClient {
                 .put("senderName", sender.bestDisplayName()));
     }
 
+    private void initiateSessionKeyExchange(String serverRsaPublicKeyB64) {
+        try {
+            byte[] keyBytes = new byte[32];
+            SECURE_RANDOM.nextBytes(keyBytes);
+
+            byte[] decodedKey = Base64.getDecoder().decode(serverRsaPublicKeyB64);
+            PublicKey serverPub = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(decodedKey));
+
+            Cipher rsaCipher = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+            rsaCipher.init(Cipher.ENCRYPT_MODE, serverPub);
+            String encryptedAesB64 = Base64.getEncoder().encodeToString(rsaCipher.doFinal(keyBytes));
+
+            this.aesSessionKey = keyBytes;
+            this.secureChannelActive = false;
+            sendRawLine(new JSONObject()
+                    .put("action", "EXCHANGE_SESSION_KEY")
+                    .put("encryptedAesKey", encryptedAesB64)
+                    .toString());
+        } catch (Exception ex) {
+            this.aesSessionKey = null;
+            this.secureChannelActive = false;
+            sendPendingAuthTokenIfNeeded();
+        }
+    }
+
+    private void sendPendingAuthTokenIfNeeded() {
+        if (authTokenSent || !connected) return;
+        UserSession cur = this.session;
+        if (cur != null && cur.token() != null && !cur.token().isBlank()) {
+            authTokenSent = true;
+            sendJson(new JSONObject()
+                    .put("action", "AUTH_TOKEN")
+                    .put("token", cur.token()));
+        }
+    }
+
     private synchronized boolean sendJson(JSONObject obj) {
+        if (!connected || writer == null || obj == null) return false;
+        String action = obj.optString("action", "").toUpperCase();
+        boolean bypassEncryption = "EXCHANGE_SESSION_KEY".equals(action) || "GET_PUBLIC_KEY".equals(action);
+        try {
+            byte[] key = this.aesSessionKey;
+            if (!bypassEncryption && secureChannelActive && key != null) {
+                String cipherText = encryptAesGcm(obj.toString(), key);
+                String envelope = new JSONObject()
+                        .put("action", "SECURE_PAYLOAD")
+                        .put("cipherText", cipherText)
+                        .toString();
+                return sendRawLine(envelope);
+            }
+            return sendRawLine(obj.toString());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private synchronized boolean sendRawLine(String rawJson) {
         BufferedWriter w = this.writer;
         if (!connected || w == null) return false;
         try {
-            w.write(obj.toString());
+            w.write(rawJson);
             w.newLine();
             w.flush();
             return true;
@@ -427,7 +536,44 @@ public class PulseTcpClient {
         }
     }
 
+    static String encryptAesGcm(String plainText, byte[] secretKey256) {
+        try {
+            byte[] iv = new byte[GCM_IV_LENGTH];
+            SECURE_RANDOM.nextBytes(iv);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(secretKey256, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
+            byte[] combined = new byte[iv.length + cipherText.length];
+            System.arraycopy(iv, 0, combined, 0, iv.length);
+            System.arraycopy(cipherText, 0, combined, iv.length, cipherText.length);
+            return Base64.getEncoder().encodeToString(combined);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Lỗi mã hóa AES-256-GCM phía Client", ex);
+        }
+    }
+
+    static String decryptAesGcm(String base64CipherText, byte[] secretKey256) {
+        try {
+            byte[] combined = Base64.getDecoder().decode(base64CipherText);
+            if (combined.length < GCM_IV_LENGTH) {
+                throw new IllegalArgumentException("Dữ liệu bản mã AES-GCM không hợp lệ");
+            }
+            byte[] iv = new byte[GCM_IV_LENGTH];
+            byte[] cipherText = new byte[combined.length - GCM_IV_LENGTH];
+            System.arraycopy(combined, 0, iv, 0, GCM_IV_LENGTH);
+            System.arraycopy(combined, GCM_IV_LENGTH, cipherText, 0, cipherText.length);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(secretKey256, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            return new String(cipher.doFinal(cipherText), StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Lỗi giải mã AES-256-GCM phía Client", ex);
+        }
+    }
+
     private void closeSocketQuietly() {
+        secureChannelActive = false;
+        authTokenSent = false;
+        aesSessionKey = null;
         Socket s = this.socket;
         this.socket = null;
         this.writer = null;

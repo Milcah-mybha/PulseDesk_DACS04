@@ -83,6 +83,13 @@ public class PulseTcpSocketServer {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.pulsedesk.server.repository.ConversationRepository conversationRepository;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.pulsedesk.server.repository.ModerationReviewRepository moderationReviewRepository;
+
+    public void setModerationReviewRepository(com.pulsedesk.server.repository.ModerationReviewRepository moderationReviewRepository) {
+        this.moderationReviewRepository = moderationReviewRepository;
+    }
+
     public void setConversationRepository(com.pulsedesk.server.repository.ConversationRepository conversationRepository) {
         this.conversationRepository = conversationRepository;
     }
@@ -660,6 +667,47 @@ public class PulseTcpSocketServer {
         map.put("pinned", msg.isPinned());
     }
 
+    private void recordModerationReviewBestEffort(
+            String messageId,
+            String conversationId,
+            String senderId,
+            String rawContent,
+            MessageModerationService.ModerationResult moderation
+    ) {
+        if (moderationReviewRepository == null || rawContent == null || rawContent.isBlank()) {
+            return;
+        }
+        try {
+            if (!moderation.allowed()) {
+                moderationReviewRepository.save(new com.pulsedesk.server.model.ModerationReviewDocument(
+                        messageId, conversationId, senderId, rawContent,
+                        "TOXIC_BLOCKED", 0.96, "RULE_JAVA"));
+                return;
+            }
+            if (moderation.masked()) {
+                moderationReviewRepository.save(new com.pulsedesk.server.model.ModerationReviewDocument(
+                        messageId, conversationId, senderId, rawContent,
+                        "SEVERE_PROFANITY_MASKED", 0.95, "RULE_JAVA"));
+                return;
+            }
+            if (mlClassifierClient != null && rawContent.trim().length() >= 6) {
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        mlClassifierClient.predictToxic(rawContent).ifPresent(pred -> {
+                            if (pred.isToxic() && pred.toxicProbability() >= 0.65) {
+                                moderationReviewRepository.save(new com.pulsedesk.server.model.ModerationReviewDocument(
+                                        messageId, conversationId, senderId, rawContent,
+                                        "OFFENSIVE_SUSPECTED", pred.toxicProbability(), pred.source()));
+                            }
+                        });
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private boolean clientMatchesAnyMember(ClientHandler client, List<String> members) {
         if (client == null || members == null || members.isEmpty()) return false;
         Set<String> keys = ApiSessionManager.candidateAccountKeys(
@@ -686,6 +734,7 @@ public class PulseTcpSocketServer {
         private PrintWriter writer;
         private String clientIp;
         private String activeSessionId;
+        private volatile boolean secureChannelEnabled = false;
         private volatile String authenticatedUserId;
         private volatile String authenticatedEmail;
         private volatile String authenticatedRole = "GUEST";
@@ -815,7 +864,8 @@ public class PulseTcpSocketServer {
                         "cipherSuite", "AES-256-GCM",
                         "timestamp", System.currentTimeMillis()
                 ));
-                log.info("🔑 Trao đổi khóa phiên thành công cho Client [{}]. SessionId: {}", clientIp, activeSessionId);
+                this.secureChannelEnabled = true;
+                log.info("🔑 Trao đổi khóa phiên thành công cho Client [{}]. SessionId: {} (AES-256-GCM hai chiều)", clientIp, activeSessionId);
             } catch (Exception e) {
                 log.error("Lỗi trao đổi khóa phiên: {}", e.getMessage());
                 sendJson(Map.of("type", "KEY_EXCHANGE_ERROR", "error", "Giải mã khóa phiên thất bại!"));
@@ -1279,6 +1329,7 @@ public class PulseTcpSocketServer {
 
             UserRole socketUserRole = UserRole.parseRole(authenticatedRole).orElse(UserRole.CUSTOMER);
             var moderation = getMessageModerationService().evaluateOutgoingMessage(text, socketUserRole, convId);
+            recordModerationReviewBestEffort(clientMessageId, convId, senderId, text, moderation);
             if (!moderation.allowed()) {
                 log.warn("🛡️ Chặn tin nhắn thiếu chuẩn mực từ [{}] tại [{}]: {}", senderId, convId, moderation.matchedTerms());
                 Map<String, Object> blocked = new HashMap<>();
@@ -1457,9 +1508,23 @@ public class PulseTcpSocketServer {
         }
 
         public synchronized void sendRaw(String raw) {
-            if (writer != null) {
-                writer.println(raw);
+            if (writer == null) return;
+            if (secureChannelEnabled && activeSessionId != null) {
+                SecuritySessionManager.SecureSession session = securitySessionManager.getSession(activeSessionId);
+                if (session != null && session.aesSessionKey() != null) {
+                    try {
+                        String cipherText = securitySessionManager.encryptPayload(session, raw);
+                        writer.println(objectMapper.writeValueAsString(Map.of(
+                                "type", "SECURE_PAYLOAD",
+                                "cipherText", cipherText
+                        )));
+                        return;
+                    } catch (Exception e) {
+                        log.warn("Lỗi mã hóa AES-256-GCM gửi xuống client {}: {}", clientIp, e.getMessage());
+                    }
+                }
             }
+            writer.println(raw);
         }
 
         private String createJsonString(Map<String, Object> map) {
@@ -1471,6 +1536,7 @@ public class PulseTcpSocketServer {
         }
 
         public void closeConnection() {
+            secureChannelEnabled = false;
             try {
                 if (socket != null && !socket.isClosed()) socket.close();
                 if (reader != null) reader.close();

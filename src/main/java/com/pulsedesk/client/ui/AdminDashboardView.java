@@ -2,6 +2,7 @@ package com.pulsedesk.client.ui;
 
 import com.pulsedesk.client.model.ConversationItem;
 import com.pulsedesk.client.model.InvoiceRequestDto;
+import com.pulsedesk.client.model.ModerationReviewDto;
 import com.pulsedesk.client.model.RegisteredUserDto;
 import com.pulsedesk.client.model.SupportLockDto;
 import com.pulsedesk.client.model.UserSession;
@@ -54,6 +55,7 @@ public class AdminDashboardView extends BorderPane {
     private final Tab invoicesTab = new Tab("Duyệt Hóa đơn PDF");
     private final Tab usersTab = new Tab("Tài khoản & Phân quyền");
     private final Tab multicastTab = new Tab("Thông báo Multicast LAN");
+    private final Tab moderationTab = new Tab("Duyệt cảnh báo & ML");
 
     private final VBox rosterBox = new VBox(8);
     private final VBox queueBox = new VBox(8);
@@ -79,6 +81,17 @@ public class AdminDashboardView extends BorderPane {
     private List<RegisteredUserDto> cachedUsers = List.of();
     private List<InvoiceRequestDto> cachedInvoices = List.of();
     private List<UdpMulticastClient.MulticastAnnouncementItem> cachedMulticasts = List.of();
+    private List<ModerationReviewDto> cachedModerationReviews = List.of();
+    private String activeModerationFilter = "PENDING";
+    private final Button modPendingBtn = new Button("Chờ duyệt");
+    private final Button modConfirmedBtn = new Button("Đã xác nhận");
+    private final Button modDismissedBtn = new Button("Báo nhầm");
+    private final Button modAllBtn = new Button("Tất cả");
+    private final VBox moderationListBox = new VBox(8);
+    private final Label moderationDisclaimerLbl = new Label(
+            "Lưu ý: Kết quả dự đoán từ mô hình ML (TF-IDF + LogisticRegression) chỉ là xác suất để hỗ trợ cảnh báo — cần kiểm duyệt viên xác nhận.");
+    private final TextField modTestInput = new TextField();
+    private final Label modTestResultLbl = new Label("");
 
     private final ScheduledExecutorService debounceExec = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "pulsedesk-admin-debounce");
@@ -232,7 +245,187 @@ public class AdminDashboardView extends BorderPane {
         // Tab 4: Thông báo UDP Multicast LAN (cổng 8892)
         multicastTab.setContent(buildMulticastTabContent());
 
-        tabPane.getTabs().addAll(monitorTab, invoicesTab, usersTab, multicastTab);
+        // Tab 5: Duyệt cảnh báo & ML (moderation_reviews)
+        moderationTab.setContent(buildModerationTabContent());
+
+        tabPane.getTabs().addAll(monitorTab, invoicesTab, usersTab, multicastTab, moderationTab);
+    }
+
+    private VBox buildModerationTabContent() {
+        VBox root = new VBox(10);
+        root.setPadding(new Insets(14, 18, 18, 18));
+
+        VBox disclaimerBox = new VBox(4);
+        disclaimerBox.getStyleClass().add("banner-warning");
+        disclaimerBox.setPadding(new Insets(10, 12, 10, 12));
+        moderationDisclaimerLbl.setWrapText(true);
+        moderationDisclaimerLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
+        disclaimerBox.getChildren().add(moderationDisclaimerLbl);
+
+        VBox testCard = new VBox(8);
+        testCard.getStyleClass().add("card");
+        testCard.setPadding(new Insets(12));
+        Label testTitle = new Label("Kiểm thử phân loại xúc phạm (Luật Java + ML TF-IDF)");
+        testTitle.getStyleClass().add("title-md");
+        modTestInput.setPromptText("Nhập câu cần kiểm tra xác suất xúc phạm...");
+        VietnameseTelexIme.install(modTestInput);
+        HBox.setHgrow(modTestInput, Priority.ALWAYS);
+        Button analyzeBtn = new Button("Phân tích thử");
+        analyzeBtn.getStyleClass().add("btn-secondary");
+        modTestResultLbl.setWrapText(true);
+        modTestResultLbl.getStyleClass().add("caption");
+        analyzeBtn.setOnAction(e -> {
+            String sample = modTestInput.getText() == null ? "" : modTestInput.getText().trim();
+            if (sample.isEmpty()) {
+                modTestResultLbl.setText("Vui lòng nhập nội dung cần phân tích.");
+                return;
+            }
+            analyzeBtn.setDisable(true);
+            modTestResultLbl.setText("Đang gọi luật kiểm duyệt & mô hình Python ML...");
+            new Thread(() -> {
+                PulseApiClient.ModerationAnalyzeResult res = apiClient.analyzeModerationText(sample);
+                Platform.runLater(() -> {
+                    analyzeBtn.setDisable(false);
+                    if (!res.success()) {
+                        modTestResultLbl.setText("Lỗi: " + res.error());
+                        return;
+                    }
+                    int pct = (int) Math.round(res.mlToxicProbability() * 100.0);
+                    String ruleStr = res.ruleBlocked() ? "CHẶN (" + res.matchedTerms() + ")" : "Qua luật cứng";
+                    String mlStr = res.mlAvailable()
+                            ? (res.mlToxic() ? "CẢNH BÁO XÚC PHẠM" : "Bình thường") + " (" + pct + "% • " + res.mlLabel() + ")"
+                            : "ML đang tắt (fallback Java)";
+                    modTestResultLbl.setText("Luật Java: " + ruleStr + "  •  Dự đoán ML: " + mlStr + "\n" + res.disclaimer());
+                });
+            }, "pulsedesk-mod-analyze").start();
+        });
+        HBox testRow = new HBox(8, modTestInput, analyzeBtn);
+        testRow.setAlignment(Pos.CENTER_LEFT);
+        testCard.getChildren().addAll(testTitle, testRow, modTestResultLbl);
+
+        HBox filterBar = new HBox(6, modPendingBtn, modConfirmedBtn, modDismissedBtn, modAllBtn);
+        filterBar.getStyleClass().add("seg-group");
+        modPendingBtn.setOnAction(e -> setModerationFilter("PENDING"));
+        modConfirmedBtn.setOnAction(e -> setModerationFilter("CONFIRMED_VIOLATION"));
+        modDismissedBtn.setOnAction(e -> setModerationFilter("DISMISSED_FALSE_POSITIVE"));
+        modAllBtn.setOnAction(e -> setModerationFilter("ALL"));
+        for (Button b : List.of(modPendingBtn, modConfirmedBtn, modDismissedBtn, modAllBtn)) {
+            b.setMaxWidth(Double.MAX_VALUE);
+            HBox.setHgrow(b, Priority.ALWAYS);
+        }
+        syncModerationFilterButtons();
+
+        ScrollPane listScroll = new ScrollPane(moderationListBox);
+        listScroll.setFitToWidth(true);
+        VBox.setVgrow(listScroll, Priority.ALWAYS);
+
+        root.getChildren().addAll(disclaimerBox, testCard, filterBar, listScroll);
+        return root;
+    }
+
+    private void setModerationFilter(String status) {
+        this.activeModerationFilter = status;
+        syncModerationFilterButtons();
+        reloadModerationOnly();
+    }
+
+    private void syncModerationFilterButtons() {
+        applyModSeg(modPendingBtn, "PENDING".equals(activeModerationFilter));
+        applyModSeg(modConfirmedBtn, "CONFIRMED_VIOLATION".equals(activeModerationFilter));
+        applyModSeg(modDismissedBtn, "DISMISSED_FALSE_POSITIVE".equals(activeModerationFilter));
+        applyModSeg(modAllBtn, "ALL".equals(activeModerationFilter));
+    }
+
+    private static void applyModSeg(Button btn, boolean active) {
+        if (active) {
+            btn.getStyleClass().setAll("button", "seg-btn", "seg-btn-active");
+        } else {
+            btn.getStyleClass().setAll("button", "seg-btn");
+        }
+    }
+
+    private void reloadModerationOnly() {
+        new Thread(() -> {
+            var res = apiClient.fetchModerationReviews(activeModerationFilter);
+            Platform.runLater(() -> {
+                this.cachedModerationReviews = res.items();
+                updateModerationBadge(res.pendingCount());
+                if (res.disclaimer() != null && !res.disclaimer().isBlank()) {
+                    moderationDisclaimerLbl.setText("Lưu ý: " + res.disclaimer());
+                }
+                renderModerationReviews();
+            });
+        }, "pulsedesk-admin-mod-load").start();
+    }
+
+    private void updateModerationBadge(long pendingCount) {
+        moderationTab.setText(pendingCount > 0 ? "Duyệt cảnh báo & ML (" + pendingCount + ")" : "Duyệt cảnh báo & ML");
+    }
+
+    private void renderModerationReviews() {
+        moderationListBox.getChildren().clear();
+        if (cachedModerationReviews == null || cachedModerationReviews.isEmpty()) {
+            moderationListBox.getChildren().add(muted("Không có bản ghi cảnh báo kiểm duyệt nào trong mục này."));
+            return;
+        }
+        for (ModerationReviewDto item : cachedModerationReviews) {
+            VBox card = new VBox(6);
+            card.getStyleClass().add("card");
+            card.setPadding(new Insets(12));
+
+            HBox top = new HBox(8);
+            top.setAlignment(Pos.CENTER_LEFT);
+            Label lblBadge = new Label(item.predictedLabel() + " • " + item.confidencePercent() + "%");
+            lblBadge.getStyleClass().add(item.isPending() ? "chip-amber" : ("CONFIRMED_VIOLATION".equalsIgnoreCase(item.reviewStatus()) ? "chip-red" : "chip-green"));
+            Label srcChip = new Label(item.modelSource().isBlank() ? "MODEL" : item.modelSource());
+            srcChip.getStyleClass().add("chip-blue");
+            Region sp = new Region();
+            HBox.setHgrow(sp, Priority.ALWAYS);
+            Label statusChip = new Label(switch (item.reviewStatus().toUpperCase(Locale.ROOT)) {
+                case "CONFIRMED_VIOLATION" -> "Đã xác nhận vi phạm";
+                case "DISMISSED_FALSE_POSITIVE" -> "Báo nhầm (Đã bỏ qua)";
+                default -> "Chờ kiểm duyệt";
+            });
+            statusChip.getStyleClass().add("chip-slate");
+            top.getChildren().addAll(lblBadge, srcChip, sp, statusChip);
+
+            Label contentLbl = new Label(item.content());
+            contentLbl.setWrapText(true);
+            contentLbl.setStyle("-fx-font-weight: bold;");
+
+            String metaText = "Người gửi: " + item.senderId() + " • Hội thoại: " + item.conversationId();
+            if (item.reviewedBy() != null && !item.reviewedBy().isBlank()) {
+                metaText += " • Người duyệt: " + item.reviewedBy();
+            }
+            Label meta = new Label(metaText);
+            meta.getStyleClass().add("caption");
+
+            card.getChildren().addAll(top, contentLbl, meta);
+            if (item.isPending()) {
+                Button confirmBtn = new Button("Xác nhận vi phạm");
+                confirmBtn.getStyleClass().add("btn-danger-soft");
+                confirmBtn.setOnAction(e -> submitModerationDecision(item.id(), "CONFIRM", confirmBtn));
+
+                Button dismissBtn = new Button("Bỏ qua (Báo nhầm)");
+                dismissBtn.getStyleClass().add("btn-secondary");
+                dismissBtn.setOnAction(e -> submitModerationDecision(item.id(), "DISMISS", dismissBtn));
+
+                HBox actions = new HBox(8, confirmBtn, dismissBtn);
+                card.getChildren().add(actions);
+            }
+            moderationListBox.getChildren().add(card);
+        }
+    }
+
+    private void submitModerationDecision(String id, String decision, Button clicked) {
+        clicked.setDisable(true);
+        new Thread(() -> {
+            var res = apiClient.decideModerationReview(id, decision);
+            Platform.runLater(() -> {
+                showFeedback(res.message(), !res.success());
+                reloadModerationOnly();
+            });
+        }, "pulsedesk-admin-mod-decide").start();
     }
 
     private VBox buildMulticastTabContent() {
@@ -318,6 +511,7 @@ public class AdminDashboardView extends BorderPane {
             List<ConversationItem> convs = apiClient.fetchConversations();
             List<InvoiceRequestDto> allInvoices = apiClient.fetchInvoices(null, "ALL");
             List<UdpMulticastClient.MulticastAnnouncementItem> multicasts = apiClient.fetchMulticastAnnouncements();
+            PulseApiClient.ModerationListResult modRes = apiClient.fetchModerationReviews(activeModerationFilter);
             long pendingCount = allInvoices.stream()
                     .filter(i -> "PENDING_ADMIN".equalsIgnoreCase(i.status()))
                     .count();
@@ -325,11 +519,14 @@ public class AdminDashboardView extends BorderPane {
                 this.cachedUsers = users;
                 this.cachedInvoices = allInvoices;
                 this.cachedMulticasts = multicasts;
+                this.cachedModerationReviews = modRes.items();
                 updateInvoicePendingBadge(pendingCount);
+                updateModerationBadge(modRes.pendingCount());
                 renderMonitor(users, sup, convs);
                 renderInvoices();
                 renderUsers();
                 renderMulticasts();
+                renderModerationReviews();
                 kpiUsers.setText(String.valueOf(users.size()));
             });
         }, "pulsedesk-admin-load-all").start();

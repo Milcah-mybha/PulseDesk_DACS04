@@ -5,6 +5,7 @@ Mặc định lắng nghe tại http://127.0.0.1:5001
 Endpoints:
   GET  /health
   POST /predict-spam   {"text": "..."} -> {"isSpam": bool, "confidence": float, "reason": str}
+  POST /predict-toxic  {"text": "..."} -> {"isToxic": bool, "confidence": float, "toxicProbability": float, "label": str, "disclaimer": str, "reason": str}
   POST /classify-topic {"text": "..."} -> {"topic": str, "confidence": float, "scores": {...}}
 """
 
@@ -40,6 +41,7 @@ def create_server(host: str = "127.0.0.1", port: int = 5001, models: PulseMlMode
                     "status": "UP",
                     "model": "TF-IDF + LogisticRegression",
                     "spamMetrics": ml_models.spam_metrics,
+                    "toxicMetrics": ml_models.toxic_metrics,
                     "topicMetrics": ml_models.topic_metrics,
                 })
             else:
@@ -56,6 +58,8 @@ def create_server(host: str = "127.0.0.1", port: int = 5001, models: PulseMlMode
 
             if route == "/predict-spam":
                 self._send_json(200, ml_models.predict_spam(text))
+            elif route == "/predict-toxic":
+                self._send_json(200, ml_models.predict_toxic(text))
             elif route == "/classify-topic":
                 self._send_json(200, ml_models.classify_topic(text))
             else:
@@ -74,6 +78,7 @@ def main():
     models = PulseMlModels()
     print(f"PulseDesk ML Service đang chạy tại http://{host}:{port}")
     print(f"  - Spam F1      : {models.spam_metrics['f1']} (precision={models.spam_metrics['precision']}, recall={models.spam_metrics['recall']})")
+    print(f"  - Toxic F1     : {models.toxic_metrics['f1']} (precision={models.toxic_metrics['precision']}, recall={models.toxic_metrics['recall']})")
     print(f"  - Topic F1Macro: {models.topic_metrics['f1Macro']}")
     server = create_server(host=host, port=port, models=models)
     try:

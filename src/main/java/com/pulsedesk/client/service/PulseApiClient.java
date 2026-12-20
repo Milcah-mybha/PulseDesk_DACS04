@@ -1816,6 +1816,116 @@ public class PulseApiClient {
         }
     }
 
+    // ================= MODERATION REVIEWS & ML TOXIC ANALYSIS =================
+
+    public record ModerationListResult(
+            List<ModerationReviewDto> items,
+            long pendingCount,
+            String disclaimer
+    ) {}
+
+    public record ModerationAnalyzeResult(
+            boolean success,
+            boolean ruleBlocked,
+            String ruleCode,
+            List<String> matchedTerms,
+            boolean mlAvailable,
+            boolean mlToxic,
+            String mlLabel,
+            double mlToxicProbability,
+            String mlReason,
+            String disclaimer,
+            String error
+    ) {}
+
+    public ModerationListResult fetchModerationReviews(String status) {
+        List<ModerationReviewDto> list = new ArrayList<>();
+        String defaultDisclaimer = "Kết quả dự đoán từ mô hình TF-IDF + LogisticRegression chỉ là xác suất — cần kiểm duyệt viên xác nhận.";
+        try {
+            String st = (status == null || status.isBlank()) ? "ALL" : status.trim().toUpperCase(Locale.ROOT);
+            HttpResponse<String> resp = http.send(req("/moderation/reviews?status=" + enc(st) + "&limit=100", 6).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) {
+                return new ModerationListResult(list, 0L, defaultDisclaimer);
+            }
+            JSONObject root = parseJsonObj(resp.body());
+            JSONArray arr = root.optJSONArray("items");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    list.add(new ModerationReviewDto(
+                            o.optString("id", ""),
+                            o.optString("messageId", ""),
+                            o.optString("conversationId", ""),
+                            o.optString("senderId", ""),
+                            o.optString("content", ""),
+                            o.optString("predictedLabel", ""),
+                            o.optDouble("confidence", 0.0),
+                            o.optString("modelSource", ""),
+                            o.optString("reviewStatus", "PENDING"),
+                            o.optString("reviewedBy", ""),
+                            o.optLong("createdAt", 0L)
+                    ));
+                }
+            }
+            return new ModerationListResult(list, root.optLong("pendingCount", 0L),
+                    root.optString("disclaimer", defaultDisclaimer));
+        } catch (Exception ex) {
+            return new ModerationListResult(list, 0L, defaultDisclaimer);
+        }
+    }
+
+    public ActionResponse decideModerationReview(String reviewId, String decision) {
+        try {
+            JSONObject body = new JSONObject().put("decision", decision == null ? "" : decision.trim());
+            HttpResponse<String> resp = http.send(req("/moderation/reviews/" + enc(reviewId) + "/decision", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            String msg = ok
+                    ? ("CONFIRM".equalsIgnoreCase(decision) ? "Đã xác nhận vi phạm." : "Đã đánh dấu báo nhầm (bỏ qua).")
+                    : json.optString("error", "Không thể cập nhật trạng thái duyệt.");
+            return new ActionResponse(ok, ok ? "UPDATED" : "ERROR", msg, null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    public ModerationAnalyzeResult analyzeModerationText(String text) {
+        String defaultDisclaimer = "Kết quả dự đoán từ mô hình TF-IDF + LogisticRegression chỉ là xác suất — cần kiểm duyệt viên xác nhận.";
+        try {
+            JSONObject body = new JSONObject().put("text", text == null ? "" : text.trim());
+            HttpResponse<String> resp = http.send(req("/moderation/analyze", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject o = parseJsonObj(resp.body());
+            if (resp.statusCode() != 200 || !"SUCCESS".equalsIgnoreCase(o.optString("status"))) {
+                return new ModerationAnalyzeResult(false, false, "", List.of(), false, false,
+                        "ERROR", 0.0, "", defaultDisclaimer, o.optString("error", "Không phân tích được."));
+            }
+            return new ModerationAnalyzeResult(
+                    true,
+                    o.optBoolean("ruleBlocked", false),
+                    o.optString("ruleCode", "OK"),
+                    parseStringList(o.optJSONArray("matchedTerms")),
+                    o.optBoolean("mlAvailable", false),
+                    o.optBoolean("mlToxic", false),
+                    o.optString("mlLabel", "CLEAN"),
+                    o.optDouble("mlToxicProbability", 0.0),
+                    o.optString("mlReason", ""),
+                    o.optString("disclaimer", defaultDisclaimer),
+                    ""
+            );
+        } catch (Exception ex) {
+            return new ModerationAnalyzeResult(false, false, "", List.of(), false, false,
+                    "ERROR", 0.0, "", defaultDisclaimer, "Lỗi kết nối: " + ex.getMessage());
+        }
+    }
+
     // ================= HELPERS =================
 
     private static JSONArray parseJsonArray(String body) {
