@@ -45,10 +45,10 @@ class ModerationReviewWorkflowTest {
         String staffToken = "Bearer " + controller.getApiSessionManager()
                 .issueSession("s1", "staff@pulsedesk.vn", "staff_1", "Tư vấn viên", UserRole.STAFF).token();
 
-        // Customer blocked from moderation endpoints
-        assertEquals(HttpStatus.FORBIDDEN, controller.listModerationReviews(custToken, "PENDING", 50).getStatusCode());
-        assertEquals(HttpStatus.FORBIDDEN, controller.decideModerationReview(custToken, doc.getId(), Map.of("decision", "CONFIRM")).getStatusCode());
-        assertEquals(HttpStatus.FORBIDDEN, controller.analyzeModerationText(custToken, Map.of("text", "test")).getStatusCode());
+        // Unauthenticated requests are still blocked; authenticated USER has uniform access
+        assertEquals(HttpStatus.UNAUTHORIZED, controller.listModerationReviews(null, "PENDING", 50).getStatusCode());
+        assertEquals(HttpStatus.OK, controller.listModerationReviews(custToken, "PENDING", 50).getStatusCode());
+        assertEquals(HttpStatus.OK, controller.analyzeModerationText(custToken, Map.of("text", "test")).getStatusCode());
 
         // Staff lists pending review and sees probabilistic disclaimer
         var listRes = controller.listModerationReviews(staffToken, "PENDING", 50);

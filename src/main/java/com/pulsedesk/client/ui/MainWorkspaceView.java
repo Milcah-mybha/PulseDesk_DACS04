@@ -44,7 +44,7 @@ import java.util.*;
 public class MainWorkspaceView extends StackPane {
 
     private enum SidebarTab { CHATS, GROUPS, SPAM }
-    private enum NavSection { CHAT, AI, KNOWLEDGE, POLICIES, INVOICES, SETTINGS }
+    private enum NavSection { CHAT, AI, KNOWLEDGE, SETTINGS }
 
     private final Stage ownerStage;
     private UserSession session;
@@ -78,8 +78,6 @@ public class MainWorkspaceView extends StackPane {
     private final Button dockChatBtn = new Button();
     private final Button dockAiBtn = new Button();
     private final Button dockKbBtn = new Button();
-    private final Button dockPolicyBtn = new Button();
-    private final Button dockInvoicesBtn = new Button();
     private final Button dockSettingsBtn = new Button();
     private final Region dockIndicator = new Region();
     private final Button aiOrbBtn = new Button();
@@ -113,8 +111,6 @@ public class MainWorkspaceView extends StackPane {
     private final ChatPaneView chatPane;
     private final AiAssistantView aiView;
     private final KnowledgeHubView kbView;
-    private final CustomerPoliciesView policiesView;
-    private final CustomerInvoicesView invoicesView;
     private final SettingsView settingsView;
 
     private final PulseTcpClient.TcpListener tcpListener;
@@ -161,14 +157,10 @@ public class MainWorkspaceView extends StackPane {
                 () -> new ArrayList<>(allConversations)
         );
         this.aiView = new AiAssistantView(session, apiClient, this::openSupportChatWithDraft);
-        this.kbView = session.isStaffOrAdmin()
-                ? new KnowledgeHubView(ownerStage, session, apiClient, draft -> {
-                    switchNav(NavSection.CHAT);
-                    chatPane.insertDraftText(draft);
-                })
-                : null;
-        this.policiesView = new CustomerPoliciesView(apiClient);
-        this.invoicesView = new CustomerInvoicesView(apiClient, this::openSupportChatWithDraft);
+        this.kbView = new KnowledgeHubView(ownerStage, session, apiClient, draft -> {
+            switchNav(NavSection.CHAT);
+            chatPane.insertDraftText(draft);
+        });
         this.settingsView = new SettingsView(
                 ownerStage,
                 session,
@@ -180,7 +172,7 @@ public class MainWorkspaceView extends StackPane {
                     applyFilter();
                 },
                 this::openConversationFromSettings,
-                () -> switchNav(NavSection.POLICIES),
+                () -> switchNav(NavSection.KNOWLEDGE),
                 onLogout
         );
 
@@ -352,13 +344,9 @@ public class MainWorkspaceView extends StackPane {
         configureDockTab(dockChatBtn, UiKit.ICON_CHAT, "Chat", "Tin nhắn & Nhóm", () -> switchNav(NavSection.CHAT));
         configureDockTab(dockAiBtn, UiKit.ICON_AI_SPARKLE, "AI", "Trợ lý AI 24/7", () -> switchNav(NavSection.AI));
         configureDockTab(dockKbBtn, UiKit.ICON_KNOWLEDGE, "Tri thức", "Trung tâm Tri thức AI", () -> switchNav(NavSection.KNOWLEDGE));
-        configureDockTab(dockPolicyBtn, UiKit.ICON_POLICY, "Chính sách", "Chính sách & Hướng dẫn", () -> switchNav(NavSection.POLICIES));
-        configureDockTab(dockInvoicesBtn, UiKit.ICON_INVOICE, "Hóa đơn", "Hóa đơn của tôi", () -> switchNav(NavSection.INVOICES));
         configureDockTab(dockSettingsBtn, UiKit.ICON_SETTINGS, "Cài đặt", "Cài đặt & Chủ đề Liquid Glass", () -> switchNav(NavSection.SETTINGS));
 
-        HBox tabs = session.isCustomer()
-                ? new HBox(0, dockChatBtn, dockAiBtn, dockPolicyBtn, dockInvoicesBtn, dockSettingsBtn)
-                : new HBox(0, dockChatBtn, dockAiBtn, dockKbBtn, dockSettingsBtn);
+        HBox tabs = new HBox(0, dockChatBtn, dockAiBtn, dockKbBtn, dockSettingsBtn);
         tabs.setAlignment(Pos.CENTER_LEFT);
         dockShell.getChildren().addAll(dockIndicator, tabs);
         UiKit.installMouseSpecular(dockShell);
@@ -423,29 +411,15 @@ public class MainWorkspaceView extends StackPane {
 
         setDockTabActive(dockChatBtn, activeNav == NavSection.CHAT, activeHex, idleHex);
         setDockTabActive(dockAiBtn, activeNav == NavSection.AI, activeHex, idleHex);
-        if (session.isCustomer()) {
-            setDockTabActive(dockPolicyBtn, activeNav == NavSection.POLICIES, activeHex, idleHex);
-            setDockTabActive(dockInvoicesBtn, activeNav == NavSection.INVOICES, activeHex, idleHex);
-            setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS, activeHex, idleHex);
-        } else {
-            setDockTabActive(dockKbBtn, activeNav == NavSection.KNOWLEDGE, activeHex, idleHex);
-            setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS || activeNav == NavSection.POLICIES || activeNav == NavSection.INVOICES, activeHex, idleHex);
-        }
+        setDockTabActive(dockKbBtn, activeNav == NavSection.KNOWLEDGE, activeHex, idleHex);
+        setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS, activeHex, idleHex);
 
-        int idx = session.isCustomer()
-                ? switch (activeNav) {
-                    case CHAT -> 0;
-                    case AI -> 1;
-                    case POLICIES, KNOWLEDGE -> 2;
-                    case INVOICES -> 3;
-                    case SETTINGS -> 4;
-                }
-                : switch (activeNav) {
-                    case CHAT -> 0;
-                    case AI -> 1;
-                    case KNOWLEDGE -> 2;
-                    case SETTINGS, POLICIES, INVOICES -> 3;
-                };
+        int idx = switch (activeNav) {
+            case CHAT -> 0;
+            case AI -> 1;
+            case KNOWLEDGE -> 2;
+            case SETTINGS -> 3;
+        };
         double targetX = idx * DOCK_TAB_WIDTH;
         UiKit.playSlideX(dockIndicator, targetX, 170);
     }
@@ -650,13 +624,13 @@ public class MainWorkspaceView extends StackPane {
         who.setDisable(true);
         MenuItem settingsItem = new MenuItem("Cài đặt hệ thống");
         settingsItem.setOnAction(e -> switchNav(NavSection.SETTINGS));
-        MenuItem policyItem = new MenuItem("Chính sách & Hướng dẫn");
-        policyItem.setOnAction(e -> switchNav(NavSection.POLICIES));
+        MenuItem kbItem = new MenuItem("Trung tâm Tri thức AI");
+        kbItem.setOnAction(e -> switchNav(NavSection.KNOWLEDGE));
         MenuItem themeItem = new MenuItem("Đổi nhanh Sáng / Tối");
         themeItem.setOnAction(e -> GlassThemeManager.toggleLightDark());
         MenuItem logoutItem = new MenuItem("Đăng xuất");
         logoutItem.setOnAction(e -> onLogout.run());
-        menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, policyItem, themeItem, new SeparatorMenuItem(), logoutItem);
+        menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, kbItem, themeItem, new SeparatorMenuItem(), logoutItem);
         menu.show(avatarMenuBtn, Side.TOP, 0, -6);
     }
 
@@ -875,14 +849,10 @@ public class MainWorkspaceView extends StackPane {
     }
 
     private void switchNav(NavSection target) {
-        NavSection effectiveTarget = (target == NavSection.KNOWLEDGE && session.isCustomer())
-                ? NavSection.POLICIES
-                : target;
+        NavSection effectiveTarget = target == null ? NavSection.CHAT : target;
         javafx.scene.Node view = switch (effectiveTarget) {
             case AI -> aiView;
-            case KNOWLEDGE -> kbView != null ? kbView : chatPane;
-            case POLICIES -> policiesView;
-            case INVOICES -> invoicesView;
+            case KNOWLEDGE -> kbView;
             case SETTINGS -> settingsView;
             default -> chatPane;
         };
@@ -901,10 +871,8 @@ public class MainWorkspaceView extends StackPane {
         if (changed) {
             UiKit.animateViewEnter(view);
         }
-        if (effectiveTarget == NavSection.KNOWLEDGE && kbView != null) {
+        if (effectiveTarget == NavSection.KNOWLEDGE) {
             kbView.reloadAll();
-        } else if (effectiveTarget == NavSection.INVOICES) {
-            invoicesView.reload();
         } else if (effectiveTarget == NavSection.SETTINGS) {
             settingsView.onShown();
         }
@@ -912,37 +880,7 @@ public class MainWorkspaceView extends StackPane {
 
     private void openSupportChatWithDraft(String draft) {
         switchNav(NavSection.CHAT);
-        if (session.isCustomer()) {
-            String supportId = "support_" + session.canonicalKey();
-            ConversationItem existing = allConversations.stream()
-                    .filter(c -> supportId.equals(c.id()))
-                    .findFirst()
-                    .orElse(null);
-            if (existing == null) {
-                existing = new ConversationItem(
-                        supportId,
-                        "Hỗ trợ CSKH",
-                        "Kênh hỗ trợ trực tuyến 24/7",
-                        session.canonicalKey(),
-                        session.bestDisplayName(),
-                        false,
-                        "",
-                        List.of(session.canonicalKey()),
-                        "Hỗ trợ khách hàng",
-                        false,
-                        "",
-                        0,
-                        0,
-                        "Bắt đầu trò chuyện với tư vấn viên",
-                        "",
-                        null
-                );
-                allConversations.add(0, existing);
-                applyFilter();
-            }
-            chatPane.showConversation(existing);
-            selectConversationById(supportId);
-        } else if (chatPane.getCurrentConversation() == null && !allConversations.isEmpty()) {
+        if (chatPane.getCurrentConversation() == null && !allConversations.isEmpty()) {
             ConversationItem first = allConversations.get(0);
             chatPane.showConversation(first);
             selectConversationById(first.id());

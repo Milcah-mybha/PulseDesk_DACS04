@@ -72,8 +72,8 @@ public class SecurityAuditRemoteServiceImpl extends UnicastRemoteObject implemen
 
     @Override
     public List<AuditEntryDto> getRecentAudits(String sessionToken, int limit) throws RemoteException {
-        if (!authService.verifySession(sessionToken, "STAFF")) {
-            throw new SecurityException("Chỉ Nhân viên hoặc Quản trị viên mới được xem nhật ký kiểm toán!");
+        if (!authService.verifySession(sessionToken, null)) {
+            throw new SecurityException("Phiên làm việc không hợp lệ hoặc đã hết hạn!");
         }
         int safeLimit = Math.max(1, Math.min(limit <= 0 ? 20 : limit, 100));
         List<AuditEntryDto> out = new ArrayList<>(safeLimit);

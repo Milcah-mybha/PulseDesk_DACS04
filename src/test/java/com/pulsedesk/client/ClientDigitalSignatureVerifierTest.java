@@ -83,9 +83,9 @@ class ClientDigitalSignatureVerifierTest {
     @Test
     void multicastClientMapsGroupsAndVerifiesHmacPackets() {
         assertEquals(List.of(UdpMulticastClient.GROUP_ALL), UdpMulticastClient.groupsForRole("CUSTOMER"));
-        assertEquals(List.of(UdpMulticastClient.GROUP_ALL, UdpMulticastClient.GROUP_STAFF), UdpMulticastClient.groupsForRole("STAFF"));
-        assertEquals(List.of(UdpMulticastClient.GROUP_ALL, UdpMulticastClient.GROUP_STAFF, UdpMulticastClient.GROUP_ADMIN),
-                UdpMulticastClient.groupsForRole("ADMIN"));
+        assertEquals(List.of(UdpMulticastClient.GROUP_ALL), UdpMulticastClient.groupsForRole("STAFF"));
+        assertEquals(List.of(UdpMulticastClient.GROUP_ALL), UdpMulticastClient.groupsForRole("ADMIN"));
+        assertEquals(List.of(UdpMulticastClient.GROUP_ALL), UdpMulticastClient.groupsForRole("USER"));
 
         String secret = "ClientMulticastSecret!";
         PulseMulticastAnnouncementService svc = new PulseMulticastAnnouncementService(false, 8892, 2, secret);
@@ -105,19 +105,11 @@ class ClientDigitalSignatureVerifierTest {
         packet.put("message", "Nội dung giả mạo");
         assertNull(UdpMulticastClient.parseAndVerify(packet.toString(), secret));
 
-        // Client-side role filter prevents cross-role multicast leakage
+        // Flattened system role: every user listens only to unified ALL channel
+        assertTrue(UdpMulticastClient.isAllowedForRole("ALL", UdpMulticastClient.GROUP_ALL, "USER"));
         assertTrue(UdpMulticastClient.isAllowedForRole("ALL", UdpMulticastClient.GROUP_ALL, "CUSTOMER"));
-        assertFalse(UdpMulticastClient.isAllowedForRole("STAFF", UdpMulticastClient.GROUP_STAFF, "CUSTOMER"));
-        assertFalse(UdpMulticastClient.isAllowedForRole("ADMIN", UdpMulticastClient.GROUP_ADMIN, "CUSTOMER"));
-        assertFalse(UdpMulticastClient.isAllowedForRole("STAFF", "", "CUSTOMER"));
-
-        assertTrue(UdpMulticastClient.isAllowedForRole("ALL", UdpMulticastClient.GROUP_ALL, "STAFF"));
-        assertTrue(UdpMulticastClient.isAllowedForRole("STAFF", UdpMulticastClient.GROUP_STAFF, "STAFF"));
-        assertFalse(UdpMulticastClient.isAllowedForRole("ADMIN", UdpMulticastClient.GROUP_ADMIN, "STAFF"));
-        assertFalse(UdpMulticastClient.isAllowedForRole("ADMIN", UdpMulticastClient.GROUP_ALL, "STAFF"));
-
-        assertTrue(UdpMulticastClient.isAllowedForRole("ALL", UdpMulticastClient.GROUP_ALL, "ADMIN"));
-        assertTrue(UdpMulticastClient.isAllowedForRole("STAFF", UdpMulticastClient.GROUP_STAFF, "ADMIN"));
-        assertTrue(UdpMulticastClient.isAllowedForRole("ADMIN", UdpMulticastClient.GROUP_ADMIN, "ADMIN"));
+        assertFalse(UdpMulticastClient.isAllowedForRole("STAFF", UdpMulticastClient.GROUP_STAFF, "USER"));
+        assertFalse(UdpMulticastClient.isAllowedForRole("ADMIN", UdpMulticastClient.GROUP_ADMIN, "USER"));
+        assertFalse(UdpMulticastClient.isAllowedForRole("STAFF", "", "USER"));
     }
 }

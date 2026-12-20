@@ -183,4 +183,44 @@ class SqliteServerPersistenceTest {
         assertEquals("vux", users.findById("u1").orElseThrow().getUsername());
         assertEquals("vux_2", users.findById("u2").orElseThrow().getUsername());
     }
+
+    @Test
+    void migratesLegacyRolesToUniformUserOnStartup() throws Exception {
+        String dbFile = tempDir.resolve("role_sync_migration.db").toString();
+        try (java.sql.Connection conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+             java.sql.Statement st = conn.createStatement()) {
+            st.execute("""
+                CREATE TABLE users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    staff_id TEXT,
+                    username TEXT,
+                    full_name TEXT,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    avatar_url TEXT,
+                    created_at INTEGER,
+                    updated_at INTEGER
+                )
+            """);
+            st.execute("INSERT INTO users (id, email, full_name, password_hash, role, active) VALUES ('a1', 'a@p.vn', 'Admin', 'h', 'ADMIN', 1)");
+            st.execute("INSERT INTO users (id, email, full_name, password_hash, role, active) VALUES ('s1', 's@p.vn', 'Staff', 'h', 'STAFF', 1)");
+            st.execute("INSERT INTO users (id, email, full_name, password_hash, role, active) VALUES ('c1', 'c@p.vn', 'Customer', 'h', 'CUSTOMER', 1)");
+        }
+
+        SqliteDatabaseManager db = new SqliteDatabaseManager(dbFile);
+        db.withReadConnection(conn -> {
+            try (java.sql.Statement st = conn.createStatement();
+                 java.sql.ResultSet rs = st.executeQuery("SELECT role FROM users")) {
+                int count = 0;
+                while (rs.next()) {
+                    assertEquals("USER", rs.getString("role"));
+                    count++;
+                }
+                assertEquals(3, count);
+            }
+            return null;
+        });
+    }
 }

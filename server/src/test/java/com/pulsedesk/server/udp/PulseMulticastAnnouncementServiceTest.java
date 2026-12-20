@@ -81,21 +81,18 @@ class PulseMulticastAnnouncementServiceTest {
         String staffToken = controller.getApiSessionManager().issueSession("s1", "s1@pulsedesk.vn", "s1", "Nhân viên", UserRole.STAFF).token();
         String adminToken = controller.getApiSessionManager().issueSession("a1", "a1@pulsedesk.vn", "a1", "Quản trị", UserRole.ADMIN).token();
 
-        // Customer cannot announce
+        // Unauthenticated announce still rejected; authenticated USERs have equal access
+        mockMvc.perform(post("/api/multicast/announce")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channel\":\"ALL\",\"title\":\"Hi\",\"message\":\"Body\"}"))
+                .andExpect(status().isUnauthorized());
+
         mockMvc.perform(post("/api/multicast/announce")
                         .header("Authorization", "Bearer " + custToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"channel\":\"ALL\",\"title\":\"Hi\",\"message\":\"Body\"}"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk());
 
-        // Staff cannot announce to ALL or ADMIN
-        mockMvc.perform(post("/api/multicast/announce")
-                        .header("Authorization", "Bearer " + staffToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"channel\":\"ALL\",\"title\":\"Hi\",\"message\":\"Body\"}"))
-                .andExpect(status().isForbidden());
-
-        // Staff CAN announce to STAFF channel
         mockMvc.perform(post("/api/multicast/announce")
                         .header("Authorization", "Bearer " + staffToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -103,7 +100,6 @@ class PulseMulticastAnnouncementServiceTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.announcement.groupAddress").value(PulseMulticastAnnouncementService.GROUP_STAFF));
 
-        // Admin can announce to ALL
         mockMvc.perform(post("/api/multicast/announce")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -111,14 +107,13 @@ class PulseMulticastAnnouncementServiceTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.announcement.groupAddress").value(PulseMulticastAnnouncementService.GROUP_ALL));
 
-        // Role-filtered listing
         mockMvc.perform(get("/api/multicast/announcements").header("Authorization", "Bearer " + custToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1));
+                .andExpect(jsonPath("$.items.length()").value(3));
 
         mockMvc.perform(get("/api/multicast/announcements").header("Authorization", "Bearer " + staffToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(2));
+                .andExpect(jsonPath("$.items.length()").value(3));
     }
 
     @Test

@@ -51,7 +51,7 @@ public class ApiSessionManager {
                 user.getEmail() != null ? user.getEmail() : "",
                 user.getStaffId() != null ? user.getStaffId() : "",
                 user.getFullName() != null ? user.getFullName() : "",
-                user.getRole() != null ? user.getRole() : UserRole.CUSTOMER
+                UserRole.USER
         );
     }
 
@@ -65,7 +65,7 @@ public class ApiSessionManager {
                 email != null ? email.trim() : "",
                 staffId != null ? staffId.trim() : "",
                 fullName != null ? fullName.trim() : "",
-                role != null ? role : UserRole.CUSTOMER,
+                UserRole.USER,
                 Instant.now().plus(SESSION_TTL)
         );
         sessionsByToken.put(token, session);

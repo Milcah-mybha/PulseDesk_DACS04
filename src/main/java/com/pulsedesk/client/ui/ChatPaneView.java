@@ -1411,7 +1411,7 @@ public class ChatPaneView extends BorderPane {
                     ChatMessageItem localMsg = new ChatMessageItem(
                             msgId, convSnapshot.id(), session.canonicalKey(), session.bestDisplayName(),
                             session.bestDisplayName(),
-                            session.isCustomer() ? "CUSTOMER" : (session.isAdmin() ? "ADMIN" : "STAFF"), caption,
+                            "USER", caption,
                             new SimpleDateFormat("HH:mm").format(new Date()), att,
                             replyId, replySender, replySnip, false, "", false, false, "", false
                     );
@@ -1476,7 +1476,7 @@ public class ChatPaneView extends BorderPane {
                 session.canonicalKey(),
                 session.bestDisplayName(),
                 session.bestDisplayName(),
-                session.isCustomer() ? "CUSTOMER" : (session.isAdmin() ? "ADMIN" : "STAFF"),
+                "USER",
                 clean,
                 new SimpleDateFormat("HH:mm").format(new Date()),
                 null,
@@ -2177,77 +2177,7 @@ public class ChatPaneView extends BorderPane {
             infoDrawerContent.getChildren().add(membersCard);
         }
 
-        // --- Card 3: Điều phối CSKH (chỉ Nhân viên / Admin ở kênh hỗ trợ) ---
-        if (session.isStaffOrAdmin() && ConversationItem.isSupportConversation(conv.id())) {
-            VBox dispatchCard = new VBox(8);
-            dispatchCard.getStyleClass().add("drawer-section");
-
-            HBox dHead = new HBox(6);
-            dHead.setAlignment(Pos.CENTER_LEFT);
-            Label dTitle = new Label("Điều phối CSKH");
-            dTitle.getStyleClass().add("field-label");
-            Region dSp = new Region();
-            HBox.setHgrow(dSp, Priority.ALWAYS);
-
-            SupportLockDto lock = conv.lockRecord();
-            String stateText = "Chờ tiếp nhận";
-            String stateChipCls = "chip-amber";
-            if (lock != null) {
-                String owner = lock.assignedStaffName().isBlank() ? "" : " • " + lock.assignedStaffName();
-                stateText = lock.stateLabelVi() + owner;
-                stateChipCls = switch (lock.lockState().toUpperCase()) {
-                    case "ASSIGNED" -> "chip-green";
-                    case "RESOLVED" -> "chip-slate";
-                    default -> "chip-amber";
-                };
-            }
-            Label stateChip = new Label(stateText);
-            stateChip.getStyleClass().setAll(stateChipCls);
-            stateChip.setMaxWidth(150);
-            stateChip.setTextOverrun(OverrunStyle.ELLIPSIS);
-            dHead.getChildren().addAll(dTitle, dSp, stateChip);
-
-            GridPane grid = new GridPane();
-            grid.setHgap(6);
-            grid.setVgap(6);
-            ColumnConstraints cc1 = new ColumnConstraints();
-            cc1.setPercentWidth(50);
-            ColumnConstraints cc2 = new ColumnConstraints();
-            cc2.setPercentWidth(50);
-            grid.getColumnConstraints().addAll(cc1, cc2);
-
-            Button claimBtn = new Button("Tiếp nhận");
-            claimBtn.getStyleClass().add("btn-secondary");
-            claimBtn.setMaxWidth(Double.MAX_VALUE);
-            claimBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
-            claimBtn.setOnAction(e -> runSupportAction("claim"));
-
-            Button transferBtn = new Button("Chuyển giao");
-            transferBtn.getStyleClass().add("btn-ghost");
-            transferBtn.setMaxWidth(Double.MAX_VALUE);
-            transferBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
-            transferBtn.setOnAction(e -> openTransferDialog());
-
-            Button releaseBtn = new Button("Nhả khóa");
-            releaseBtn.getStyleClass().add("btn-ghost");
-            releaseBtn.setMaxWidth(Double.MAX_VALUE);
-            releaseBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
-            releaseBtn.setOnAction(e -> runSupportAction("release"));
-
-            Button resolveBtn = new Button("Hoàn tất");
-            resolveBtn.getStyleClass().add("btn-success");
-            resolveBtn.setMaxWidth(Double.MAX_VALUE);
-            resolveBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
-            resolveBtn.setOnAction(e -> runSupportAction("resolve"));
-
-            grid.add(claimBtn, 0, 0);
-            grid.add(transferBtn, 1, 0);
-            grid.add(releaseBtn, 0, 1);
-            grid.add(resolveBtn, 1, 1);
-
-            dispatchCard.getChildren().addAll(dHead, grid);
-            infoDrawerContent.getChildren().add(dispatchCard);
-        }
+        // (Đã gỡ thẻ Điều phối CSKH — mọi tài khoản đều là người dùng ngang nhau; vai trò nhóm vẫn giữ nguyên ở Card 2.)
 
         // --- Card 4: Tệp đã chia sẻ ---
         List<ChatMessageItem> withFiles = messages.stream()
@@ -3189,23 +3119,16 @@ public class ChatPaneView extends BorderPane {
                 }
             }
         } else {
-            if (session.isStaffOrAdmin()) {
-                String cId = currentConv.customerId();
-                String cName = (currentConv.customerName() != null && !currentConv.customerName().isBlank())
-                        ? currentConv.customerName() : currentConv.title();
-                if (cId != null && !cId.isBlank()) {
-                    RegisteredUserDto u = findUserForMemberId(directory, cId);
-                    String handle = buildHandleForUser(u, cId, cName);
-                    String token = "@" + handle;
-                    String hay = stripAccents((cName + " " + handle).toLowerCase(Locale.ROOT));
-                    if (q.isEmpty() || hay.contains(q)) {
-                        result.add(new MentionCandidate(token, cName, token, "Khách", false, false));
-                    }
-                }
-            } else {
-                MentionCandidate cskhOpt = new MentionCandidate("@CSKH", "Bộ phận CSKH", "@CSKH • Hỗ trợ viên", "CSKH", false, false);
-                if (q.isEmpty() || "cskh".contains(q) || "ho tro".contains(q)) {
-                    result.add(cskhOpt);
+            String peerId = currentConv.customerId();
+            String peerName = (currentConv.customerName() != null && !currentConv.customerName().isBlank())
+                    ? currentConv.customerName() : currentConv.title();
+            if (peerId != null && !peerId.isBlank()) {
+                RegisteredUserDto u = findUserForMemberId(directory, peerId);
+                String handle = buildHandleForUser(u, peerId, peerName);
+                String token = "@" + handle;
+                String hay = stripAccents((peerName + " " + handle).toLowerCase(Locale.ROOT));
+                if (q.isEmpty() || hay.contains(q)) {
+                    result.add(new MentionCandidate(token, peerName, token, "", false, false));
                 }
             }
         }

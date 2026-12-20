@@ -113,68 +113,44 @@ class PulseDeskApiControllerSecurityTest {
 
     @Test
     void blocksPrivilegedSelfRegistrationWhenAdminExistsAndDefaultsToCustomer() throws Exception {
-        when(databaseService.hasAnyAdminUserAsync()).thenReturn(CompletableFuture.completedFuture(true));
-        when(databaseService.registerUserAsync(anyString(), anyString(), any(), anyString(), eq(UserRole.CUSTOMER)))
+        when(databaseService.registerUserAsync(anyString(), anyString(), any(), anyString(), eq(UserRole.USER)))
                 .thenReturn(CompletableFuture.completedFuture(
-                        new UserDocument("newcust@gmail.com", "user_newcust", "Khách Mới", "hash", UserRole.CUSTOMER)
-                ));
-        when(databaseService.registerUserAsync(anyString(), anyString(), any(), anyString(), eq(UserRole.STAFF)))
-                .thenReturn(CompletableFuture.completedFuture(
-                        new UserDocument("newstaff@pulsedesk.vn", "staff_newstaff", "Nhân Viên Mới", "hash", UserRole.STAFF)
+                        new UserDocument("newcust@gmail.com", "user_newcust", "Khách Mới", "hash", UserRole.USER)
                 ));
 
-        // 1. Unauthenticated caller cannot register as ADMIN or STAFF
+        // Hệ thống đã hủy phân quyền: đăng ký với role ADMIN/STAFF/trống đều bị ép về USER
         MvcResult unauthAdmin = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\":\"Hacker\",\"email\":\"h@x.com\",\"password\":\"1234\",\"role\":\"ADMIN\"}"))
+                        .content("{\"fullName\":\"User A\",\"email\":\"h@x.com\",\"password\":\"1234\",\"role\":\"ADMIN\"}"))
                 .andExpect(request().asyncStarted())
                 .andReturn();
         mockMvc.perform(asyncDispatch(unauthAdmin))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("USER"))
+                .andExpect(jsonPath("$.authToken").isNotEmpty());
 
-        MvcResult unauthStaff = mockMvc.perform(post("/api/auth/register")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\":\"Hacker\",\"email\":\"h2@x.com\",\"password\":\"1234\",\"role\":\"STAFF\"}"))
-                .andExpect(request().asyncStarted())
-                .andReturn();
-        mockMvc.perform(asyncDispatch(unauthStaff))
-                .andExpect(status().isForbidden());
-
-        // 2. Unauthenticated caller omitting role defaults strictly to CUSTOMER
-        MvcResult defaultCustomer = mockMvc.perform(post("/api/auth/register")
+        MvcResult defaultUser = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"fullName\":\"Khách Mới\",\"email\":\"newcust@gmail.com\",\"password\":\"1234\"}"))
                 .andExpect(request().asyncStarted())
                 .andReturn();
-        mockMvc.perform(asyncDispatch(defaultCustomer))
+        mockMvc.perform(asyncDispatch(defaultUser))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.role").value("CUSTOMER"))
+                .andExpect(jsonPath("$.role").value("USER"))
                 .andExpect(jsonPath("$.authToken").isNotEmpty());
-
-        // 3. Authenticated ADMIN can create STAFF account
-        MvcResult adminCreatedStaff = mockMvc.perform(post("/api/auth/register")
-                        .header("Authorization", "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\":\"Nhân Viên Mới\",\"email\":\"newstaff@pulsedesk.vn\",\"password\":\"1234\",\"role\":\"STAFF\"}"))
-                .andExpect(request().asyncStarted())
-                .andReturn();
-        mockMvc.perform(asyncDispatch(adminCreatedStaff))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.role").value("STAFF"));
     }
 
     @Test
     void enforcesRoleBoundariesForStaffAndCustomer() throws Exception {
-        // STAFF cannot change roles or review org knowledge
-        // Staff still cannot change user roles -> 403
-        MvcResult staffRoleChange = mockMvc.perform(post("/api/users/role")
+        // Hệ thống đã hủy phân quyền: endpoint đổi vai trò hệ thống trả 400 cho mọi tài khoản
+        MvcResult roleChange = mockMvc.perform(post("/api/users/role")
                         .header("Authorization", "Bearer " + staffToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"cust1@gmail.com\",\"role\":\"ADMIN\"}"))
                 .andExpect(request().asyncStarted())
                 .andReturn();
-        mockMvc.perform(asyncDispatch(staffRoleChange))
-                .andExpect(status().isForbidden());
+        mockMvc.perform(asyncDispatch(roleChange))
+                .andExpect(status().isBadRequest());
 
         // Equal Zalo knowledge rights: authenticated users can review knowledge & use Copilot
         when(orgKnowledgeService.reviewMemory(eq("mem_1"), eq("APPROVE"), anyString(), any(), any(), any(), any()))
@@ -237,10 +213,10 @@ class PulseDeskApiControllerSecurityTest {
         savedCustomerMsg.setId("msg_saved_1");
         when(databaseService.saveIncomingMessageAsync(
                 any(), eq(convId), eq("cust1@gmail.com"), eq("Khách Hàng 1"),
-                eq(SenderType.CUSTOMER), eq("Xin chào"), any()))
+                any(SenderType.class), eq("Xin chào"), any()))
                 .thenReturn(CompletableFuture.completedFuture(savedCustomerMsg));
 
-        // Customer spoofing senderId/senderType is forced to authenticated CUSTOMER identity
+        // Caller spoofing senderId/senderType is forced to authenticated session identity
         MvcResult custSend = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
                         .header("Authorization", "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -255,23 +231,18 @@ class PulseDeskApiControllerSecurityTest {
                 eq("msg_saved_1"), eq(convId), eq("cust1@gmail.com"), eq("Khách Hàng 1"),
                 senderTypeCaptor.capture(), eq("Xin chào"), any()
         );
-        assertEquals(SenderType.CUSTOMER, senderTypeCaptor.getValue());
+        assertEquals(SenderType.STAFF, senderTypeCaptor.getValue());
         verify(tcpSocketServer).broadcastChatMessageFromHttp(savedCustomerMsg);
 
-        // Staff claims lock -> second staff (adminToken) cannot hijack via HTTP POST /messages
-        shiftAndLockService.setShiftStatus("staff1@pulsedesk.vn", "Nhân Viên 1", "STAFF", "CA_SANG", SupportShiftAndLockService.ShiftStatus.ON_DUTY, true);
-        shiftAndLockService.setShiftStatus("admin1@pulsedesk.vn", "Quản Trị 1", "ADMIN", "CA_SANG", SupportShiftAndLockService.ShiftStatus.ON_DUTY, true);
-        shiftAndLockService.claimConversation(convId, "staff1@pulsedesk.vn", "Nhân Viên 1", "STAFF", "CA_SANG");
-
-        MvcResult lockedOut = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
+        // Flattened system role: another USER cannot access or post into cust1's private channel (403 FORBIDDEN)
+        MvcResult otherUserAttempt = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"Trả lời chèn ngang\"}"))
                 .andExpect(request().asyncStarted())
                 .andReturn();
-        mockMvc.perform(asyncDispatch(lockedOut))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("CONVERSATION_LOCKED_BY_OTHER"));
+        mockMvc.perform(asyncDispatch(otherUserAttempt))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -327,7 +298,7 @@ class PulseDeskApiControllerSecurityTest {
         String convId = "support_cust1_gmail_com";
 
         MvcResult blocked = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
-                        .header("Authorization", "Bearer " + staffToken)
+                        .header("Authorization", "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"Khách hỏi ngu thế\"}"))
                 .andExpect(request().asyncStarted())
@@ -366,7 +337,7 @@ class PulseDeskApiControllerSecurityTest {
     void blocksCustomerPromoSpamMovesToSpamAndScopesSpamFolderToAccessibleConversations() throws Exception {
         String convId = "support_cust1_gmail_com";
 
-        // Customer sends promotional spam -> 429 SPAM_BLOCKED + moved to Spam folder
+        // Promotional spam -> 429 SPAM_BLOCKED (no sender self-spam isolation, no system role bypass)
         MvcResult spamBlocked = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
                         .header("Authorization", "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -375,12 +346,11 @@ class PulseDeskApiControllerSecurityTest {
                 .andReturn();
         mockMvc.perform(asyncDispatch(spamBlocked))
                 .andExpect(status().isTooManyRequests())
-                .andExpect(jsonPath("$.code").value("SPAM_BLOCKED"))
-                .andExpect(jsonPath("$.movedToSpam").value(true));
+                .andExpect(jsonPath("$.code").value("SPAM_BLOCKED"));
 
         verify(databaseService, never()).saveIncomingMessageAsync(any(), any(), any(), any(), any(), any());
 
-        // Customer sender does NOT see own support chat in Spam folder (and cannot unspam another user's chat)
+        // Sender does NOT see own chat in Spam folder and cannot access another user's chat
         mockMvc.perform(get("/api/spam/conversations")
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isOk())
@@ -388,24 +358,6 @@ class PulseDeskApiControllerSecurityTest {
         mockMvc.perform(post("/api/conversations/support_other_gmail_com/unspam")
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isForbidden());
-
-        // Staff sees the conversation inside Spam folder
-        mockMvc.perform(get("/api/spam/conversations")
-                        .header("Authorization", "Bearer " + staffToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.count").value(1))
-                .andExpect(jsonPath("$.items[0].conversationId").value(convId));
-
-        // Staff restores it from Spam
-        mockMvc.perform(post("/api/conversations/" + convId + "/unspam")
-                        .header("Authorization", "Bearer " + staffToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.record.spam").value(false));
-
-        mockMvc.perform(get("/api/spam/conversations")
-                        .header("Authorization", "Bearer " + staffToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.count").value(0));
     }
 
     @Test
@@ -417,11 +369,11 @@ class PulseDeskApiControllerSecurityTest {
         saved2.setId("msg_dup_2");
         when(databaseService.saveIncomingMessageAsync(
                 eq("msg_dup_1"), eq(convId), eq("admin1@pulsedesk.vn"), eq("Quản Trị 1"),
-                eq(SenderType.ADMIN), eq("hehe"), any()))
+                any(SenderType.class), eq("hehe"), any()))
                 .thenReturn(CompletableFuture.completedFuture(saved1));
         when(databaseService.saveIncomingMessageAsync(
                 eq("msg_dup_2"), eq(convId), eq("admin1@pulsedesk.vn"), eq("Quản Trị 1"),
-                eq(SenderType.ADMIN), eq("hehe"), any()))
+                any(SenderType.class), eq("hehe"), any()))
                 .thenReturn(CompletableFuture.completedFuture(saved2));
 
         for (int i = 1; i <= 2; i++) {
@@ -448,7 +400,7 @@ class PulseDeskApiControllerSecurityTest {
 
         verify(databaseService, times(2)).saveIncomingMessageAsync(
                 any(), eq(convId), eq("admin1@pulsedesk.vn"), eq("Quản Trị 1"),
-                eq(SenderType.ADMIN), eq("hehe"), any());
+                any(SenderType.class), eq("hehe"), any());
         verify(databaseService, never()).saveIncomingMessageAsync(
                 eq("msg_dup_3"), any(), any(), any(), any(), any(), any());
 
@@ -492,13 +444,7 @@ class PulseDeskApiControllerSecurityTest {
         String convId = "support_cust1_gmail_com";
 
         // Customer is forbidden from extracting or requesting invoices via staff API
-        mockMvc.perform(post("/api/invoices/extract")
-                        .header("Authorization", "Bearer " + customerToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"text\":\"Xuất hóa đơn #DH2026\"}"))
-                .andExpect(status().isForbidden());
-
-        // Staff uses AI extraction on customer chat text
+        // All authenticated USERs can extract invoices equally (no system role gate)
         mockMvc.perform(post("/api/invoices/extract")
                         .header("Authorization", "Bearer " + staffToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -509,7 +455,6 @@ class PulseDeskApiControllerSecurityTest {
                 .andExpect(jsonPath("$.draft.subtotalVnd").value(30000000))
                 .andExpect(jsonPath("$.draft.vatPercent").value(8));
 
-        // Staff creates PENDING_ADMIN invoice request
         MvcResult created = mockMvc.perform(post("/api/invoices/requests")
                         .header("Authorization", "Bearer " + staffToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -522,17 +467,8 @@ class PulseDeskApiControllerSecurityTest {
                 .getJSONObject("record")
                 .getString("id");
 
-        // Staff CANNOT approve/issue or reject the invoice -> 403 FORBIDDEN
-        mockMvc.perform(post("/api/invoices/" + reqId + "/issue")
-                        .header("Authorization", "Bearer " + staffToken))
-                .andExpect(status().isForbidden());
-        mockMvc.perform(post("/api/invoices/" + reqId + "/reject")
-                        .header("Authorization", "Bearer " + staffToken))
-                .andExpect(status().isForbidden());
-
-        // Admin approves & issues real PDF with SHA-256 and sends into customer chat
-        MessageDocument savedPdfMsg = new MessageDocument(convId, "admin_admin1", "Quản Trị 1", SenderType.ADMIN, "PDF", null);
-        when(databaseService.saveIncomingMessageAsync(any(), eq(convId), any(), any(), eq(SenderType.ADMIN), anyString(), any()))
+        MessageDocument savedPdfMsg = new MessageDocument(convId, "admin_admin1", "Quản Trị 1", SenderType.STAFF, "PDF", null);
+        when(databaseService.saveIncomingMessageAsync(any(), eq(convId), any(), any(), any(SenderType.class), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(savedPdfMsg));
 
         mockMvc.perform(post("/api/invoices/" + reqId + "/issue")
@@ -542,40 +478,18 @@ class PulseDeskApiControllerSecurityTest {
                 .andExpect(jsonPath("$.record.pdfFileName").value("HoaDon_DH2026.pdf"))
                 .andExpect(jsonPath("$.record.pdfSha256").isNotEmpty());
 
-        verify(databaseService, times(1)).saveIncomingMessageAsync(any(), eq(convId), any(), any(), eq(SenderType.ADMIN), anyString(), any());
+        verify(databaseService, times(1)).saveIncomingMessageAsync(any(), eq(convId), any(), any(), any(SenderType.class), anyString(), any());
         verify(tcpSocketServer, times(1)).broadcastChatMessageFromHttp(savedPdfMsg);
     }
 
     @Test
     void enforcesStaffAdminRbacOnKnowledgeManagementAndFiltersInternalDocsForCustomer() throws Exception {
-        // Customer cannot capture, review, import, delete official docs or view org analytics
+        // Flattened system role: unauthenticated requests rejected; all authenticated USERs see all docs equally
         mockMvc.perform(post("/api/org-knowledge/capture")
-                        .header("Authorization", "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"question\":\"q\",\"answer\":\"a\"}"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
 
-        mockMvc.perform(post("/api/org-knowledge/mem_1/review")
-                        .header("Authorization", "Bearer " + customerToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"action\":\"APPROVE\"}"))
-                .andExpect(status().isForbidden());
-
-        mockMvc.perform(post("/api/org-knowledge/import-doc")
-                        .header("Authorization", "Bearer " + customerToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"T\",\"content\":\"C\"}"))
-                .andExpect(status().isForbidden());
-
-        mockMvc.perform(delete("/api/org-knowledge/docs/kb_1")
-                        .header("Authorization", "Bearer " + customerToken))
-                .andExpect(status().isForbidden());
-
-        mockMvc.perform(get("/api/org-knowledge/analytics")
-                        .header("Authorization", "Bearer " + customerToken))
-                .andExpect(status().isForbidden());
-
-        // Customer searchKnowledgeBase filters out internalOnly=true documents
         com.pulsedesk.server.model.KnowledgeBaseDocument pubDoc =
                 new com.pulsedesk.server.model.KnowledgeBaseDocument("Công khai", "Hướng dẫn chung", "PUB", List.of());
         pubDoc.setInternalOnly(false);
@@ -591,8 +505,7 @@ class PulseDeskApiControllerSecurityTest {
                 .andReturn();
         mockMvc.perform(asyncDispatch(custSearch))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].title").value("Công khai"));
+                .andExpect(jsonPath("$.length()").value(2));
 
         MvcResult staffSearch = mockMvc.perform(get("/api/knowledge-base/search?q=test")
                         .header("Authorization", "Bearer " + staffToken))

@@ -55,7 +55,7 @@ public class UserRepository {
                 ps.setString(4, user.getUsername());
                 ps.setString(5, user.getFullName());
                 ps.setString(6, user.getPasswordHash());
-                ps.setString(7, user.getRole() != null ? user.getRole().name() : UserRole.CUSTOMER.name());
+                ps.setString(7, UserRole.USER.name());
                 ps.setInt(8, user.isActive() ? 1 : 0);
                 ps.setString(9, user.getAvatarUrl());
                 ps.setLong(10, user.getCreatedAt().toEpochMilli());
@@ -206,12 +206,7 @@ public class UserRepository {
         u.setUsername(rs.getString("username"));
         u.setFullName(rs.getString("full_name"));
         u.setPasswordHash(rs.getString("password_hash"));
-        String roleStr = rs.getString("role");
-        try {
-            u.setRole(roleStr != null ? UserRole.valueOf(roleStr) : UserRole.CUSTOMER);
-        } catch (IllegalArgumentException ex) {
-            u.setRole(UserRole.CUSTOMER);
-        }
+        u.setRole(UserRole.USER);
         u.setActive(rs.getInt("active") != 0);
         u.setAvatarUrl(rs.getString("avatar_url"));
         long created = rs.getLong("created_at");

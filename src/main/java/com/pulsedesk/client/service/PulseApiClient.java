@@ -212,7 +212,7 @@ public class PulseApiClient {
                         o.optString("staffId", ""),
                         o.optString("username", ""),
                         o.optString("fullName", ""),
-                        o.optString("role", "CUSTOMER"),
+                        o.optString("role", "USER"),
                         o.optString("roleTitle", "")
                 ));
             }
@@ -262,7 +262,7 @@ public class PulseApiClient {
                                 json.optString("email", ""),
                                 json.optString("staffId", ""),
                                 updatedName,
-                                json.optString("role", "CUSTOMER"),
+                                json.optString("role", "USER"),
                                 json.optString("roleTitle", ""),
                                 this.authToken,
                                 "OFF_DUTY",
@@ -692,7 +692,7 @@ public class PulseApiClient {
             JSONObject body = new JSONObject()
                     .put("id", messageId)
                     .put("senderName", sender.bestDisplayName())
-                    .put("senderType", sender.isCustomer() ? "CUSTOMER" : (sender.isAdmin() ? "ADMIN" : "STAFF"))
+                    .put("senderType", "USER")
                     .put("content", content == null ? "" : content)
                     .put("shiftCode", sender.shiftCode() == null ? "CA_SANG" : sender.shiftCode());
             if (replyToMessageId != null && !replyToMessageId.isBlank()) {
@@ -1166,10 +1166,7 @@ public class PulseApiClient {
             }
         } catch (Exception ignored) {
         }
-        boolean isSupportStaff = "SUPPORT".equalsIgnoreCase(convType) && user != null && user.isStaffOrAdmin();
-        String fallback = isSupportStaff
-                ? "Dạ em đã tiếp nhận thông tin và đang kiểm tra ngay cho anh/chị ạ!"
-                : "Ok mình nắm được thông tin rồi, để mình xem lại và phản hồi sớm nhé.";
+        String fallback = "Ok mình nắm được thông tin rồi, để mình xem lại và phản hồi sớm nhé.";
         return new CopilotSuggestionDto(
                 fallback, 0.0, "", "Gợi ý mặc định", List.of(),
                 List.of(new CopilotSuggestionDto.SuggestionItem(fallback, "Gợi ý mặc định", 0.0))

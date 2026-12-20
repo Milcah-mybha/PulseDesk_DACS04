@@ -34,19 +34,19 @@ public record UserSession(
         return clean.isEmpty() ? "" : "@" + clean;
     }
     public boolean isAdmin() {
-        return "ADMIN".equalsIgnoreCase(role);
+        return false;
     }
 
     public boolean isStaff() {
-        return "STAFF".equalsIgnoreCase(role);
+        return false;
     }
 
     public boolean isStaffOrAdmin() {
-        return isAdmin() || isStaff();
+        return false;
     }
 
     public boolean isCustomer() {
-        return !isStaffOrAdmin();
+        return false;
     }
 
     public static String normalizeAccountKey(String value) {
@@ -103,9 +103,7 @@ public record UserSession(
     }
 
     public String roleLabelVi() {
-        if (isAdmin()) return "Quản trị viên";
-        if (isStaff()) return "Nhân viên CSKH";
-        return "Khách hàng";
+        return "Người dùng";
     }
 
     public UserSession withShift(String newShiftStatus, String newShiftCode) {
