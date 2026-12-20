@@ -79,7 +79,7 @@ public class PulseFileTransferServer {
         }
     }
 
-    Optional<FileAttachmentRecord> findAttachment(String fileId) {
+    public Optional<FileAttachmentRecord> findAttachment(String fileId) {
         if (fileId == null || fileId.isBlank()) return Optional.empty();
         if (attachmentRepository != null) {
             Optional<FileAttachmentRecord> fromDb = attachmentRepository.findById(fileId);

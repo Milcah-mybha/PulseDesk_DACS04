@@ -5,6 +5,7 @@ import com.pulsedesk.client.model.InvoiceDraftDto;
 import com.pulsedesk.client.model.InvoiceRequestDto;
 import com.pulsedesk.client.model.UserSession;
 import com.pulsedesk.client.service.PulseApiClient;
+import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -136,9 +137,11 @@ public class InvoiceWorkflowDialog {
 
         orderCodeField.setPromptText("VD: DH2026");
         buyerNameField.setText(conversation.customerName());
+        VietnameseTelexIme.install(buyerNameField);
         taxCodeField.setPromptText("VD: 0101234567");
         buyerEmailField.setPromptText("ketoan@congty.vn");
         itemSummaryField.setPromptText("VD: Laptop văn phòng + bảo hành");
+        VietnameseTelexIme.install(itemSummaryField);
 
         HBox moneyRow = new HBox(8,
                 labeled("Tổng chưa VAT (VNĐ)", subtotalField),

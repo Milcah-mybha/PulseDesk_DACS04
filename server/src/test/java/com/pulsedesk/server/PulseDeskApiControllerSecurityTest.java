@@ -545,4 +545,61 @@ class PulseDeskApiControllerSecurityTest {
         verify(databaseService, times(1)).saveIncomingMessageAsync(any(), eq(convId), any(), any(), eq(SenderType.ADMIN), anyString(), any());
         verify(tcpSocketServer, times(1)).broadcastChatMessageFromHttp(savedPdfMsg);
     }
+
+    @Test
+    void enforcesStaffAdminRbacOnKnowledgeManagementAndFiltersInternalDocsForCustomer() throws Exception {
+        // Customer cannot capture, review, import, delete official docs or view org analytics
+        mockMvc.perform(post("/api/org-knowledge/capture")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"q\",\"answer\":\"a\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/org-knowledge/mem_1/review")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"APPROVE\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/org-knowledge/import-doc")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T\",\"content\":\"C\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/org-knowledge/docs/kb_1")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/org-knowledge/analytics")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isForbidden());
+
+        // Customer searchKnowledgeBase filters out internalOnly=true documents
+        com.pulsedesk.server.model.KnowledgeBaseDocument pubDoc =
+                new com.pulsedesk.server.model.KnowledgeBaseDocument("Công khai", "Hướng dẫn chung", "PUB", List.of());
+        pubDoc.setInternalOnly(false);
+        com.pulsedesk.server.model.KnowledgeBaseDocument intDoc =
+                new com.pulsedesk.server.model.KnowledgeBaseDocument("Mật nội bộ", "Quy trình riêng", "INT", List.of());
+        intDoc.setInternalOnly(true);
+        when(databaseService.searchKnowledgeBaseAsync(anyString(), anyInt()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(pubDoc, intDoc)));
+
+        MvcResult custSearch = mockMvc.perform(get("/api/knowledge-base/search?q=test")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        mockMvc.perform(asyncDispatch(custSearch))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].title").value("Công khai"));
+
+        MvcResult staffSearch = mockMvc.perform(get("/api/knowledge-base/search?q=test")
+                        .header("Authorization", "Bearer " + staffToken))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        mockMvc.perform(asyncDispatch(staffSearch))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+    }
 }

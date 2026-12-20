@@ -35,12 +35,14 @@ PulseDesk sử dụng kiến trúc **Client–Server 3 tầng** tách biệt rõ
 +----+------------+-------------+------------+--------------+-------+
      |            |             |            |              |
      | HTTP 8080  | TCP 8888    | UDP 8889   | TCP 8890     | RMI-SSL 1099
-     | (REST API) | (Real-time) | (Presence) | (File SHA256)| (+ UDP 8891 LAN Discovery)
+     | (Filter +  | (Real-time) | (Presence) | (File SHA256)| (+ UDP 8891 Discovery
+     |  HEAD/ETag)|             |            |              |  + UDP 8892 Multicast)
      v            v             v            v              v
 +-------------------------------------------------------------------+
 |                Spring Boot 3.2.5 Backend Server (:server)         |
-|  PulseDeskApiController | PulseTcpSocketServer | PulseUdpPresence |
-|  PulseFileTransferServer | PulseLanDiscoveryServer | RMI Registry |
+|  ApiRateLimitServletFilter -> PulseDeskApiController              |
+|  PulseTcpSocketServer | PulseUdpPresenceServer | FileTransferSrv  |
+|  PulseLanDiscoveryServer | PulseMulticastService | RMI Registry   |
 +----------------------+-----------------------------+--------------+
                        |                             |
                        v                             v HTTP (127.0.0.1:5001)
@@ -63,7 +65,7 @@ PulseDesk sử dụng kiến trúc **Client–Server 3 tầng** tách biệt rõ
 | **RMI Contract (`:rmi-api`)** | Java RMI over SSL/TLS (`javax.rmi.ssl`, PKCS12) | JDK 17 | Giao tiếp từ xa xác thực Nonce, tra cứu Tri thức và ghi/đọc Audit Log |
 | **Python ML Service** | Python + `scikit-learn` (TF-IDF Word/Char N-gram + Logistic Regression) | `scikit-learn >= 1.5.0` | Phân loại Spam (`110` mẫu) & phân loại Chủ đề CSKH (`180` mẫu, 5 lớp) |
 | **AI Tổng hợp (RAG)** | Google Gemini REST API (`gemini-3.5-flash-lite`, `gemini-embedding-001`) | Tùy chọn | Trợ lý AI 24/7, AI Copilot gợi ý câu trả lời, AI viết lại lịch sự (có fallback cục bộ) |
-| **Bảo mật & Mật mã** | BCrypt (cost 12), RSA-2048, AES-256-GCM, HMAC-SHA256, SHA-256, CRC32 | Spring Security Crypto + JCA | Băm mật khẩu, Nonce AP 4.0 chống replay, ký số phản hồi AI RAG, kiểm soát tốc độ |
+| **Bảo mật & Mật mã** | BCrypt (cost 12), RSA-2048 (`SHA256withRSA`), AES-256-GCM, HMAC-SHA256, SHA-256, CRC32, Servlet Filter | Spring Security Crypto + JCA + `OncePerRequestFilter` | Băm mật khẩu, Nonce AP 4.0, ký số phản hồi AI & Hóa đơn VAT PDF, kiểm soát tốc độ HTTP & TCP |
 
 ### Lược đồ SQLite Server (`pulsedesk_server.db` — 10 bảng)
 
@@ -75,7 +77,7 @@ PulseDesk sử dụng kiến trúc **Client–Server 3 tầng** tách biệt rõ
 6. `consultation_memories` — Tri thức kinh nghiệm trích xuất từ hội thoại (đã ẩn danh PII) và trạng thái phê duyệt
 7. `knowledge_base` — Tài liệu chính sách SME chuẩn (phân phạm vi công khai / nội bộ)
 8. `chatbot_query_logs` — Nhật ký truy vấn AI RAG, điểm tin cậy và phản hồi hữu ích
-9. `invoice_requests` — Yêu cầu xuất hóa đơn điện tử PDF (bóc tách AI → chờ Admin duyệt → phát hành)
+9. `invoice_requests` — Yêu cầu xuất hóa đơn điện tử PDF (bóc tách AI → chờ Admin duyệt → phát hành kèm `digital_signature` & `signer_key_fingerprint` RSA-2048)
 10. `moderation_reviews` — Bảng lưu dữ liệu rà soát kiểm duyệt nội dung
 
 ---
@@ -90,9 +92,15 @@ PulseDesk sử dụng kiến trúc **Client–Server 3 tầng** tách biệt rõ
   - Hỗ trợ trả lời (reply), chuyển tiếp (forward), chỉnh sửa, thu hồi, ghim tin nhắn, đặt biệt danh thành viên, phân quyền trưởng/phó nhóm, tắt tiếng thành viên và gọi `@AI` công khai trong nhóm.
 - **Quản lý ca trực & Khóa độc quyền hội thoại:**
   - Nhân viên CSKH bật trạng thái trực ca (`ON_DUTY`, `BUSY`, `OFF_DUTY`), tiếp nhận (Claim), nhả khóa (Release), chuyển giao (Transfer) hoặc hoàn tất (Resolve) hội thoại để tránh nhiều người cùng trả lời chồng chéo một khách hàng.
-- **Truyền tệp nhị phân TCP riêng & Hóa đơn VAT PDF:**
+- **Truyền tệp nhị phân TCP riêng, HTTP `HEAD`/`ETag` & Hóa đơn VAT PDF ký số RSA-2048:**
   - Kênh TCP cổng `8890` truyền từng chunk 8 KB, tự động tính và đối soát **SHA-256** cả hai đầu, hỗ trợ tối đa 25 MB, tự dọn tệp `.part` khi đứt kết nối.
-  - Quy trình hóa đơn điện tử PDF: Nhân viên dùng AI bóc tách thông tin từ chat để gửi yêu cầu (`PENDING_ADMIN`) → Quản trị viên duyệt & xuất tệp PDF chuẩn 1.4 kèm SHA-256 gửi thẳng vào hội thoại khách hàng.
+  - Endpoint `HEAD /api/files/{fileId}` hỗ trợ kiểm tra metadata tệp đính kèm qua `ETag` (`"<sha256>"`) và header `If-None-Match` (`304 Not Modified`) trước khi tải lại.
+  - Quy trình hóa đơn điện tử PDF: Nhân viên dùng AI bóc tách thông tin từ chat để gửi yêu cầu (`PENDING_ADMIN`) → Quản trị viên duyệt, xuất tệp PDF chuẩn 1.4, ký số **RSA-2048 (`SHA256withRSA`)** qua `RsaKeyManager` và gửi thẳng vào hội thoại khách hàng. Phía Client (`CustomerInvoicesView` và `AdminDashboardView`) có nút **Xác thực chữ ký số** dùng `ClientDigitalSignatureVerifier` đối chiếu trực tiếp bằng khóa công khai `/api/security/public-key` và SHA-256 tệp cục bộ.
+- **Bảo vệ HTTP REST bằng Servlet Filter (`ApiRateLimitServletFilter`):**
+  - Kế thừa `OncePerRequestFilter`, gắn các header bảo mật (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-PulseDesk-Filter`, `X-Request-Id`) cho toàn bộ `/api/**` và áp dụng giới hạn tần suất IP (`429 RATE_LIMIT_EXCEEDED`, `Retry-After`) đồng bộ cho cả REST API lẫn TCP Socket.
+- **Thông báo LAN thời gian thực qua UDP Multicast (`MulticastSocket`, cổng `8892`):**
+  - Sử dụng địa chỉ IP lớp D tách theo vai trò: `239.255.10.1` (`ALL`), `239.255.10.2` (`STAFF`), `239.255.10.3` (`ADMIN`), mỗi gói tin có chữ ký `HMAC-SHA256`.
+  - Quản trị viên phát thông báo từ tab **Thông báo Multicast LAN** trong `AdminDashboardView` (hoặc `POST /api/multicast/announce`); toàn bộ Client đã `joinGroup()` theo vai trò nhận tức thời trên banner đầu cửa sổ `MainWorkspaceView`.
 - **Trung tâm Tri thức AI RAG & Ẩn danh PII:**
   - `PiiRedactor` tự động che thông tin nhạy cảm (SĐT, CCCD, email, mã thẻ...) trước khi lưu kinh nghiệm vào kho tri thức.
   - Hỗ trợ chắt lọc tri thức từ hội thoại, phê duyệt, kiểm thử mô phỏng AI, chèn nhanh tài liệu vào khung chat và AI Copilot gợi ý câu trả lời cho nhân viên.
@@ -120,7 +128,8 @@ PulseDesk_DACS04/
 │       ├── PulseDeskLauncher.java     # Main class khởi chạy JavaFX tương thích jpackage
 │       ├── model/                     # DTO Client (UserSession, ServerEndpoint, HealthStatusDto...)
 │       ├── service/                   # PulseApiClient, PulseTcpClient, UdpHeartbeatClient,
-│       │                              # FileTransferClient, PulseRmiClient, ServerEndpointConfig
+│       │                              # UdpMulticastClient, FileTransferClient, PulseRmiClient,
+│       │                              # ClientDigitalSignatureVerifier, ServerEndpointConfig
 │       └── ui/                        # AuthView, MainWorkspaceView, ChatPaneView, AdminDashboardView,
 │                                      # KnowledgeHubView, AiAssistantView, CustomerPoliciesView,
 │                                      # CustomerInvoicesView, SettingsView, UiKit
@@ -133,9 +142,11 @@ PulseDesk_DACS04/
 │       │   ├── net/file/              # PulseFileTransferServer & FileTransferHandler (TCP 8890)
 │       │   ├── rmi/                   # PulseRmiServerRegistry & 3 dịch vụ RMI-SSL (TCP 1099)
 │       │   ├── security/              # RsaKeyManager, SecurityCryptoUtils, NonceChallengeManager,
-│       │   │                          # MessageModerationService, SpamDetectionService, RateLimiterFilter
+│       │   │                          # MessageModerationService, SpamDetectionService,
+│       │   │                          # RateLimiterFilter, ApiRateLimitServletFilter
 │       │   ├── socket/                # PulseTcpSocketServer (TCP 8888)
-│       │   └── udp/                   # PulseUdpPresenceServer (8889) & PulseLanDiscoveryServer (8891)
+│       │   └── udp/                   # PulseUdpPresenceServer (8889), PulseLanDiscoveryServer (8891),
+│       │                              # PulseMulticastAnnouncementService (8892)
 │       └── resources/
 │           ├── application.yml        # Cấu hình cổng, SQLite, RMI, ML, Gemini
 │           └── certs/                 # pulsedesk-rmi.p12 & pulsedesk-rmi.cer cho RMI SSL/TLS
@@ -164,11 +175,12 @@ Khi triển khai mô hình **1 Server + nhiều Client qua mạng LAN**, máy ch
 
 | Cổng / Giao thức | Dịch vụ | Phạm vi truy cập | Ghi chú |
 | :--- | :--- | :--- | :--- |
-| **`8080 / TCP`** | HTTP REST API (`/api/*`) | Client trong LAN → Server | Đăng nhập, tải hội thoại/tin nhắn, tri thức, hóa đơn, health check |
+| **`8080 / TCP`** | HTTP REST API (`/api/*`) + Servlet Filter | Client trong LAN → Server | Đăng nhập, tải hội thoại/tin nhắn, tri thức, hóa đơn, `HEAD /api/files/{id}` (`ETag`), rate limit |
 | **`8888 / TCP`** | TCP Socket Server | Client trong LAN → Server | Chat thời gian thực, đồng bộ nhóm, ca trực, khóa hội thoại & cảnh báo |
 | **`8889 / UDP`** | UDP Presence Heartbeat | Client trong LAN → Server | Gói nhị phân 91 byte (`CRC32` + `HMAC-SHA256`), gửi mỗi 5 giây |
 | **`8890 / TCP`** | TCP File Transfer Server | Client trong LAN → Server | Truyền/tải tệp đính kèm & hóa đơn PDF (chunk 8 KB, kiểm tra SHA-256) |
 | **`8891 / UDP`** | UDP LAN Discovery | Broadcast LAN ↔ Server | Nhận gói `PULSEDESK_DISCOVER_V1` để Client tự tìm IP & cổng Server |
+| **`8892 / UDP`** | UDP Multicast Announcements | Server → Nhóm LAN (`239.255.10.1-3`) | Phát thông báo nhóm `ALL`/`STAFF`/`ADMIN` ký `HMAC-SHA256` qua `MulticastSocket` |
 | **`1099 / TCP`** | Java RMI Registry (SSL/TLS) | Client trong LAN → Server | Phục vụ 3 dịch vụ RMI-SSL (`Auth`, `KnowledgeBase`, `SecurityAudit`) |
 | **`5001 / TCP`** | Python ML Microservice | Nội bộ trên máy Server (`127.0.0.1`) | Tùy chọn; Spring Boot tự fallback sang rule Java nếu dịch vụ ML tắt |
 
@@ -177,7 +189,7 @@ Khi triển khai mô hình **1 Server + nhiều Client qua mạng LAN**, máy ch
 **Linux — Fedora / RHEL (`firewalld`):**
 ```bash
 sudo firewall-cmd --add-port=8080/tcp --add-port=8888/tcp --add-port=8889/udp \
-  --add-port=8890/tcp --add-port=8891/udp --add-port=1099/tcp --permanent
+  --add-port=8890/tcp --add-port=8891/udp --add-port=8892/udp --add-port=1099/tcp --permanent
 sudo firewall-cmd --reload
 ```
 
@@ -188,13 +200,14 @@ sudo ufw allow 8888/tcp
 sudo ufw allow 8889/udp
 sudo ufw allow 8890/tcp
 sudo ufw allow 8891/udp
+sudo ufw allow 8892/udp
 sudo ufw allow 1099/tcp
 ```
 
 **Windows (PowerShell chạy với quyền Administrator):**
 ```powershell
 New-NetFirewallRule -DisplayName "PulseDesk TCP Ports" -Direction Inbound -Protocol TCP -LocalPort 8080,8888,8890,1099 -Action Allow
-New-NetFirewallRule -DisplayName "PulseDesk UDP Ports" -Direction Inbound -Protocol UDP -LocalPort 8889,8891 -Action Allow
+New-NetFirewallRule -DisplayName "PulseDesk UDP Ports" -Direction Inbound -Protocol UDP -LocalPort 8889,8891,8892 -Action Allow
 ```
 
 > Lưu ý: Nếu mạng LAN (ví dụ Wi-Fi công cộng/trường học) bật **AP Isolation** hoặc chặn gói UDP Broadcast, tính năng tự dò LAN ở cổng `8891` có thể không tới được Server; khi đó chỉ cần truyền trực tiếp IP của Server (`./run-client.sh <IP_SERVER>` hoặc nhập IP trong giao diện **Đổi máy chủ**).
@@ -230,6 +243,11 @@ cp .env.example .env
 | `PULSEDESK_DISCOVERY_ENABLED` | `true` | Bật/tắt responder UDP LAN Discovery |
 | `PULSEDESK_DISCOVERY_PORT` | `8891` | Cổng UDP LAN Discovery |
 | `PULSEDESK_SERVER_NAME` | `PulseDesk-Server` | Tên định danh Server trả về khi dò tìm LAN |
+| `MULTICAST_ENABLED` | `true` | Bật/tắt phát thông báo UDP Multicast LAN |
+| `MULTICAST_PORT` | `8892` | Cổng UDP Multicast (`239.255.10.1-3`) |
+| `MULTICAST_TTL` | `2` | Giá trị Time-To-Live của gói tin Multicast |
+| `PULSEDESK_MULTICAST_SECRET` | `PulseDesk-Multicast-Key-2026!` | Khóa bí mật ký HMAC-SHA256 cho gói Multicast |
+| `HTTP_RATE_LIMIT_ENABLED` | `true` | Bật/tắt `ApiRateLimitServletFilter` bảo vệ `/api/**` |
 | `RMI_ENABLED` | `true` | Bật/tắt Java RMI Registry |
 | `RMI_SERVER_PORT` | `1099` | Cổng Java RMI over SSL/TLS |
 | `RMI_HOSTNAME` | *(trống)* | **Quan trọng khi demo LAN:** đặt thành IP LAN của máy Server (vd. `192.168.1.50`) để stub RMI trả đúng IP cho các máy Client khác |
@@ -250,6 +268,7 @@ Phía Client giải quyết endpoint Server theo thứ tự ưu tiên sau:
 1. **Biến môi trường / JVM System Property:**
    - `PULSEDESK_SERVER_HOST` (`-Dpulsedesk.server.host=...`)
    - `PULSEDESK_HTTP_PORT`, `PULSEDESK_TCP_PORT`, `PULSEDESK_UDP_PORT`, `PULSEDESK_FILE_PORT`, `PULSEDESK_RMI_PORT`
+   - `PULSEDESK_MULTICAST_PORT` (`-Dpulsedesk.multicast.port=...`, mặc định `8892`) và `PULSEDESK_MULTICAST_SECRET` (`-Dpulsedesk.multicast.secret=...`)
 2. **Tệp `pulsedesk-client.properties`** ở thư mục chạy ứng dụng (các khóa: `server.host`, `server.httpPort`, `server.tcpPort`, `server.udpPort`, `server.filePort`, `server.rmiPort`, `server.name`).
 3. **Cấu hình đã lưu cục bộ theo hồ sơ (`pulsedesk_client_<profile>.properties`):**
    - Chọn hồ sơ thông qua `PULSEDESK_PROFILE` (mặc định `default`; nếu đóng gói `jpackage`, tệp được lưu tại `~/.pulsedesk/`).
@@ -328,9 +347,9 @@ Kịch bản chuẩn bị cho buổi trình diễn/bảo vệ đồ án với **
 1. Trên máy Server (`192.168.1.50`), tạo `.env` từ `.env.example`:
    - Đặt `RMI_HOSTNAME=192.168.1.50` (bắt buộc để 3 máy Client gọi RMI-SSL qua LAN thành công).
    - *(Tùy chọn)* điền `GEMINI_API_KEY` để bật AI Gemini thật (nếu không có mạng/key, hệ thống vẫn chạy bằng bộ máy fallback cục bộ).
-2. Mở các cổng firewall `8080/tcp`, `8888/tcp`, `8889/udp`, `8890/tcp`, `8891/udp`, `1099/tcp`.
+2. Mở các cổng firewall `8080/tcp`, `8888/tcp`, `8889/udp`, `8890/tcp`, `8891/udp`, `8892/udp`, `1099/tcp`.
 3. Chạy `./run-ml.sh` (Terminal 1) và `./run-server.sh` (Terminal 2).
-4. Kiểm tra log Server hiển thị đầy đủ các cổng `8080`, `8888`, `8889`, `8890`, `8891`, `1099` và `mlServiceOnline: true` tại `http://192.168.1.50:8080/api/health/server`.
+4. Kiểm tra log Server hiển thị đầy đủ các cổng `8080`, `8888`, `8889`, `8890`, `8891`, `8892`, `1099` và `mlServiceOnline: true` tại `http://192.168.1.50:8080/api/health/server`.
 
 ### Bước 2: Kết nối 3 Client vào Server
 1. Khởi chạy Client trên **3 máy** bằng `./run-client.sh` (hoặc truyền IP `./run-client.sh 192.168.1.50`, hoặc mở bộ cài đã đóng gói bằng `jpackage`).
@@ -346,11 +365,12 @@ Kịch bản chuẩn bị cho buổi trình diễn/bảo vệ đồ án với **
 | STT | Nội dung demo | Thao tác thực hiện trên 3 Client | Kết quả kiểm chứng |
 | :-: | :--- | :--- | :--- |
 | **1** | **Chat thời gian thực TCP (8888) & Khóa ca trực CSKH** | **Client 2 (Staff)** bật trạng thái trực ca (`ON_DUTY`). **Client 3 (Customer)** gửi tin nhắn hỏi bảo hành/đổi trả trên kênh hỗ trợ. **Client 2** bấm tiếp nhận (Claim) hội thoại và trả lời. | Tin nhắn đến tức thì qua TCP `8888`; khách hàng thấy tên định danh ẩn danh chuẩn của CSKH; hội thoại đổi trạng thái `ASSIGNED`, tránh nhân viên khác trả lời trùng. |
-| **2** | **Truyền tệp đối soát SHA-256 (8890) & Xuất Hóa đơn VAT PDF** | **Client 3** gửi tệp ảnh/PDF đính kèm hoặc yêu cầu xuất hóa đơn VAT. **Client 2 (Staff)** dùng công cụ **Xuất hóa đơn** bóc tách thông tin và gửi yêu cầu (`PENDING_ADMIN`). **Client 1 (Admin)** vào tab **Duyệt Hóa đơn PDF** phê duyệt. | Tệp truyền qua kênh TCP nhị phân `8890` có hiển thị mã băm SHA-256 xác thực; Server sinh tệp PDF hóa đơn chuẩn 1.4 và gửi thẳng vào hội thoại của Khách hàng để tải/mở xem. |
+| **2** | **Truyền tệp SHA-256 (8890), Hóa đơn PDF ký số RSA-2048 & HTTP `HEAD`/`ETag`** | **Client 3** gửi tệp ảnh/PDF hoặc yêu cầu xuất hóa đơn VAT. **Client 2 (Staff)** dùng công cụ **Xuất hóa đơn** gửi yêu cầu (`PENDING_ADMIN`). **Client 1 (Admin)** vào tab **Duyệt Hóa đơn PDF** phê duyệt. Sau đó **Client 3** vào mục **Hóa đơn của tôi**, bấm **Tải & Mở PDF** rồi bấm **Xác thực chữ ký số**. | Tệp truyền qua TCP `8890` đối soát SHA-256 (`HEAD /api/files/{id}` trả `ETag` / `304 Not Modified` khi khớp cache). Server sinh PDF 1.4 kèm chữ ký số **RSA-2048 (`SHA256withRSA`)**; Client xác thực chữ ký hợp lệ bằng khóa công khai `/api/security/public-key` và kiểm tra SHA-256 tệp cục bộ. |
 | **3** | **Nhóm chat nội bộ & `@AI` công khai** | **Client 1** và **Client 2** tạo nhóm nội bộ, thử đổi biệt danh, trả lời/ghim tin nhắn và nhắn `@AI tóm tắt tình huống`. | Các thay đổi đồng bộ `GROUP_SYNC` tức thời qua TCP `8888`; `@AI` phản hồi công khai cho toàn bộ thành viên nhóm. |
 | **4** | **Kiểm duyệt ngôn từ & Chống Spam (ML TF-IDF + Logistic Regression)** | Thử gửi tin nhắn thiếu chuẩn mực từ **Staff** (bị chặn + hiện nút **AI viết lại lịch sự**) và gửi tin rác quảng cáo cờ bạc từ **Customer** (hoặc spam dồn dập). | Ngôn từ vi phạm bị chặn ngay; tin rác được `ml-service` (`/predict-spam`) phát hiện và tự chuyển hội thoại vào tab **Spam** theo thời gian thực. |
 | **5** | **Trung tâm Tri thức AI RAG & Ẩn danh PII** | **Client 2 (Staff)** chắt lọc kinh nghiệm từ hội thoại vừa xử lý (chứa thử SĐT/email), **Client 1 (Admin)** duyệt trong **Trung tâm Tri thức AI**, sau đó **Client 3** hỏi **Trợ lý AI 24/7**. | PII được tự động che trước khi lưu; Trợ lý AI trả lời dựa trên tri thức đã duyệt kèm trích dẫn và chữ ký số RSA; tài liệu `INTERNAL_ONLY` bị cô lập khỏi Khách hàng. |
 | **6** | **Kiểm thử Java RMI over SSL/TLS (1099)** | Tại **Cài đặt hệ thống → Kết nối & Máy chủ** trên bất kỳ Client nào (đặc biệt trên **Client 1 Admin**), nhập từ khóa (vd. `bảo hành`) và bấm **"Kiểm thử RMI-SSL ngay"**. | Hiển thị banner Server, độ trễ bắt tay TLS (ms), xác nhận phiên hợp lệ, số tài liệu phù hợp truy vấn từ SQLite qua `KnowledgeBaseRemoteService` và log `SecurityAuditRemoteService`. |
+| **7** | **Thông báo LAN qua UDP Multicast (`8892`) & Servlet Rate-Limit** | Tại **Client 1 (Admin)** → **Cài đặt hệ thống → Quản trị hệ thống → Thông báo Multicast LAN**, chọn nhóm `ALL (239.255.10.1)` và phát thông báo thử; thử phát thêm nhóm `STAFF (239.255.10.2)`. | Toàn bộ Client trong nhóm nhận banner `[UDP Multicast ...]` tức thì trên đầu màn hình; gói gửi tới `STAFF` chỉ hiện ở **Admin** & **Staff**, không làm phiền **Customer**. Có thể kiểm tra thống kê Servlet Filter (`httpFilterTotalRequests` / `httpFilterBlockedRequests`) tại `/api/health/server`. |
 
 ---
 
@@ -381,7 +401,7 @@ Bộ cài đặt đóng gói **chỉ chứa JavaFX Client + JRE 17 thu gọn**, 
 
 ## 9. Kiểm thử tự động
 
-Chạy toàn bộ bộ kiểm thử Java (JUnit 5 — bao gồm RMI-SSL qua `PulseRmiSslIntegrationTest`, TCP/UDP Security, RBAC, File Transfer SHA-256, Moderation, Spam, SQLite WAL, Client services) và Python ML:
+Chạy toàn bộ bộ kiểm thử Java (JUnit 5 — bao gồm RMI-SSL qua `PulseRmiSslIntegrationTest`, Servlet Rate-Limit Filter qua `ApiRateLimitServletFilterTest`, Chữ ký số Hóa đơn & HTTP `HEAD` qua `InvoiceDigitalSignatureAndHeadTest`, UDP Multicast qua `PulseMulticastAnnouncementServiceTest`, Client RSA verifier qua `ClientDigitalSignatureVerifierTest`, TCP/UDP Security, RBAC, File Transfer SHA-256, Moderation, Spam, SQLite WAL) và Python ML:
 
 ```bash
 # Kiểm thử Backend (:server, bao gồm tích hợp :rmi-api) và JavaFX Client (root :test)
@@ -399,7 +419,7 @@ python3 -m unittest discover -s ml-service -v
 
 | Triệu chứng | Nguyên nhân & Cách xử lý |
 | :--- | :--- |
-| **Client báo *"Chưa tìm thấy PulseDesk Server"* dù Server đã bật** | Kiểm tra tường lửa trên máy Server đã mở `8080/tcp`, `8888/tcp`, `8889/udp`, `8890/tcp`, `8891/udp`, `1099/tcp` chưa; hoặc mạng Wi-Fi chặn broadcast UDP `8891` → chạy `./run-client.sh <IP_SERVER>` hoặc nhập IP trực tiếp ở nút **Đổi máy chủ**. |
+| **Client báo *"Chưa tìm thấy PulseDesk Server"* dù Server đã bật** | Kiểm tra tường lửa trên máy Server đã mở `8080/tcp`, `8888/tcp`, `8889/udp`, `8890/tcp`, `8891/udp`, `8892/udp`, `1099/tcp` chưa; hoặc mạng Wi-Fi chặn broadcast UDP `8891` → chạy `./run-client.sh <IP_SERVER>` hoặc nhập IP trực tiếp ở nút **Đổi máy chủ**. |
 | **REST/TCP hoạt động qua LAN nhưng *Kiểm thử RMI-SSL* báo lỗi `Connection refused to host: 127.0.0.1`** | Do Java RMI server chưa biết IP LAN của chính mình. Đặt `RMI_HOSTNAME=<IP_LAN_SERVER>` trong `.env` rồi khởi động lại `./run-server.sh`. |
 | **Lỗi không tìm thấy JDK 17 hoặc thiếu JavaFX** | Cài JDK 17 (Temurin 17 / JBR 17) và trỏ `JAVA_HOME` tới đúng thư mục JDK 17. Gradle tự tải các module JavaFX `17.0.12` phù hợp hệ điều hành. |
 | **Không gõ được tiếng Việt trên Linux (IBus / Wayland)** | Hệ thống đã tích hợp sẵn `VietnameseTelexIme` trong các ô nhập liệu JavaFX (tự động bật mặc định trên Linux, bật/tắt nhanh bằng nút **VI/EN** hoặc phím tắt `Alt+V`), đồng thời script `run-client.sh` / `run-multi-role.sh` cấu hình sẵn `GTK_IM_MODULE=ibus`. |

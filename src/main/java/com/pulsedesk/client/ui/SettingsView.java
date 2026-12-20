@@ -11,6 +11,7 @@ import com.pulsedesk.client.service.PulseRmiClient;
 import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerBootstrapManager;
 import com.pulsedesk.client.service.ServerEndpointConfig;
+import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -204,6 +205,12 @@ public class SettingsView extends BorderPane {
         }
     }
 
+    public void onRealtimeShiftOrLockChanged() {
+        if (adminDashboardView != null) {
+            adminDashboardView.onRealtimeShiftOrLockChanged();
+        }
+    }
+
     private HBox buildHeader() {
         HBox header = new HBox(10);
         header.getStyleClass().add("glass-header");
@@ -278,6 +285,7 @@ public class SettingsView extends BorderPane {
         editTitle.getStyleClass().add("title-md");
 
         editNameField.setPromptText("Nhập họ và tên hiển thị");
+        VietnameseTelexIme.install(editNameField);
         editUsernameField.setPromptText("VD: nguyen_an (chữ, số, ., _, -)");
 
         GridPane editGrid = new GridPane();
@@ -591,15 +599,23 @@ public class SettingsView extends BorderPane {
 
     private void syncShiftUi() {
         String st = session.shiftStatus() == null ? "OFF_DUTY" : session.shiftStatus().toUpperCase(Locale.ROOT);
-        shiftOnBtn.getStyleClass().setAll("button", "seg-btn", "ON_DUTY".equals(st) ? "seg-btn-active" : "");
-        shiftBreakBtn.getStyleClass().setAll("button", "seg-btn", "BREAK".equals(st) ? "seg-btn-active" : "");
-        shiftOffBtn.getStyleClass().setAll("button", "seg-btn", "OFF_DUTY".equals(st) ? "seg-btn-active" : "");
+        applySegActive(shiftOnBtn, "ON_DUTY".equals(st));
+        applySegActive(shiftBreakBtn, "BREAK".equals(st));
+        applySegActive(shiftOffBtn, "OFF_DUTY".equals(st));
         shiftPill.setText("● " + shiftStatusLabel(st));
         shiftPill.getStyleClass().setAll(switch (st) {
             case "ON_DUTY" -> "shift-pill-on";
             case "BREAK" -> "shift-pill-break";
             default -> "shift-pill-off";
         });
+    }
+
+    private static void applySegActive(Button btn, boolean active) {
+        if (active) {
+            btn.getStyleClass().setAll("button", "seg-btn", "seg-btn-active");
+        } else {
+            btn.getStyleClass().setAll("button", "seg-btn");
+        }
     }
 
     // ================= TAB 2: APPEARANCE & MESSAGING =================
@@ -863,8 +879,8 @@ public class SettingsView extends BorderPane {
     private VBox buildConnectionTab() {
         VBox root = new VBox(14);
 
-        // Health cards
-        HBox cards = new HBox(10,
+        // Health cards (FlowPane tránh cắt chữ ở cửa sổ nhỏ 1040px)
+        FlowPane cards = new FlowPane(10, 10,
                 statusCard("Máy chủ chính", serverCardVal),
                 statusCard("Kênh nhắn tin TCP", tcpCardVal),
                 statusCard("CSDL SQLite", sqliteCardVal),
@@ -934,7 +950,7 @@ public class SettingsView extends BorderPane {
             applyAndReconnect();
         });
 
-        HBox actions = new HBox(8, applyBtn, lanBtn, checkBtn, resetBtn);
+        FlowPane actions = new FlowPane(8, 8, applyBtn, lanBtn, checkBtn, resetBtn);
         feedbackLabel.setWrapText(true);
         feedbackLabel.getStyleClass().add("caption");
         form.getChildren().addAll(formTitle, endpointSummaryLabel, grid, actions, feedbackLabel);
@@ -952,6 +968,7 @@ public class SettingsView extends BorderPane {
 
         TextField rmiQueryField = new TextField("bảo hành");
         rmiQueryField.setPromptText("Từ khóa truy vấn tri thức qua RMI (VD: bảo hành, hóa đơn)...");
+        VietnameseTelexIme.install(rmiQueryField);
         HBox.setHgrow(rmiQueryField, Priority.ALWAYS);
 
         Button rmiTestBtn = new Button("Kiểm thử RMI-SSL ngay");
@@ -1113,10 +1130,14 @@ public class SettingsView extends BorderPane {
         VBox box = new VBox(4);
         box.getStyleClass().add("card");
         box.setPadding(new Insets(12));
-        HBox.setHgrow(box, Priority.ALWAYS);
+        box.setMinWidth(148);
+        box.setPrefWidth(156);
+        box.setMaxWidth(220);
         Label t = new Label(title);
         t.getStyleClass().add("caption");
+        t.setWrapText(true);
         value.setStyle("-fx-font-size: 1.077em; -fx-font-weight: bold;");
+        value.setWrapText(true);
         box.getChildren().addAll(t, value);
         return box;
     }

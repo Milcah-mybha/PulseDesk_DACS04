@@ -5,11 +5,16 @@ import com.pulsedesk.server.ai.MlClassifierClient;
 import com.pulsedesk.server.ai.OrgKnowledgeInheritanceService;
 import com.pulsedesk.server.ai.VietnameseSemanticScorer;
 import com.pulsedesk.server.model.*;
+import com.pulsedesk.server.net.model.FileAttachmentRecord;
+import com.pulsedesk.server.repository.AttachmentRepository;
 import com.pulsedesk.server.repository.ConversationRepository;
 import com.pulsedesk.server.repository.KnowledgeBaseRepository;
 import com.pulsedesk.server.repository.MessageRepository;
+import com.pulsedesk.server.security.ApiRateLimitServletFilter;
 import com.pulsedesk.server.security.ApiSessionManager;
 import com.pulsedesk.server.security.MessageModerationService;
+import com.pulsedesk.server.security.RsaKeyManager;
+import com.pulsedesk.server.security.SecurityCryptoUtils;
 import com.pulsedesk.server.security.SpamDetectionService;
 import com.pulsedesk.server.net.file.PulseFileTransferServer;
 import com.pulsedesk.server.rmi.PulseRmiServerRegistry;
@@ -17,9 +22,12 @@ import com.pulsedesk.server.service.DatabaseService;
 import com.pulsedesk.server.service.InvoiceWorkflowService;
 import com.pulsedesk.server.service.SupportShiftAndLockService;
 import com.pulsedesk.server.socket.PulseTcpSocketServer;
+import com.pulsedesk.server.udp.PulseMulticastAnnouncementService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -82,8 +90,36 @@ public class PulseDeskApiController {
     @Autowired(required = false)
     private PulseRmiServerRegistry rmiServerRegistry;
 
+    @Autowired(required = false)
+    private RsaKeyManager rsaKeyManager;
+
+    @Autowired(required = false)
+    private PulseMulticastAnnouncementService multicastService;
+
+    @Autowired(required = false)
+    private AttachmentRepository attachmentRepository;
+
+    @Autowired(required = false)
+    private ApiRateLimitServletFilter apiRateLimitServletFilter;
+
     public void setRmiServerRegistry(PulseRmiServerRegistry rmiServerRegistry) {
         this.rmiServerRegistry = rmiServerRegistry;
+    }
+
+    public void setRsaKeyManager(RsaKeyManager rsaKeyManager) {
+        this.rsaKeyManager = rsaKeyManager;
+    }
+
+    public void setMulticastService(PulseMulticastAnnouncementService multicastService) {
+        this.multicastService = multicastService;
+    }
+
+    public void setAttachmentRepository(AttachmentRepository attachmentRepository) {
+        this.attachmentRepository = attachmentRepository;
+    }
+
+    public void setApiRateLimitServletFilter(ApiRateLimitServletFilter apiRateLimitServletFilter) {
+        this.apiRateLimitServletFilter = apiRateLimitServletFilter;
     }
 
     public void setMlClassifierClient(MlClassifierClient mlClassifierClient) {
@@ -202,6 +238,17 @@ public class PulseDeskApiController {
         body.put("rmiEnabled", rmiRunning);
         body.put("rmiPort", activeRmiPort);
         body.put("rmiSslEnabled", rmiServerRegistry != null && rmiServerRegistry.isSslEnabled());
+        body.put("multicastEnabled", multicastService != null && multicastService.isEnabled());
+        body.put("multicastPort", multicastService != null ? multicastService.getPort() : 8892);
+        body.put("multicastGroups", multicastService != null
+                ? multicastService.getMulticastGroupsMap()
+                : Map.of(
+                        "ALL", PulseMulticastAnnouncementService.GROUP_ALL,
+                        "STAFF", PulseMulticastAnnouncementService.GROUP_STAFF,
+                        "ADMIN", PulseMulticastAnnouncementService.GROUP_ADMIN
+                ));
+        body.put("httpFilterTotalRequests", apiRateLimitServletFilter != null ? apiRateLimitServletFilter.getTotalRequests() : 0L);
+        body.put("httpFilterBlockedRequests", apiRateLimitServletFilter != null ? apiRateLimitServletFilter.getBlockedRequests() : 0L);
         body.put("databaseEngine", "SQLite");
         body.put("sqliteConnected", dbConnected);
         body.put("sqliteDatabase", dbName);
@@ -2074,7 +2121,7 @@ public class PulseDeskApiController {
         if (sessionOpt.isEmpty()) {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
-        boolean allowInternal = true;
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER;
         return databaseService.searchKnowledgeBaseAsync(q, limit)
                 .<ResponseEntity<?>>handle((list, ex) -> {
                     if (ex != null) {
@@ -2557,7 +2604,7 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
         }
-        boolean allowInternal = true;
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER;
         String effectiveStatus = status;
         List<Map<String, Object>> items = orgKnowledgeService.listMemories(effectiveStatus, allowInternal).stream()
                 .map(this::toMemoryMap)
@@ -2577,6 +2624,9 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được lưu tri thức chung.");
+        }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
                     "status", "FAILED",
@@ -2656,6 +2706,9 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được duyệt tri thức chung.");
+        }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
         }
@@ -2689,6 +2742,9 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được nạp tài liệu quy chuẩn.");
+        }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
         }
@@ -2719,6 +2775,9 @@ public class PulseDeskApiController {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
+        }
+        if (sessionOpt.get().role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được xem thống kê tri thức.");
         }
         var snapshot = orgKnowledgeService.getAnalyticsSnapshot();
         Map<String, Object> res = new HashMap<>();
@@ -2803,7 +2862,7 @@ public class PulseDeskApiController {
                     ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Vui lòng nhập câu hỏi thử nghiệm."))
             );
         }
-        boolean allowInternal = !"CUSTOMER".equals(simulateRole);
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER && !"CUSTOMER".equals(simulateRole);
         return CompletableFuture.supplyAsync(() -> {
             var sim = orgKnowledgeService.simulateQuery(question, allowInternal);
             Map<String, Object> out = new HashMap<>();
@@ -2829,7 +2888,7 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
         }
-        boolean allowInternal = true;
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER;
         List<Map<String, Object>> items = orgKnowledgeService.listOfficialDocs(allowInternal).stream()
                 .map(this::toOfficialDocMap)
                 .toList();
@@ -2843,6 +2902,9 @@ public class PulseDeskApiController {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
+        }
+        if (sessionOpt.get().role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được xóa tài liệu quy chuẩn.");
         }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
@@ -3406,7 +3468,11 @@ public class PulseDeskApiController {
         InvoiceWorkflowService.InvoiceRequestRecord req = existingOpt.get();
         String invoiceNumber = getInvoiceWorkflowService().nextInvoiceNumber();
         String adminName = session.preferredDisplayName();
-        byte[] pdfBytes = getInvoiceWorkflowService().generateInvoicePdfBytes(req, invoiceNumber, adminName);
+        String signerFingerprint = "";
+        if (rsaKeyManager != null) {
+            signerFingerprint = SecurityCryptoUtils.calculateSha256(rsaKeyManager.getPublicKey().getEncoded()).substring(0, 16);
+        }
+        byte[] pdfBytes = getInvoiceWorkflowService().generateInvoicePdfBytes(req, invoiceNumber, adminName, signerFingerprint);
         String cleanOrder = req.orderCode().replaceAll("[^a-zA-Z0-9_-]", "");
         String pdfFileName = "HoaDon_" + (cleanOrder.isBlank() ? invoiceNumber : cleanOrder) + ".pdf";
         String fileId = "inv_pdf_" + System.currentTimeMillis();
@@ -3425,8 +3491,17 @@ public class PulseDeskApiController {
             } catch (Exception ignored) {}
         }
 
+        String digitalSignature = "";
+        if (rsaKeyManager != null) {
+            String sigPayload = InvoiceWorkflowService.buildInvoiceSignaturePayload(
+                    invoiceNumber, req.orderCode(), req.buyerName(), req.taxCode(), req.totalVnd(), sha256
+            );
+            digitalSignature = rsaKeyManager.signData(sigPayload);
+        }
+
         var issued = getInvoiceWorkflowService().markIssued(
-                req, adminName, invoiceNumber, fileId, pdfFileName, sha256, sizeBytes
+                req, adminName, invoiceNumber, fileId, pdfFileName, sha256, sizeBytes,
+                digitalSignature, signerFingerprint
         );
 
         // Tự động gửi tệp PDF hóa đơn đã xác thực SHA-256 thẳng vào khung chat khách hàng
@@ -3493,5 +3568,241 @@ public class PulseDeskApiController {
                 "status", "SUCCESS",
                 "record", updatedOpt.get().toMap()
         ));
+    }
+
+    // ==================== CHỮ KÝ SỐ RSA, UDP MULTICAST & HTTP HEAD CACHING ====================
+
+    @GetMapping("/security/public-key")
+    public ResponseEntity<Map<String, Object>> getServerPublicKey() {
+        if (rsaKeyManager == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Khóa công khai RSA của máy chủ chưa sẵn sàng."
+            ));
+        }
+        String fingerprint = SecurityCryptoUtils.calculateSha256(rsaKeyManager.getPublicKey().getEncoded()).substring(0, 16);
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "algorithm", "RSA-2048",
+                "signatureAlgorithm", "SHA256withRSA",
+                "publicKey", rsaKeyManager.getPublicKeyBase64(),
+                "fingerprint", fingerprint
+        ));
+    }
+
+    @PostMapping("/invoices/{requestId}/verify-signature")
+    public ResponseEntity<Map<String, Object>> verifyInvoiceSignature(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String requestId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<InvoiceWorkflowService.InvoiceRequestRecord> existingOpt = getInvoiceWorkflowService().findById(requestId);
+        if (existingOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Không tìm thấy yêu cầu xuất hóa đơn: " + requestId
+            ));
+        }
+        InvoiceWorkflowService.InvoiceRequestRecord rec = existingOpt.get();
+        boolean allowed = isStaffOrAdmin(session)
+                || (rec.conversationId() != null && !rec.conversationId().isBlank()
+                && ApiSessionManager.canAccessConversation(session, rec.conversationId()));
+        if (!allowed) {
+            return forbiddenResponse("Bạn không có quyền kiểm tra chữ ký số của hóa đơn này.");
+        }
+        if (rsaKeyManager == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "status", "FAILED",
+                    "error", "RsaKeyManager chưa sẵn sàng."
+            ));
+        }
+
+        String sig = rec.digitalSignature() != null ? rec.digitalSignature() : "";
+        boolean valid = false;
+        if (InvoiceWorkflowService.STATUS_ISSUED.equalsIgnoreCase(rec.status()) && !sig.isBlank()) {
+            String payload = InvoiceWorkflowService.buildInvoiceSignaturePayload(
+                    rec.invoiceNumber(), rec.orderCode(), rec.buyerName(),
+                    rec.taxCode(), rec.totalVnd(), rec.pdfSha256()
+            );
+            valid = RsaKeyManager.verifySignature(payload, sig, rsaKeyManager.getPublicKey());
+        }
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "valid", valid,
+                "algorithm", "SHA256withRSA",
+                "signerKeyFingerprint", rec.signerKeyFingerprint() != null ? rec.signerKeyFingerprint() : "",
+                "pdfSha256", rec.pdfSha256() != null ? rec.pdfSha256() : "",
+                "message", valid
+                        ? "Chữ ký số RSA-2048 hợp lệ: hóa đơn do PulseDesk Admin phát hành và chưa bị chỉnh sửa."
+                        : "Chữ ký số không hợp lệ hoặc hóa đơn chưa được ký số."
+        ));
+    }
+
+    @PostMapping("/multicast/announce")
+    public ResponseEntity<Map<String, Object>> sendMulticastAnnouncement(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Khách hàng không có quyền phát thông báo UDP Multicast.");
+        }
+        if (multicastService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Dịch vụ UDP Multicast chưa sẵn sàng."
+            ));
+        }
+
+        String channel = PulseMulticastAnnouncementService.normalizeChannel(
+                body != null && body.get("channel") != null ? String.valueOf(body.get("channel")) : "ALL"
+        );
+        if (session.role() == UserRole.STAFF && !"STAFF".equals(channel)) {
+            return forbiddenResponse("Nhân viên CSKH chỉ được phát thông báo Multicast trên kênh STAFF (239.255.10.2).");
+        }
+        String priority = body != null && body.get("priority") != null ? String.valueOf(body.get("priority")) : "INFO";
+        String title = body != null && body.get("title") != null ? String.valueOf(body.get("title")).trim() : "";
+        String message = body != null && body.get("message") != null ? String.valueOf(body.get("message")).trim() : "";
+        if (title.isBlank() || message.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo Multicast."
+            ));
+        }
+
+        var item = multicastService.sendAnnouncement(
+                channel, priority, title, message, session.preferredDisplayName(), session.role().name()
+        );
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "message", "Đã phát gói tin UDP Multicast tới nhóm " + item.groupAddress() + ":" + item.port(),
+                "announcement", item.toMap()
+        ));
+    }
+
+    @GetMapping("/multicast/announcements")
+    public ResponseEntity<Map<String, Object>> listMulticastAnnouncements(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestParam(defaultValue = "20") int limit) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (multicastService == null) {
+            return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
+        }
+        List<Map<String, Object>> items = multicastService.getRecentAnnouncements(sessionOpt.get().role(), limit).stream()
+                .map(PulseMulticastAnnouncementService.MulticastAnnouncement::toMap)
+                .toList();
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "port", multicastService.getPort(),
+                "groups", multicastService.getMulticastGroupsMap(),
+                "items", items
+        ));
+    }
+
+    @RequestMapping(value = "/files/{fileId}", method = RequestMethod.HEAD)
+    public ResponseEntity<Void> headFileMetadata(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch,
+            @PathVariable String fileId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+
+        Optional<FileAttachmentRecord> recOpt = Optional.empty();
+        if (attachmentRepository != null) {
+            recOpt = attachmentRepository.findById(fileId);
+        }
+        if (recOpt.isEmpty() && fileTransferServer != null) {
+            recOpt = fileTransferServer.findAttachment(fileId);
+        }
+        if (recOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+
+        FileAttachmentRecord rec = recOpt.get();
+        boolean isSender = rec.getSenderId() != null && !rec.getSenderId().isBlank()
+                && ApiSessionManager.candidateAccountKeys(session.email(), session.staffId(), session.userId())
+                .contains(ApiSessionManager.normalizeAccountKey(rec.getSenderId()));
+        boolean allowed = isStaffOrAdmin(session)
+                || (rec.getConversationId() != null && !rec.getConversationId().isBlank()
+                    && ApiSessionManager.canAccessConversation(session, rec.getConversationId()))
+                || isSender;
+        if (!allowed) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+
+        String sha256 = rec.getSha256Hash() != null ? rec.getSha256Hash().trim().toLowerCase(Locale.ROOT) : "";
+        String etag = sha256.isBlank() ? ("\"" + rec.getFileId() + "\"") : ("\"" + sha256 + "\"");
+
+        if (ifNoneMatch != null && matchesIfNoneMatch(ifNoneMatch, etag, sha256)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .header(HttpHeaders.ETAG, etag)
+                    .header("X-File-Sha256", sha256)
+                    .build();
+        }
+
+        MediaType mediaType;
+        try {
+            mediaType = (rec.getMimeType() != null && !rec.getMimeType().isBlank())
+                    ? MediaType.parseMediaType(rec.getMimeType())
+                    : MediaType.APPLICATION_OCTET_STREAM;
+        } catch (Exception ignored) {
+            mediaType = MediaType.APPLICATION_OCTET_STREAM;
+        }
+
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .contentLength(Math.max(0L, rec.getFileSizeBytes()))
+                .header(HttpHeaders.ETAG, etag)
+                .header("X-File-Id", rec.getFileId())
+                .header("X-File-Name", sanitizeHeaderFileName(rec.getOriginalFileName()))
+                .header("X-File-Sha256", sha256)
+                .build();
+    }
+
+    private static String sanitizeHeaderFileName(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "file.bin";
+        }
+        String cleaned = raw.replace("\r", "").replace("\n", "").trim();
+        if (cleaned.isEmpty()) {
+            return "file.bin";
+        }
+        StringBuilder sb = new StringBuilder(cleaned.length());
+        for (int i = 0; i < cleaned.length(); i++) {
+            char ch = cleaned.charAt(i);
+            if (ch >= 0x20 && ch <= 0x7E) {
+                sb.append(ch);
+            } else {
+                sb.append('_');
+            }
+        }
+        String out = sb.toString().trim();
+        return out.isEmpty() ? "file.bin" : out;
+    }
+
+    private static boolean matchesIfNoneMatch(String header, String etag, String rawSha) {
+        for (String part : header.split(",")) {
+            String token = part.trim();
+            if ("*".equals(token)) return true;
+            if (token.startsWith("W/")) {
+                token = token.substring(2).trim();
+            }
+            if (token.equalsIgnoreCase(etag)) return true;
+            String unquoted = token.replace("\"", "").trim();
+            if (!rawSha.isBlank() && unquoted.equalsIgnoreCase(rawSha)) return true;
+        }
+        return false;
     }
 }

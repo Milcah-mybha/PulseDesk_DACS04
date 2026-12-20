@@ -28,8 +28,9 @@ public class InvoiceRequestRepository {
                     item_summary, subtotal_vnd, vat_percent, vat_amount_vnd, total_vnd,
                     status, requested_by_id, requested_by_name, requested_at,
                     reviewed_by_name, reviewed_at, reject_reason, invoice_number,
-                    pdf_file_id, pdf_file_name, pdf_sha256, pdf_size_bytes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    pdf_file_id, pdf_file_name, pdf_sha256, pdf_size_bytes,
+                    digital_signature, signer_key_fingerprint
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status = excluded.status,
                     reviewed_by_name = excluded.reviewed_by_name,
@@ -39,7 +40,9 @@ public class InvoiceRequestRepository {
                     pdf_file_id = excluded.pdf_file_id,
                     pdf_file_name = excluded.pdf_file_name,
                     pdf_sha256 = excluded.pdf_sha256,
-                    pdf_size_bytes = excluded.pdf_size_bytes
+                    pdf_size_bytes = excluded.pdf_size_bytes,
+                    digital_signature = excluded.digital_signature,
+                    signer_key_fingerprint = excluded.signer_key_fingerprint
             """;
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, rec.id());
@@ -65,6 +68,8 @@ public class InvoiceRequestRepository {
                 ps.setString(21, rec.pdfFileName());
                 ps.setString(22, rec.pdfSha256());
                 ps.setLong(23, rec.pdfSizeBytes());
+                ps.setString(24, rec.digitalSignature() != null ? rec.digitalSignature() : "");
+                ps.setString(25, rec.signerKeyFingerprint() != null ? rec.signerKeyFingerprint() : "");
                 ps.executeUpdate();
             }
             return rec;
@@ -143,7 +148,13 @@ public class InvoiceRequestRepository {
                 rs.getString("pdf_file_id"),
                 rs.getString("pdf_file_name"),
                 rs.getString("pdf_sha256"),
-                rs.getLong("pdf_size_bytes")
+                rs.getLong("pdf_size_bytes"),
+                nonNull(rs.getString("digital_signature")),
+                nonNull(rs.getString("signer_key_fingerprint"))
         );
+    }
+
+    private static String nonNull(String s) {
+        return s == null ? "" : s;
     }
 }

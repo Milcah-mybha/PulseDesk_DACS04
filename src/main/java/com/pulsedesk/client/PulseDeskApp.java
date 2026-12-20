@@ -5,6 +5,7 @@ import com.pulsedesk.client.service.PulseApiClient;
 import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerBootstrapManager;
 import com.pulsedesk.client.service.UdpHeartbeatClient;
+import com.pulsedesk.client.service.UdpMulticastClient;
 import com.pulsedesk.client.ui.AuthView;
 import com.pulsedesk.client.ui.MainWorkspaceView;
 import com.pulsedesk.client.ui.UiKit;
@@ -24,6 +25,7 @@ public class PulseDeskApp extends Application {
     private final PulseApiClient apiClient = new PulseApiClient();
     private final PulseTcpClient tcpClient = new PulseTcpClient();
     private final UdpHeartbeatClient udpClient = new UdpHeartbeatClient();
+    private final UdpMulticastClient multicastClient = new UdpMulticastClient();
     private Stage primaryStage;
     private MainWorkspaceView currentWorkspace;
 
@@ -53,6 +55,7 @@ public class PulseDeskApp extends Application {
         }
         tcpClient.disconnect();
         udpClient.stop();
+        multicastClient.stop();
 
         AuthView authView = new AuthView(apiClient, this::onAuthenticated);
         Scene scene = createStyledScene(authView, 1120, 740);
@@ -64,12 +67,14 @@ public class PulseDeskApp extends Application {
         Platform.runLater(() -> {
             tcpClient.connect(session);
             udpClient.start(session.canonicalKey());
+            multicastClient.start(session.role());
 
             currentWorkspace = new MainWorkspaceView(
                     primaryStage,
                     session,
                     apiClient,
                     tcpClient,
+                    multicastClient,
                     () -> {
                         new Thread(apiClient::logout, "pulsedesk-logout").start();
                         showAuthScreen();
@@ -99,6 +104,7 @@ public class PulseDeskApp extends Application {
         }
         tcpClient.disconnect();
         udpClient.stop();
+        multicastClient.stop();
         ServerBootstrapManager.getInstance().shutdownIfOwned();
     }
 }

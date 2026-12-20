@@ -139,8 +139,41 @@ public class InvoiceWorkflowService {
             String pdfFileId,
             String pdfFileName,
             String pdfSha256,
-            long pdfSizeBytes
+            long pdfSizeBytes,
+            String digitalSignature,
+            String signerKeyFingerprint
     ) {
+        public InvoiceRequestRecord(
+                String id,
+                String conversationId,
+                String orderCode,
+                String buyerName,
+                String taxCode,
+                String buyerEmail,
+                String itemSummary,
+                long subtotalVnd,
+                int vatPercent,
+                long vatAmountVnd,
+                long totalVnd,
+                String status,
+                String requestedById,
+                String requestedByName,
+                long requestedAtEpochMs,
+                String reviewedByName,
+                long reviewedAtEpochMs,
+                String rejectReason,
+                String invoiceNumber,
+                String pdfFileId,
+                String pdfFileName,
+                String pdfSha256,
+                long pdfSizeBytes
+        ) {
+            this(id, conversationId, orderCode, buyerName, taxCode, buyerEmail, itemSummary,
+                    subtotalVnd, vatPercent, vatAmountVnd, totalVnd, status, requestedById, requestedByName,
+                    requestedAtEpochMs, reviewedByName, reviewedAtEpochMs, rejectReason, invoiceNumber,
+                    pdfFileId, pdfFileName, pdfSha256, pdfSizeBytes, "", "");
+        }
+
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", id);
@@ -166,8 +199,35 @@ public class InvoiceWorkflowService {
             m.put("pdfFileName", pdfFileName != null ? pdfFileName : "");
             m.put("pdfSha256", pdfSha256 != null ? pdfSha256 : "");
             m.put("pdfSizeBytes", pdfSizeBytes);
+            String sig = digitalSignature != null ? digitalSignature : "";
+            String fp = signerKeyFingerprint != null ? signerKeyFingerprint : "";
+            m.put("digitalSignature", sig);
+            m.put("signerKeyFingerprint", fp);
+            m.put("signatureAlgorithm", !sig.isBlank() ? "SHA256withRSA" : "");
+            m.put("signed", !sig.isBlank());
             return m;
         }
+    }
+
+    public static String buildInvoiceSignaturePayload(
+            String invoiceNumber,
+            String orderCode,
+            String buyerName,
+            String taxCode,
+            long totalVnd,
+            String pdfSha256
+    ) {
+        return "PULSEDESK-INVOICE-V1|"
+                + safeToken(invoiceNumber) + "|"
+                + safeToken(orderCode) + "|"
+                + safeToken(buyerName) + "|"
+                + safeToken(taxCode) + "|"
+                + totalVnd + "|"
+                + safeToken(pdfSha256).toLowerCase(Locale.ROOT);
+    }
+
+    private static String safeToken(String val) {
+        return val == null ? "" : val.trim();
     }
 
     /**
@@ -336,6 +396,20 @@ public class InvoiceWorkflowService {
             String pdfSha256,
             long pdfSizeBytes
     ) {
+        return markIssued(existing, adminName, invoiceNumber, pdfFileId, pdfFileName, pdfSha256, pdfSizeBytes, "", "");
+    }
+
+    public InvoiceRequestRecord markIssued(
+            InvoiceRequestRecord existing,
+            String adminName,
+            String invoiceNumber,
+            String pdfFileId,
+            String pdfFileName,
+            String pdfSha256,
+            long pdfSizeBytes,
+            String digitalSignature,
+            String signerKeyFingerprint
+    ) {
         InvoiceRequestRecord updated = new InvoiceRequestRecord(
                 existing.id(),
                 existing.conversationId(),
@@ -359,7 +433,9 @@ public class InvoiceWorkflowService {
                 pdfFileId,
                 pdfFileName,
                 pdfSha256,
-                pdfSizeBytes
+                pdfSizeBytes,
+                digitalSignature != null ? digitalSignature : "",
+                signerKeyFingerprint != null ? signerKeyFingerprint : ""
         );
         requests.put(updated.id(), updated);
         persistRequest(updated);
@@ -392,7 +468,9 @@ public class InvoiceWorkflowService {
                 "",
                 "",
                 "",
-                0L
+                0L,
+                "",
+                ""
         );
         requests.put(updated.id(), updated);
         persistRequest(updated);
@@ -407,6 +485,10 @@ public class InvoiceWorkflowService {
      * Sinh tệp PDF 1.4 chuẩn hợp lệ cho Hóa đơn điện tử bản mềm (mở được trên mọi trình xem PDF).
      */
     public byte[] generateInvoicePdfBytes(InvoiceRequestRecord req, String invoiceNumber, String adminName) {
+        return generateInvoicePdfBytes(req, invoiceNumber, adminName, "");
+    }
+
+    public byte[] generateInvoicePdfBytes(InvoiceRequestRecord req, String invoiceNumber, String adminName, String signerKeyFingerprint) {
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss").withZone(ZoneId.systemDefault());
         String issuedAt = fmt.format(Instant.now());
         NumberFormat nf = NumberFormat.getInstance(new Locale("vi", "VN"));
@@ -440,6 +522,10 @@ public class InvoiceWorkflowService {
         lines.add("Nguoi lap yeu cau (Staff):   " + toAsciiSafe(req.requestedByName()));
         lines.add("PHE DUYET & KY SO (ADMIN):   " + toAsciiSafe(adminName));
         lines.add("Trang thai:                  DA PHAT HANH CHINH THUC (ADMIN SIGNED)");
+        lines.add("Chu ky so (Digital Sign):    SHA256withRSA (RSA-2048)");
+        if (signerKeyFingerprint != null && !signerKeyFingerprint.isBlank()) {
+            lines.add("Van tay khoa ky (Key FP):    " + toAsciiSafe(signerKeyFingerprint));
+        }
         lines.add("Toan ven tep:                Xac thuc SHA-256 (PulseDesk Port 8890)");
         lines.add("====================================================================");
 
