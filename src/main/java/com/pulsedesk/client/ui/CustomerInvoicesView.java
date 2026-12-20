@@ -36,7 +36,7 @@ public class CustomerInvoicesView extends BorderPane {
     public CustomerInvoicesView(PulseApiClient apiClient, Consumer<String> onRequestInvoiceInChat) {
         this.apiClient = apiClient;
         this.onRequestInvoiceInChat = onRequestInvoiceInChat;
-        setStyle("-fx-background-color: #F4F7FB;");
+        setStyle("-fx-background-color: transparent;");
 
         HBox header = new HBox(10);
         header.getStyleClass().add("topbar");
@@ -77,7 +77,8 @@ public class CustomerInvoicesView extends BorderPane {
 
         statusBanner.setWrapText(true);
         statusBanner.setPadding(new Insets(4, 18, 0, 18));
-        statusBanner.setStyle("-fx-text-fill: #B91C1C; -fx-font-weight: bold; -fx-font-size: 12px;");
+        statusBanner.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+        statusBanner.getStyleClass().add("lg-text-danger");
         statusBanner.setVisible(false);
         statusBanner.setManaged(false);
 
@@ -165,14 +166,16 @@ public class CustomerInvoicesView extends BorderPane {
 
             Label moneyLbl = new Label("Tạm tính: " + nf.format(item.subtotalVnd()) + " đ • VAT (" + item.vatPercent() + "%): "
                     + nf.format(item.vatAmountVnd()) + " đ • Tổng: " + nf.format(item.totalVnd()) + " đ");
-            moneyLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px; -fx-text-fill: #0F172A;");
+            moneyLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+            moneyLbl.getStyleClass().add("lg-text-primary");
 
             card.getChildren().addAll(top, buyerLbl, summaryLbl, moneyLbl);
 
             if ("REJECTED".equals(statusUpper) && !item.rejectReason().isBlank()) {
                 Label rej = new Label("Lý do từ chối: " + item.rejectReason());
                 rej.setWrapText(true);
-                rej.setStyle("-fx-text-fill: #B91C1C; -fx-font-size: 12px;");
+                rej.setStyle("-fx-font-size: 12px;");
+                rej.getStyleClass().add("lg-text-danger");
                 card.getChildren().add(rej);
             }
 

@@ -4,9 +4,11 @@ import com.pulsedesk.client.service.LocalClientConfig;
 import com.pulsedesk.client.service.ServerEndpointConfig;
 import javafx.application.Platform;
 import javafx.scene.Parent;
+import javafx.scene.Scene;
 import javafx.scene.image.Image;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -29,10 +31,20 @@ public final class GlassThemeManager {
     ) {}
 
     private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
+    private static final List<WeakReference<Scene>> REGISTERED_SCENES = new CopyOnWriteArrayList<>();
     private static volatile double cachedWallpaperLuminance = -1.0;
     private static volatile String cachedWallpaperPath = "";
 
     private GlassThemeManager() {}
+
+    public static void registerScene(Scene scene) {
+        if (scene == null) return;
+        REGISTERED_SCENES.removeIf(ref -> ref.get() == null || ref.get() == scene);
+        REGISTERED_SCENES.add(new WeakReference<>(scene));
+        if (scene.getRoot() != null) {
+            applyClasses(scene.getRoot());
+        }
+    }
 
     public static void addListener(Runnable listener) {
         if (listener != null) LISTENERS.add(listener);
@@ -153,6 +165,13 @@ public final class GlassThemeManager {
 
     private static void notifyListeners() {
         Runnable run = () -> {
+            for (WeakReference<Scene> ref : REGISTERED_SCENES) {
+                Scene sc = ref.get();
+                if (sc != null && sc.getRoot() != null) {
+                    applyClasses(sc.getRoot());
+                }
+            }
+            REGISTERED_SCENES.removeIf(ref -> ref.get() == null);
             for (Runnable l : LISTENERS) {
                 try {
                     l.run();

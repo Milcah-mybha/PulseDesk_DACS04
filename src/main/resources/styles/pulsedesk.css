@@ -100,6 +100,7 @@
     -lg-dock-active: rgba(255, 255, 255, 0.18);
     -lg-seg-track: rgba(255, 255, 255, 0.08);
     -lg-seg-thumb: rgba(255, 255, 255, 0.20);
+    -fx-background-color: linear-gradient(to bottom right, #0B1020, #111827);
 }
 
 /* ==================== 6 THEME ACCENT PRESETS ==================== */
@@ -189,6 +190,21 @@
 .lg-text-secondary { -fx-text-fill: -lg-text-secondary; }
 .lg-text-muted { -fx-text-fill: -lg-text-muted; }
 .lg-text-accent { -fx-text-fill: -lg-accent-text; }
+.lg-text-danger { -fx-text-fill: #B91C1C; }
+.theme-dark .lg-text-danger { -fx-text-fill: #FCA5A5; }
+.lg-text-success { -fx-text-fill: #047857; }
+.theme-dark .lg-text-success { -fx-text-fill: #6EE7B7; }
+.lg-text-warning { -fx-text-fill: #92400E; }
+.theme-dark .lg-text-warning { -fx-text-fill: #FCD34D; }
+
+/* Subtle nested card for citations, invoice rows, attachment previews */
+.lg-subcard {
+    -fx-background-color: -lg-seg-track;
+    -fx-background-radius: 11;
+    -fx-border-color: -lg-hairline;
+    -fx-border-radius: 11;
+    -fx-border-width: 1;
+}
 
 /* Ambient backdrop & ScrollEdgeBlurView simulation */
 .ambient-backdrop {
@@ -563,7 +579,8 @@
     -fx-padding: 6 11;
     -fx-cursor: hand;
 }
-.btn-danger-soft:hover { -fx-background-color: rgba(239, 68, 68, 0.22); }
+.theme-dark .btn-danger-soft { -fx-text-fill: #FCA5A5; }
+.btn-danger-soft:hover { -fx-background-color: rgba(239, 68, 68, 0.24); }
 
 /* ==================== UNIFIED GLASS SEGMENTED TABS ==================== */
 .liquid-seg-track {
@@ -745,7 +762,11 @@
 }
 .text-field.input-error, .password-field.input-error, .text-area.input-error {
     -fx-border-color: #DC2626;
-    -fx-background-color: rgba(254, 242, 242, 0.90);
+    -fx-background-color: rgba(254, 242, 242, 0.92);
+}
+.theme-dark .text-field.input-error, .theme-dark .password-field.input-error, .theme-dark .text-area.input-error {
+    -fx-border-color: #F87171;
+    -fx-background-color: rgba(127, 29, 29, 0.36);
 }
 .text-field.password-input, .password-field.password-input {
     -fx-padding: 8 58 8 11;
@@ -1027,6 +1048,7 @@
     -fx-cursor: hand;
 }
 .auth-error-text { -fx-text-fill: #DC2626; -fx-font-size: 12px; -fx-font-weight: bold; }
+.theme-dark .auth-error-text { -fx-text-fill: #FCA5A5; }
 .auth-info-text { -fx-text-fill: -lg-accent-text; -fx-font-size: 11.5px; }
 
 /* Compatibility classes */
@@ -1238,7 +1260,8 @@
     -fx-cursor: hand;
     -fx-graphic-text-gap: 10;
 }
-.drawer-action-row-danger:hover { -fx-background-color: rgba(239, 68, 68, 0.14); }
+.theme-dark .drawer-action-row-danger { -fx-text-fill: #FCA5A5; }
+.drawer-action-row-danger:hover { -fx-background-color: rgba(239, 68, 68, 0.16); }
 .drawer-file-row {
     -fx-background-color: -lg-seg-track;
     -fx-background-radius: 10;

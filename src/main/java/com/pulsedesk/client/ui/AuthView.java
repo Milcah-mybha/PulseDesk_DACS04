@@ -78,6 +78,11 @@ public class AuthView extends StackPane {
     private final TextField tcpPortField = new TextField();
     private final VBox serverPanel = new VBox(8);
 
+    private final Button serverThemeBtn = new Button();
+    private final StackPane backdropRoot;
+    private final Runnable themeListener;
+    private VBox formCardRef;
+
     public AuthView(PulseApiClient apiClient, Consumer<UserSession> onAuthenticated) {
         this.apiClient = apiClient;
         this.onAuthenticated = onAuthenticated;
@@ -91,6 +96,7 @@ public class AuthView extends StackPane {
 
         VBox brandCard = buildBrandPane();
         VBox formCard = buildFormCard();
+        this.formCardRef = formCard;
         HBox.setHgrow(brandCard, Priority.SOMETIMES);
         HBox.setHgrow(formCard, Priority.SOMETIMES);
         layout.getChildren().addAll(brandCard, formCard);
@@ -106,15 +112,45 @@ public class AuthView extends StackPane {
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
 
-        getChildren().add(UiKit.wrapAmbientBackdrop(scrollPane));
+        // Floating Light/Dark theme switch pill right on the login screen
+        serverThemeBtn.getStyleClass().add("glass-mini-pill");
+        serverThemeBtn.setStyle("-fx-padding: 0; -fx-min-width: 36; -fx-min-height: 36; -fx-max-width: 36; -fx-max-height: 36;");
+        serverThemeBtn.setOnAction(e -> {
+            GlassThemeManager.toggleLightDark();
+            UiKit.animatePopupEnter(formCardRef);
+        });
+        StackPane authOverlay = new StackPane(scrollPane, serverThemeBtn);
+        StackPane.setAlignment(serverThemeBtn, Pos.TOP_RIGHT);
+        StackPane.setMargin(serverThemeBtn, new Insets(16, 18, 0, 0));
+
+        this.backdropRoot = UiKit.wrapAmbientBackdrop(authOverlay);
+        getChildren().add(this.backdropRoot);
+
+        this.themeListener = () -> Platform.runLater(this::refreshThemeVisuals);
+        GlassThemeManager.addListener(themeListener);
+        refreshThemeVisuals();
+
+        Platform.runLater(() -> {
+            UiKit.animateViewEnter(brandCard);
+            UiKit.animateViewEnter(formCard);
+        });
 
         this.healthListener = snap -> Platform.runLater(() -> updateHealthBadge(snap));
         ServerBootstrapManager.getInstance().addListener(healthListener);
         sceneProperty().addListener((obs, oldS, newS) -> {
             if (newS == null) {
                 ServerBootstrapManager.getInstance().removeListener(healthListener);
+                GlassThemeManager.removeListener(themeListener);
             }
         });
+    }
+
+    private void refreshThemeVisuals() {
+        UiKit.refreshAmbientBackdrop(backdropRoot);
+        GlassThemeManager.ThemeState st = GlassThemeManager.getState();
+        String iconHex = st.effectiveDark() ? "#FDE68A" : "#334155";
+        serverThemeBtn.setGraphic(UiKit.iconBox(st.effectiveDark() ? UiKit.ICON_SUN : UiKit.ICON_MOON, 17, iconHex));
+        UiKit.installTooltip(serverThemeBtn, st.effectiveDark() ? "Chuyển giao diện Sáng" : "Chuyển giao diện Tối");
     }
 
     private VBox buildBrandPane() {
@@ -140,15 +176,18 @@ public class AuthView extends StackPane {
         }
         VBox titles = new VBox(2);
         Label appName = new Label("PulseDesk");
-        appName.setStyle("-fx-font-size: 30px; -fx-font-weight: bold; -fx-text-fill: #0F172A;");
+        appName.setStyle("-fx-font-size: 30px; -fx-font-weight: bold;");
+        appName.getStyleClass().add("lg-text-primary");
         Label appTag = new Label("Trung tâm CSKH & Tư vấn nội bộ");
-        appTag.setStyle("-fx-font-size: 14px; -fx-text-fill: #475569;");
+        appTag.setStyle("-fx-font-size: 14px;");
+        appTag.getStyleClass().add("lg-text-secondary");
         titles.getChildren().addAll(appName, appTag);
         header.getChildren().add(titles);
 
         Label desc = new Label("Kết nối khách hàng, nhân viên hỗ trợ và quản trị viên trên cùng một nền tảng trò chuyện thời gian thực, an toàn và thông minh.");
         desc.setWrapText(true);
-        desc.setStyle("-fx-font-size: 13.5px; -fx-text-fill: #334155; -fx-line-spacing: 3;");
+        desc.setStyle("-fx-font-size: 13.5px; -fx-line-spacing: 3;");
+        desc.getStyleClass().add("lg-text-secondary");
 
         VBox highlights = new VBox(9);
         highlights.getChildren().addAll(
@@ -180,6 +219,7 @@ public class AuthView extends StackPane {
             toggleServerBtn.setText(show ? "Ẩn cấu hình máy chủ" : "Đổi máy chủ / Tìm LAN");
             if (show) {
                 fillCurrentEndpointFields();
+                UiKit.animateViewEnter(serverPanel);
             }
         });
 
@@ -194,10 +234,12 @@ public class AuthView extends StackPane {
         HBox row = new HBox(8);
         row.setAlignment(Pos.CENTER_LEFT);
         Label dot = new Label("●");
-        dot.setStyle("-fx-text-fill: #2563EB; -fx-font-size: 10px;");
+        dot.setStyle("-fx-font-size: 10px;");
+        dot.getStyleClass().add("lg-text-accent");
         Label lbl = new Label(text);
         lbl.setWrapText(true);
-        lbl.setStyle("-fx-text-fill: #334155; -fx-font-size: 13px;");
+        lbl.setStyle("-fx-font-size: 13px;");
+        lbl.getStyleClass().add("lg-text-secondary");
         row.getChildren().addAll(dot, lbl);
         return row;
     }
@@ -392,6 +434,9 @@ public class AuthView extends StackPane {
         }
         clearValidationState();
         syncUiState();
+        if (formCardRef != null) {
+            UiKit.animateViewEnter(formCardRef);
+        }
     }
 
     private void switchRole(String role) {
@@ -401,6 +446,7 @@ public class AuthView extends StackPane {
         this.selectedRole = role;
         clearValidationState();
         syncUiState();
+        UiKit.animateViewEnter(roleNoticeBox);
     }
 
     private void syncUiState() {
@@ -569,18 +615,20 @@ public class AuthView extends StackPane {
 
     private void updateHealthBadge(HealthStatusDto snap) {
         String detail = snap.detailMessage() == null ? "" : snap.detailMessage().trim();
+        serverBadge.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+        serverBadge.getStyleClass().removeAll(List.of("lg-text-success", "lg-text-warning", "lg-text-accent", "lg-text-danger"));
         if (snap.serverUp() && snap.sqliteConnected()) {
             serverBadge.setText("● " + snap.summaryText());
-            serverBadge.setStyle("-fx-text-fill: #059669; -fx-font-weight: bold; -fx-font-size: 12.5px;");
+            serverBadge.getStyleClass().add("lg-text-success");
         } else if (snap.serverUp()) {
             serverBadge.setText("● " + snap.summaryText());
-            serverBadge.setStyle("-fx-text-fill: #D97706; -fx-font-weight: bold; -fx-font-size: 12.5px;");
+            serverBadge.getStyleClass().add("lg-text-warning");
         } else if (detail.isEmpty()) {
             serverBadge.setText("● " + snap.summaryText());
-            serverBadge.setStyle("-fx-text-fill: #2563EB; -fx-font-weight: bold; -fx-font-size: 12.5px;");
+            serverBadge.getStyleClass().add("lg-text-accent");
         } else {
             serverBadge.setText("● " + snap.summaryText());
-            serverBadge.setStyle("-fx-text-fill: #DC2626; -fx-font-weight: bold; -fx-font-size: 12.5px;");
+            serverBadge.getStyleClass().add("lg-text-danger");
         }
         serverDetail.setText(detail);
         setVisibleManaged(serverDetail, !detail.isEmpty());

@@ -152,6 +152,9 @@ public class SettingsView extends BorderPane {
             tabs.getTabs().add(adminTab);
         }
 
+        tabs.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> {
+            if (n != null && n.getContent() != null) UiKit.animateViewEnter(n.getContent());
+        });
         setCenter(tabs);
 
         this.healthListener = res -> Platform.runLater(() -> updateHealthCards(res));
@@ -233,10 +236,12 @@ public class SettingsView extends BorderPane {
         topRow.setAlignment(Pos.CENTER_LEFT);
 
         VBox metaCol = new VBox(3);
-        profileNameLbl.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #0F172A;");
+        profileNameLbl.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
+        profileNameLbl.getStyleClass().add("lg-text-primary");
         HBox handleRow = new HBox(8);
         handleRow.setAlignment(Pos.CENTER_LEFT);
-        profileHandleLbl.setStyle("-fx-font-weight: bold; -fx-text-fill: #0055D4; -fx-font-size: 12.5px;");
+        profileHandleLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+        profileHandleLbl.getStyleClass().add("lg-text-accent");
         Button copyHandleBtn = new Button("Sao chép @username");
         copyHandleBtn.getStyleClass().add("btn-ghost");
         copyHandleBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 9;");
@@ -756,7 +761,10 @@ public class SettingsView extends BorderPane {
             case "LARGE" -> "15.5px";
             default -> "13.5px";
         };
-        previewBubbleText.setStyle("-fx-text-fill: #0F172A; -fx-font-size: " + px + ";");
+        previewBubbleText.setStyle("-fx-font-size: " + px + ";");
+        if (!previewBubbleText.getStyleClass().contains("lg-text-primary")) {
+            previewBubbleText.getStyleClass().add("lg-text-primary");
+        }
     }
 
     private void refreshDownloadDirLabel() {
@@ -996,25 +1004,31 @@ public class SettingsView extends BorderPane {
 
     private void updateHealthCards(HealthStatusDto s) {
         serverCardVal.setText(s.serverUp() ? "Hoạt động" : "Mất kết nối");
-        serverCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (s.serverUp() ? "#059669" : "#DC2626") + ";");
+        applyStatusClass(serverCardVal, s.serverUp() ? "lg-text-success" : "lg-text-danger");
 
         boolean tcpUp = tcpClient.isConnected();
         tcpCardVal.setText(tcpUp ? "Đang kết nối" : "Chưa kết nối");
-        tcpCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (tcpUp ? "#059669" : "#D97706") + ";");
+        applyStatusClass(tcpCardVal, tcpUp ? "lg-text-success" : "lg-text-warning");
 
         sqliteCardVal.setText(s.sqliteConnected() ? "Sẵn sàng" : "Chưa sẵn sàng");
-        sqliteCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (s.sqliteConnected() ? "#059669" : "#DC2626") + ";");
+        applyStatusClass(sqliteCardVal, s.sqliteConnected() ? "lg-text-success" : "lg-text-danger");
 
         mlCardVal.setText(s.mlServiceOnline() ? "Đang chạy" : "Dự phòng Java");
-        mlCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (s.mlServiceOnline() ? "#059669" : "#475569") + ";");
+        applyStatusClass(mlCardVal, s.mlServiceOnline() ? "lg-text-success" : "lg-text-secondary");
 
         if (s.rmiOnline()) {
             rmiCardVal.setText((s.rmiSslEnabled() ? "TLS (" : "Bật (") + s.rmiPort() + ")");
-            rmiCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #059669;");
+            applyStatusClass(rmiCardVal, "lg-text-success");
         } else {
             rmiCardVal.setText("Chưa bật");
-            rmiCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #475569;");
+            applyStatusClass(rmiCardVal, "lg-text-secondary");
         }
+    }
+
+    private static void applyStatusClass(Label lbl, String cls) {
+        lbl.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
+        lbl.getStyleClass().removeAll(List.of("lg-text-success", "lg-text-warning", "lg-text-danger", "lg-text-secondary"));
+        lbl.getStyleClass().add(cls);
     }
 
     private VBox statusCard(String title, Label value) {
@@ -1039,7 +1053,9 @@ public class SettingsView extends BorderPane {
 
     private static void setFeedback(Label label, String msg, boolean isError) {
         label.setText(msg == null ? "" : msg);
-        label.setStyle("-fx-font-weight: bold; -fx-font-size: 12px; -fx-text-fill: " + (isError ? "#B91C1C" : "#059669") + ";");
+        label.getStyleClass().removeAll("lg-text-danger", "lg-text-success");
+        label.getStyleClass().add(isError ? "lg-text-danger" : "lg-text-success");
+        label.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
     }
 
     private static Integer parseStrictPort(String raw) {

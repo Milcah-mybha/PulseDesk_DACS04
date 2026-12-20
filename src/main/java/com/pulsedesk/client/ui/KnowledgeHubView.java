@@ -79,6 +79,9 @@ public class KnowledgeHubView extends BorderPane {
                 wrapTab("Tài liệu chuẩn", docsBox),
                 wrapTab("Hiệu quả & Lỗ hổng", analyticsBox)
         );
+        tabs.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> {
+            if (n != null && n.getContent() != null) UiKit.animateViewEnter(n.getContent());
+        });
         setCenter(tabs);
 
         reloadAll();
@@ -251,7 +254,8 @@ public class KnowledgeHubView extends BorderPane {
         Label t = new Label(title);
         t.getStyleClass().add("caption");
         Label v = new Label(value);
-        v.setStyle("-fx-font-size: 22px; -fx-font-weight: bold; -fx-text-fill: #2563EB;");
+        v.setStyle("-fx-font-size: 22px; -fx-font-weight: bold;");
+        v.getStyleClass().add("lg-text-accent");
         Label s = new Label(sub);
         s.getStyleClass().add("muted");
         box.getChildren().addAll(t, v, s);
@@ -338,6 +342,7 @@ public class KnowledgeHubView extends BorderPane {
         Scene sc = new Scene(root, 580, 440);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
     }
@@ -381,6 +386,7 @@ public class KnowledgeHubView extends BorderPane {
         Scene sc = new Scene(root, 540, 420);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
     }

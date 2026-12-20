@@ -6,8 +6,8 @@ import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerBootstrapManager;
 import com.pulsedesk.client.service.UdpHeartbeatClient;
 import com.pulsedesk.client.ui.AuthView;
-import com.pulsedesk.client.ui.GlassThemeManager;
 import com.pulsedesk.client.ui.MainWorkspaceView;
+import com.pulsedesk.client.ui.UiKit;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Scene;
@@ -83,12 +83,12 @@ public class PulseDeskApp extends Application {
     }
 
     private Scene createStyledScene(javafx.scene.Parent root, double width, double height) {
-        GlassThemeManager.applyClasses(root);
         Scene scene = new Scene(root, width, height);
         var cssUrl = getClass().getResource("/styles/pulsedesk.css");
         if (cssUrl != null) {
             scene.getStylesheets().add(cssUrl.toExternalForm());
         }
+        UiKit.enhanceScene(scene);
         return scene;
     }
 

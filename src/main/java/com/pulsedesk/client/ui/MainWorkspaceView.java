@@ -383,6 +383,7 @@ public class MainWorkspaceView extends StackPane {
         var bounds = themePickerBtn.localToScreen(themePickerBtn.getBoundsInLocal());
         if (bounds != null) {
             themePopup.show(themePickerBtn, bounds.getMinX(), bounds.getMinY() - 332);
+            UiKit.animatePopupEnter(themePopupBox);
         }
     }
 
@@ -702,6 +703,13 @@ public class MainWorkspaceView extends StackPane {
     }
 
     private void switchNav(NavSection target) {
+        boolean changed = (this.activeNav != target) || !rightStage.getChildren().contains(switch (target) {
+            case AI -> aiView;
+            case KNOWLEDGE -> kbView != null ? kbView : chatPane;
+            case POLICIES -> policiesView;
+            case SETTINGS -> settingsView;
+            default -> chatPane;
+        });
         activeNav = target;
         syncRailButtons();
         javafx.scene.Node view = switch (target) {
@@ -719,6 +727,9 @@ public class MainWorkspaceView extends StackPane {
                 rightStage.getStyleClass().add("glass-panel");
             }
             rightStage.getChildren().setAll(view);
+        }
+        if (changed) {
+            UiKit.animateViewEnter(view);
         }
         if (target == NavSection.KNOWLEDGE && kbView != null) {
             kbView.reloadAll();
@@ -1013,7 +1024,8 @@ public class MainWorkspaceView extends StackPane {
 
         Label errorLbl = new Label("");
         errorLbl.setWrapText(true);
-        errorLbl.setStyle("-fx-text-fill: #DC2626; -fx-font-size: 12px;");
+        errorLbl.setStyle("-fx-font-size: 12px;");
+        errorLbl.getStyleClass().add("lg-text-danger");
 
         Button createBtn = new Button("Tạo nhóm");
         createBtn.getStyleClass().add("btn-primary");
@@ -1039,10 +1051,12 @@ public class MainWorkspaceView extends StackPane {
                 StackPane av = UiKit.createAvatar(u.bestDisplayName(), 34, false);
                 VBox meta = new VBox(1);
                 Label nLbl = new Label(u.bestDisplayName());
-                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px; -fx-text-fill: #0F172A;");
+                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+                nLbl.getStyleClass().add("lg-text-primary");
                 String handle = u.displayHandle().isEmpty() ? u.email() : u.displayHandle();
                 Label hLbl = new Label(handle);
-                hLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: #0055D4;");
+                hLbl.setStyle("-fx-font-size: 11px;");
+                hLbl.getStyleClass().add("lg-text-accent");
                 meta.getChildren().addAll(nLbl, hLbl);
                 HBox.setHgrow(meta, Priority.ALWAYS);
 
@@ -1139,6 +1153,7 @@ public class MainWorkspaceView extends StackPane {
         Scene sc = new Scene(root, 460, 560);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
         nameF.requestFocus();
@@ -1162,7 +1177,8 @@ public class MainWorkspaceView extends StackPane {
 
         Label errorLbl = new Label("");
         errorLbl.setWrapText(true);
-        errorLbl.setStyle("-fx-text-fill: #DC2626; -fx-font-size: 12px;");
+        errorLbl.setStyle("-fx-font-size: 12px;");
+        errorLbl.getStyleClass().add("lg-text-danger");
 
         Button joinBtn = new Button("Tham gia");
         joinBtn.getStyleClass().add("btn-primary");
@@ -1217,6 +1233,7 @@ public class MainWorkspaceView extends StackPane {
         Scene sc = new Scene(root, 400, 250);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
         codeF.requestFocus();

@@ -1,12 +1,17 @@
 package com.pulsedesk.client.ui;
 
+import javafx.animation.FadeTransition;
+import javafx.animation.Interpolator;
+import javafx.animation.ParallelTransition;
 import javafx.animation.PauseTransition;
 import javafx.animation.ScaleTransition;
+import javafx.animation.TranslateTransition;
 import javafx.geometry.Bounds;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
+import javafx.scene.control.ButtonBase;
 import javafx.scene.control.Control;
 import javafx.scene.control.Label;
 import javafx.scene.effect.GaussianBlur;
@@ -324,36 +329,168 @@ public final class UiKit {
         return c;
     }
 
+    private static final String PRESS_INSTALLED_KEY = "pulsedesk.globalPress";
+    private static final String PRESS_NODE_FLAG = "pulsedesk.pressNodeOwned";
+
+    /**
+     * Áp theme Liquid Glass, hiệu ứng nhấn đàn hồi toàn cục cho mọi ButtonBase trong Scene,
+     * đồng thời chạy chuyển cảnh mở mượt mà cho cả màn hình chính lẫn hộp thoại/modal.
+     */
+    public static void enhanceScene(Scene scene) {
+        if (scene == null || scene.getRoot() == null) return;
+        GlassThemeManager.registerScene(scene);
+        GlassThemeManager.applyClasses(scene.getRoot());
+        installGlobalButtonPress(scene);
+        animateSceneOpen(scene.getRoot());
+    }
+
+    private static void installGlobalButtonPress(Scene scene) {
+        if (Boolean.TRUE.equals(scene.getProperties().get(PRESS_INSTALLED_KEY))) return;
+        scene.getProperties().put(PRESS_INSTALLED_KEY, Boolean.TRUE);
+        scene.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
+            if (GlassThemeManager.isReduceTransparency()) return;
+            ButtonBase btn = findButtonAncestor(e.getTarget());
+            if (btn == null || btn.isDisabled() || Boolean.TRUE.equals(btn.getProperties().get(PRESS_NODE_FLAG))) return;
+            ScaleTransition down = new ScaleTransition(Duration.millis(85), btn);
+            down.setInterpolator(Interpolator.EASE_OUT);
+            down.setToX(0.95);
+            down.setToY(0.95);
+            down.playFromStart();
+        });
+        scene.addEventFilter(MouseEvent.MOUSE_RELEASED, e -> {
+            ButtonBase btn = findButtonAncestor(e.getTarget());
+            if (btn == null || Boolean.TRUE.equals(btn.getProperties().get(PRESS_NODE_FLAG))) return;
+            playSpringSettle(btn);
+        });
+    }
+
+    private static ButtonBase findButtonAncestor(Object target) {
+        if (!(target instanceof Node n)) return null;
+        Node cur = n;
+        int depth = 0;
+        while (cur != null && depth < 6) {
+            if (cur instanceof ButtonBase bb) return bb;
+            cur = cur.getParent();
+            depth++;
+        }
+        return null;
+    }
+
+    private static void playSpringSettle(Node node) {
+        if (node == null) return;
+        if (GlassThemeManager.isReduceTransparency()) {
+            node.setScaleX(1.0);
+            node.setScaleY(1.0);
+            return;
+        }
+        ScaleTransition up = new ScaleTransition(Duration.millis(120), node);
+        up.setInterpolator(Interpolator.EASE_OUT);
+        up.setToX(1.02);
+        up.setToY(1.02);
+        up.setOnFinished(ev -> {
+            ScaleTransition settle = new ScaleTransition(Duration.millis(95), node);
+            settle.setInterpolator(Interpolator.EASE_BOTH);
+            settle.setToX(1.0);
+            settle.setToY(1.0);
+            settle.play();
+        });
+        up.playFromStart();
+    }
+
+    public static void animateSceneOpen(Node root) {
+        if (root == null || GlassThemeManager.isReduceTransparency()) return;
+        root.setOpacity(0.0);
+        root.setScaleX(0.985);
+        root.setScaleY(0.985);
+        FadeTransition ft = new FadeTransition(Duration.millis(210), root);
+        ft.setInterpolator(Interpolator.EASE_OUT);
+        ft.setFromValue(0.0);
+        ft.setToValue(1.0);
+        ScaleTransition st = new ScaleTransition(Duration.millis(220), root);
+        st.setInterpolator(Interpolator.EASE_OUT);
+        st.setFromX(0.985);
+        st.setFromY(0.985);
+        st.setToX(1.0);
+        st.setToY(1.0);
+        new ParallelTransition(ft, st).play();
+    }
+
+    public static void animateViewEnter(Node node) {
+        if (node == null) return;
+        if (GlassThemeManager.isReduceTransparency()) {
+            node.setOpacity(1.0);
+            node.setTranslateY(0.0);
+            return;
+        }
+        node.setOpacity(0.0);
+        node.setTranslateY(10.0);
+        FadeTransition ft = new FadeTransition(Duration.millis(200), node);
+        ft.setInterpolator(Interpolator.EASE_OUT);
+        ft.setFromValue(0.0);
+        ft.setToValue(1.0);
+        TranslateTransition tt = new TranslateTransition(Duration.millis(220), node);
+        tt.setInterpolator(Interpolator.EASE_OUT);
+        tt.setFromY(10.0);
+        tt.setToY(0.0);
+        new ParallelTransition(ft, tt).play();
+    }
+
+    public static void animateSlideInRight(Node node) {
+        if (node == null) return;
+        if (GlassThemeManager.isReduceTransparency()) {
+            node.setOpacity(1.0);
+            node.setTranslateX(0.0);
+            return;
+        }
+        node.setOpacity(0.0);
+        node.setTranslateX(22.0);
+        FadeTransition ft = new FadeTransition(Duration.millis(190), node);
+        ft.setInterpolator(Interpolator.EASE_OUT);
+        ft.setFromValue(0.0);
+        ft.setToValue(1.0);
+        TranslateTransition tt = new TranslateTransition(Duration.millis(220), node);
+        tt.setInterpolator(Interpolator.EASE_OUT);
+        tt.setFromX(22.0);
+        tt.setToX(0.0);
+        new ParallelTransition(ft, tt).play();
+    }
+
+    public static void animatePopupEnter(Node node) {
+        if (node == null) return;
+        if (GlassThemeManager.isReduceTransparency()) {
+            node.setOpacity(1.0);
+            node.setScaleX(1.0);
+            node.setScaleY(1.0);
+            return;
+        }
+        node.setOpacity(0.0);
+        node.setScaleX(0.94);
+        node.setScaleY(0.94);
+        FadeTransition ft = new FadeTransition(Duration.millis(150), node);
+        ft.setInterpolator(Interpolator.EASE_OUT);
+        ft.setToValue(1.0);
+        ScaleTransition st = new ScaleTransition(Duration.millis(170), node);
+        st.setInterpolator(Interpolator.EASE_OUT);
+        st.setToX(1.0);
+        st.setToY(1.0);
+        new ParallelTransition(ft, st).play();
+    }
+
     /**
      * Hiệu ứng nhấn đàn hồi kiểu Liquid Press (phỏng theo Liquid-Glass-Android).
      */
     public static void installLiquidPress(Node node) {
-        if (node == null) return;
+        if (node == null || Boolean.TRUE.equals(node.getProperties().get(PRESS_NODE_FLAG))) return;
+        node.getProperties().put(PRESS_NODE_FLAG, Boolean.TRUE);
         node.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
             if (GlassThemeManager.isReduceTransparency()) return;
-            ScaleTransition down = new ScaleTransition(Duration.millis(90), node);
+            ScaleTransition down = new ScaleTransition(Duration.millis(85), node);
+            down.setInterpolator(Interpolator.EASE_OUT);
             down.setToX(0.94);
             down.setToY(0.94);
             down.playFromStart();
         });
-        Runnable bounceBack = () -> {
-            if (GlassThemeManager.isReduceTransparency()) {
-                node.setScaleX(1.0);
-                node.setScaleY(1.0);
-                return;
-            }
-            ScaleTransition up = new ScaleTransition(Duration.millis(140), node);
-            up.setToX(1.02);
-            up.setToY(1.02);
-            up.setOnFinished(ev -> {
-                ScaleTransition settle = new ScaleTransition(Duration.millis(100), node);
-                settle.setToX(1.0);
-                settle.setToY(1.0);
-                settle.play();
-            });
-            up.playFromStart();
-        };
-        node.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> bounceBack.run());
+        node.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> playSpringSettle(node));
         node.addEventHandler(MouseEvent.MOUSE_EXITED, e -> {
             if (node.getScaleX() != 1.0 || node.getScaleY() != 1.0) {
                 ScaleTransition settle = new ScaleTransition(Duration.millis(100), node);
