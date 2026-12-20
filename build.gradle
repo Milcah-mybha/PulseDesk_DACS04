@@ -4,6 +4,8 @@ plugins {
     id 'org.openjfx.javafxplugin' version '0.1.0'
 }
 
+version = '1.0.0'
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(17)
@@ -24,10 +26,10 @@ application {
 }
 
 dependencies {
-    implementation platform('org.springframework.boot:spring-boot-dependencies:3.2.5')
-    implementation project(':server')
     implementation 'org.json:json:20240303'
 
+    testImplementation platform('org.springframework.boot:spring-boot-dependencies:3.2.5')
+    testImplementation project(':server')
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -38,4 +40,101 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test') {
     useJUnitPlatform()
+}
+
+// ==================== Native Packaging (jpackage: .rpm / .exe / app-image) ====================
+
+def isWindowsHost = System.getProperty('os.name').toLowerCase().contains('win')
+def packageInputDir = layout.buildDirectory.dir('jpackage-input')
+def packageDistDir = layout.buildDirectory.dir('dist')
+
+tasks.register('preparePackageInput', Sync) {
+    dependsOn tasks.named('jar')
+    into packageInputDir
+    from(tasks.named('jar'))
+    from(configurations.runtimeClasspath)
+}
+
+def resolveJpackageExecutable = {
+    def launcher = javaToolchains.launcherFor(java.toolchain).get()
+    def binName = isWindowsHost ? 'jpackage.exe' : 'jpackage'
+    return launcher.metadata.installationPath.file("bin/${binName}").asFile.absolutePath
+}
+
+def commonJpackageArgs = { String type, String iconPath ->
+    def mainJarFile = tasks.named('jar').get().archiveFile.get().asFile.name
+    return [
+        '--type', type,
+        '--name', 'PulseDesk',
+        '--app-version', project.version.toString(),
+        '--vendor', 'PulseDesk',
+        '--description', 'PulseDesk Client - He thong CSKH va Tu van noi bo',
+        '--input', packageInputDir.get().asFile.absolutePath,
+        '--dest', packageDistDir.get().asFile.absolutePath,
+        '--main-jar', mainJarFile,
+        '--main-class', application.mainClass.get(),
+        '--icon', file(iconPath).absolutePath,
+        '--add-modules', 'java.base,java.desktop,java.logging,java.net.http,java.scripting,java.xml,jdk.crypto.ec,jdk.unsupported,jdk.charsets',
+        '--java-options', '-Dfile.encoding=UTF-8',
+        '--java-options', '-Dprism.lcdtext=false',
+        '--java-options', '-Dpulsedesk.packaged=true',
+        '--java-options', '-Dpulsedesk.clientOnly=true'
+    ]
+}
+
+tasks.register('packageAppImage', Exec) {
+    group = 'distribution'
+    description = 'Dong goi bo ung dung PulseDesk doc lap (kem san JRE 17 + JavaFX) vao build/dist/PulseDesk'
+    dependsOn tasks.named('preparePackageInput')
+    doFirst {
+        delete packageDistDir.get().dir('PulseDesk')
+        mkdir packageDistDir.get().asFile
+        def iconPath = isWindowsHost ? 'src/main/resources/assets/logo.ico' : 'src/main/resources/assets/logo.png'
+        commandLine([resolveJpackageExecutable()] + commonJpackageArgs('app-image', iconPath))
+    }
+}
+
+tasks.register('packageRpm', Exec) {
+    group = 'distribution'
+    description = 'Dong goi bo cai dat .rpm cho Fedora/RHEL/Linux (yeu cau rpm-build)'
+    dependsOn tasks.named('preparePackageInput')
+    doFirst {
+        if (isWindowsHost) {
+            throw new GradleException('Task packageRpm chi chay tren Linux (Fedora/RHEL). Tren Windows hay chay gradlew.bat packageExe.')
+        }
+        def rpmCheck = ['sh', '-c', 'command -v rpmbuild >/dev/null 2>&1'].execute()
+        if (rpmCheck.waitFor() != 0) {
+            throw new GradleException('Chua cai rpmbuild! Hay chay: sudo dnf install -y rpm-build')
+        }
+        mkdir packageDistDir.get().asFile
+        commandLine([resolveJpackageExecutable()]
+            + commonJpackageArgs('rpm', 'src/main/resources/assets/logo.png')
+            + [
+                '--linux-shortcut',
+                '--linux-menu-group', 'Network;Office;',
+                '--linux-rpm-license-type', 'MIT',
+                '--linux-package-name', 'pulsedesk'
+            ])
+    }
+}
+
+tasks.register('packageExe', Exec) {
+    group = 'distribution'
+    description = 'Dong goi bo cai dat .exe cho Windows (chay tren Windows voi JDK 17 + WiX Toolset 3.x)'
+    dependsOn tasks.named('preparePackageInput')
+    doFirst {
+        if (!isWindowsHost) {
+            throw new GradleException('jpackage khong ho tro cross-compile .exe tu Linux. Hay copy du an sang may Windows va chay package-windows.bat.')
+        }
+        mkdir packageDistDir.get().asFile
+        commandLine([resolveJpackageExecutable()]
+            + commonJpackageArgs('exe', 'src/main/resources/assets/logo.ico')
+            + [
+                '--win-dir-chooser',
+                '--win-menu',
+                '--win-menu-group', 'PulseDesk',
+                '--win-shortcut',
+                '--win-per-user-install'
+            ])
+    }
 }

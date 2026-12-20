@@ -3,7 +3,6 @@ package com.pulsedesk.client.service;
 import com.pulsedesk.client.model.EndpointSource;
 import com.pulsedesk.client.model.HealthStatusDto;
 import com.pulsedesk.client.model.ServerEndpoint;
-import com.pulsedesk.server.PulseDeskServerApplication;
 import org.json.JSONObject;
 
 import java.net.URI;
@@ -40,7 +39,6 @@ public class ServerBootstrapManager {
     });
     private final AtomicBoolean startedOnce = new AtomicBoolean(false);
     private volatile boolean shuttingDown = false;
-    private volatile boolean ownedEmbedded = false;
     private volatile HealthStatusDto currentStatus = HealthStatusDto.starting("Đang tìm máy chủ PulseDesk...");
     private final List<Consumer<HealthStatusDto>> listeners = new CopyOnWriteArrayList<>();
 
@@ -108,64 +106,29 @@ public class ServerBootstrapManager {
                 return;
             }
 
-            // 2. Dò tìm máy chủ trong LAN
-            ServerEndpoint discovered = ServerEndpointConfig.discoverLanServer(ServerEndpointConfig.DEFAULT_DISCOVERY_PORT, 1000L);
+            // 2. Dò tìm máy chủ trong LAN (UDP 8891)
+            ServerEndpoint discovered = ServerEndpointConfig.discoverLanServer(ServerEndpointConfig.DEFAULT_DISCOVERY_PORT, 1200L);
             if (discovered != null) {
                 ServerEndpointConfig.applyEndpoint(discovered.host(), discovered.httpPort(), discovered.tcpPort(),
                         discovered.udpPort(), discovered.filePort(), discovered.serverName(), EndpointSource.LAN_DISCOVERY, false);
                 if (tryProbe(2)) return;
-                if (ServerEndpointConfig.isClientOnlyMode()) {
-                    if (!shuttingDown) {
-                        publish(new HealthStatusDto(false, false, "", false, "", discovered.httpPort(), discovered.tcpPort(), discovered.udpPort(), discovered.filePort(),
-                                "Đã thấy " + discovered.host() + " nhưng không kết nối được HTTP",
-                                "Kiểm tra tường lửa máy chủ đã mở cổng " + discovered.httpPort() + "/tcp chưa."));
-                    }
-                    return;
-                }
-            }
-
-            // 3. Chế độ chỉ chạy Client (run-client.sh)
-            if (ServerEndpointConfig.isClientOnlyMode()) {
                 if (!shuttingDown) {
-                    publish(new HealthStatusDto(false, false, "", false, "", 8080, 8888, 8889, 8890,
-                            "Chưa tìm thấy máy chủ trong mạng LAN",
-                            "Hãy bật máy chủ (./run-server.sh) hoặc nhập IP thủ công trong mục Đổi máy chủ."));
+                    publish(new HealthStatusDto(false, false, "", false, "", discovered.httpPort(), discovered.tcpPort(), discovered.udpPort(), discovered.filePort(),
+                            "Đã thấy " + discovered.host() + " nhưng không kết nối được HTTP",
+                            "Kiểm tra tường lửa máy chủ đã mở cổng " + discovered.httpPort() + "/tcp chưa."));
                 }
                 return;
             }
 
-            // 4. Fallback chạy đơn máy: thử localhost trước, chưa có thì khởi động server nhúng
+            // 3. Thử kết nối localhost phòng trường hợp Server đang chạy cùng máy (./run-server.sh)
             ServerEndpointConfig.applyEndpoint("127.0.0.1", 8080, 8888, 8889, 8890, "PulseDesk Local", EndpointSource.LOCAL_EMBEDDED, false);
             if (tryProbe(1)) return;
 
-            publish(HealthStatusDto.starting("Đang khởi động máy chủ nội bộ (8080/8888)..."));
-            Thread embeddedThread = new Thread(() -> {
-                try {
-                    PulseDeskServerApplication.ensureEmbeddedStarted();
-                } catch (Throwable t) {
-                    if (!shuttingDown) {
-                        publish(new HealthStatusDto(false, false, "", false, "", 8080, 8888, 8889, 8890,
-                                "Lỗi khởi động máy chủ nội bộ", t.getMessage()));
-                    }
-                }
-            }, "pulsedesk-embedded-server");
-            embeddedThread.setDaemon(true);
-            embeddedThread.start();
-
-            long deadline = System.currentTimeMillis() + 30_000L;
-            while (!shuttingDown && System.currentTimeMillis() < deadline) {
-                HealthStatusDto probed = probeServerHealthOnce();
-                if (probed != null && probed.serverUp()) {
-                    ownedEmbedded = true;
-                    publish(probed);
-                    return;
-                }
-                Thread.sleep(300L);
-            }
-            if (!shuttingDown && !currentStatus.serverUp()) {
+            // 4. Chưa tìm thấy Server nào
+            if (!shuttingDown) {
                 publish(new HealthStatusDto(false, false, "", false, "", 8080, 8888, 8889, 8890,
-                        "Máy chủ nội bộ phản hồi chậm",
-                        "Không nhận được phản hồi sau 30 giây."));
+                        "Chưa tìm thấy PulseDesk Server",
+                        "Hãy bật máy chủ (./run-server.sh) trong mạng LAN hoặc bấm Đổi máy chủ để nhập IP."));
             }
         } catch (Exception ex) {
             if (!shuttingDown) {
@@ -302,12 +265,6 @@ public class ServerBootstrapManager {
 
     public void shutdownIfOwned() {
         shuttingDown = true;
-        if (ownedEmbedded || PulseDeskServerApplication.isEmbeddedRunning()) {
-            try {
-                PulseDeskServerApplication.stopEmbedded();
-            } catch (Exception ignored) {
-            }
-        }
         executor.shutdownNow();
     }
 }
