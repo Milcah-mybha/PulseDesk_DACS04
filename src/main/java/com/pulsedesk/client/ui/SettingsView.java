@@ -242,15 +242,15 @@ public class SettingsView extends BorderPane {
         topRow.setAlignment(Pos.CENTER_LEFT);
 
         VBox metaCol = new VBox(3);
-        profileNameLbl.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
+        profileNameLbl.setStyle("-fx-font-size: 1.231em; -fx-font-weight: bold;");
         profileNameLbl.getStyleClass().add("lg-text-primary");
         HBox handleRow = new HBox(8);
         handleRow.setAlignment(Pos.CENTER_LEFT);
-        profileHandleLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+        profileHandleLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
         profileHandleLbl.getStyleClass().add("lg-text-accent");
         Button copyHandleBtn = new Button("Sao chép @username");
         copyHandleBtn.getStyleClass().add("btn-ghost");
-        copyHandleBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 9;");
+        copyHandleBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 3 9;");
         copyHandleBtn.setOnAction(e -> {
             String handle = session.displayHandle();
             if (!handle.isEmpty()) {
@@ -452,7 +452,7 @@ public class SettingsView extends BorderPane {
             }
 
             Label name = new Label(t.displayName() + (t.isDark() ? "  •  Tối" : "  •  Sáng"));
-            name.setStyle("-fx-font-size: 12px; -fx-font-weight: bold;");
+            name.setStyle("-fx-font-size: 0.923em; -fx-font-weight: bold;");
             name.getStyleClass().add("lg-text-primary");
             Label desc = new Label(t.subtitle());
             desc.getStyleClass().add("caption");
@@ -479,12 +479,17 @@ public class SettingsView extends BorderPane {
         reduceTransparencyCb.setSelected(st.reduceTransparency());
     }
 
+    private static String formatScaleBadge(double scale) {
+        return String.format(Locale.ROOT, "%d%% (%.1fpx)",
+                Math.round(scale * 100.0), GlassThemeManager.baseFontSizePx(scale));
+    }
+
     private void syncScaleControls() {
         double s = GlassThemeManager.getUiScale();
         syncingScaleUi = true;
         try {
             uiScaleSlider.setValue(s);
-            uiScaleValueLabel.setText(Math.round(s * 100.0) + "%");
+            uiScaleValueLabel.setText(formatScaleBadge(s));
         } finally {
             syncingScaleUi = false;
         }
@@ -636,12 +641,12 @@ public class SettingsView extends BorderPane {
 
         reduceTransparencyCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceTransparencyCb.isSelected()));
 
-        // Thanh scale giao diện toàn ứng dụng (80% – 140%, lưu bền vững & phím tắt Ctrl +/-/0)
+        // Thanh chỉnh cỡ chữ giao diện toàn ứng dụng (80% – 140% = 10.4px – 18.2px)
         VBox scaleBox = new VBox(8);
         scaleBox.getStyleClass().add("lg-subcard");
         scaleBox.setPadding(new Insets(12));
 
-        Label scaleTitle = new Label("Tỷ lệ hiển thị giao diện");
+        Label scaleTitle = new Label("Cỡ chữ giao diện");
         scaleTitle.setStyle("-fx-font-weight: bold;");
         scaleTitle.getStyleClass().add("lg-text-primary");
         uiScaleValueLabel.getStyleClass().add("chip-blue");
@@ -649,12 +654,13 @@ public class SettingsView extends BorderPane {
         HBox.setHgrow(scaleSpacer, Priority.ALWAYS);
         Button resetScaleBtn = new Button("Đặt lại 100%");
         resetScaleBtn.getStyleClass().add("btn-ghost");
-        resetScaleBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 8;");
+        resetScaleBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 3 8;");
         resetScaleBtn.setOnAction(e -> GlassThemeManager.setUiScale(GlassThemeManager.DEFAULT_UI_SCALE));
         HBox scaleHeader = new HBox(8, scaleTitle, uiScaleValueLabel, scaleSpacer, resetScaleBtn);
         scaleHeader.setAlignment(Pos.CENTER_LEFT);
 
         uiScaleSlider.getStyleClass().add("lg-scale-slider");
+        uiScaleSlider.setMaxWidth(Double.MAX_VALUE);
         uiScaleSlider.setBlockIncrement(GlassThemeManager.UI_SCALE_STEP);
         uiScaleSlider.setMajorTickUnit(0.15);
         uiScaleSlider.setMinorTickCount(2);
@@ -673,7 +679,7 @@ public class SettingsView extends BorderPane {
         uiScaleSlider.valueProperty().addListener((obs, oldV, newV) -> {
             if (syncingScaleUi || newV == null) return;
             double snapped = GlassThemeManager.clampAndSnapScale(newV.doubleValue());
-            uiScaleValueLabel.setText(Math.round(snapped * 100.0) + "%");
+            uiScaleValueLabel.setText(formatScaleBadge(snapped));
             GlassThemeManager.setUiScale(snapped);
         });
 
@@ -828,12 +834,12 @@ public class SettingsView extends BorderPane {
     }
 
     private void updatePreviewBubbleFont(String sizeKey) {
-        String px = switch (sizeKey) {
-            case "SMALL" -> "12px";
-            case "LARGE" -> "15.5px";
-            default -> "13.5px";
+        String em = switch (sizeKey) {
+            case "SMALL" -> "0.923em";
+            case "LARGE" -> "1.192em";
+            default -> "1.038em";
         };
-        previewBubbleText.setStyle("-fx-font-size: " + px + ";");
+        previewBubbleText.setStyle("-fx-font-size: " + em + ";");
         if (!previewBubbleText.getStyleClass().contains("lg-text-primary")) {
             previewBubbleText.getStyleClass().add("lg-text-primary");
         }
@@ -1098,7 +1104,7 @@ public class SettingsView extends BorderPane {
     }
 
     private static void applyStatusClass(Label lbl, String cls) {
-        lbl.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
+        lbl.setStyle("-fx-font-weight: bold; -fx-font-size: 1.077em;");
         lbl.getStyleClass().removeAll(List.of("lg-text-success", "lg-text-warning", "lg-text-danger", "lg-text-secondary"));
         lbl.getStyleClass().add(cls);
     }
@@ -1110,7 +1116,7 @@ public class SettingsView extends BorderPane {
         HBox.setHgrow(box, Priority.ALWAYS);
         Label t = new Label(title);
         t.getStyleClass().add("caption");
-        value.setStyle("-fx-font-size: 14px; -fx-font-weight: bold;");
+        value.setStyle("-fx-font-size: 1.077em; -fx-font-weight: bold;");
         box.getChildren().addAll(t, value);
         return box;
     }
@@ -1127,7 +1133,7 @@ public class SettingsView extends BorderPane {
         label.setText(msg == null ? "" : msg);
         label.getStyleClass().removeAll("lg-text-danger", "lg-text-success");
         label.getStyleClass().add(isError ? "lg-text-danger" : "lg-text-success");
-        label.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+        label.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
     }
 
     private static Integer parseStrictPort(String raw) {

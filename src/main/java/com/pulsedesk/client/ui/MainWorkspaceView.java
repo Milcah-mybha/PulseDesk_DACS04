@@ -386,22 +386,23 @@ public class MainWorkspaceView extends StackPane {
         popupScaleSection.getStyleClass().add("lg-subcard");
         popupScaleSection.setPadding(new Insets(8, 10, 8, 10));
 
-        Label lbl = new Label("Tỷ lệ giao diện");
-        lbl.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold;");
+        Label lbl = new Label("Cỡ chữ giao diện");
+        lbl.setStyle("-fx-font-size: 0.885em; -fx-font-weight: bold;");
         lbl.getStyleClass().add("lg-text-primary");
         popupScaleValueLbl.getStyleClass().add("chip-blue");
-        popupScaleValueLbl.setStyle("-fx-font-size: 10.5px; -fx-padding: 1 6;");
+        popupScaleValueLbl.setStyle("-fx-font-size: 0.808em; -fx-padding: 1 6;");
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
         Button resetBtn = new Button("100%");
         resetBtn.getStyleClass().add("btn-ghost");
-        resetBtn.setStyle("-fx-font-size: 10.5px; -fx-padding: 2 7;");
+        resetBtn.setStyle("-fx-font-size: 0.808em; -fx-padding: 2 7;");
         resetBtn.setOnAction(e -> GlassThemeManager.setUiScale(GlassThemeManager.DEFAULT_UI_SCALE));
 
         HBox row = new HBox(6, lbl, popupScaleValueLbl, sp, resetBtn);
         row.setAlignment(Pos.CENTER_LEFT);
 
         popupScaleSlider.getStyleClass().add("lg-scale-slider");
+        popupScaleSlider.setMaxWidth(Double.MAX_VALUE);
         popupScaleSlider.setBlockIncrement(GlassThemeManager.UI_SCALE_STEP);
         popupScaleSlider.valueProperty().addListener((obs, oldV, newV) -> {
             if (syncingScaleUi || newV == null) return;
@@ -447,7 +448,7 @@ public class MainWorkspaceView extends StackPane {
         GlassThemeManager.ThemeState st = GlassThemeManager.getState();
 
         Label head = new Label("Chủ đề Liquid Glass");
-        head.setStyle("-fx-font-size: 13.5px; -fx-font-weight: bold;");
+        head.setStyle("-fx-font-size: 1.038em; -fx-font-weight: bold;");
         head.getStyleClass().add("lg-text-primary");
         Label sub = new Label("6 nền aurora + tự thích nghi độ sáng ảnh nền");
         sub.getStyleClass().add("caption");
@@ -466,7 +467,7 @@ public class MainWorkspaceView extends StackPane {
         Button wpBtn = new Button("Chọn ảnh nền...");
         wpBtn.setGraphic(UiKit.iconBox(UiKit.ICON_IMAGE, 14, st.effectiveDark() ? "#E2E8F0" : "#334155"));
         wpBtn.getStyleClass().add("btn-ghost");
-        wpBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 10;");
+        wpBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 10;");
         wpBtn.setOnAction(e -> {
             themePopup.hide();
             pickCustomWallpaper();
@@ -474,7 +475,7 @@ public class MainWorkspaceView extends StackPane {
 
         Button clearWpBtn = new Button("Bỏ ảnh");
         clearWpBtn.getStyleClass().add("btn-ghost");
-        clearWpBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 10;");
+        clearWpBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 10;");
         clearWpBtn.setVisible(!st.customWallpaperPath().isEmpty());
         clearWpBtn.setManaged(!st.customWallpaperPath().isEmpty());
         clearWpBtn.setOnAction(e -> GlassThemeManager.setCustomWallpaperPath(null));
@@ -484,7 +485,7 @@ public class MainWorkspaceView extends StackPane {
 
         CheckBox reduceCb = new CheckBox("Giảm trong suốt (dễ đọc hơn)");
         reduceCb.setSelected(st.reduceTransparency());
-        reduceCb.setStyle("-fx-font-size: 11.5px;");
+        reduceCb.setStyle("-fx-font-size: 0.885em;");
         reduceCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceCb.isSelected()));
 
         themePopupBox.getChildren().addAll(head, sub, grid, wpRow, popupScaleSection, reduceCb);
@@ -522,7 +523,7 @@ public class MainWorkspaceView extends StackPane {
         }
 
         Label name = new Label(t.displayName());
-        name.setStyle("-fx-font-size: 11px; -fx-font-weight: bold;");
+        name.setStyle("-fx-font-size: 0.846em; -fx-font-weight: bold;");
         name.getStyleClass().add("lg-text-primary");
         card.getChildren().addAll(preview, name);
         UiKit.installLiquidPress(card);
@@ -580,14 +581,14 @@ public class MainWorkspaceView extends StackPane {
         brandMark.getChildren().add(pd);
 
         Label titleLbl = new Label("PulseDesk");
-        titleLbl.setStyle("-fx-font-size: 17px; -fx-font-weight: bold;");
+        titleLbl.setStyle("-fx-font-size: 1.308em; -fx-font-weight: bold;");
         titleLbl.getStyleClass().add("lg-text-primary");
 
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
         HBox statusPill = new HBox(5, connIndicatorDot, connDotText);
         statusPill.setAlignment(Pos.CENTER_LEFT);
-        connDotText.setStyle("-fx-font-size: 10.5px; -fx-font-weight: bold;");
+        connDotText.setStyle("-fx-font-size: 0.808em; -fx-font-weight: bold;");
         connDotText.getStyleClass().add("lg-text-secondary");
         UiKit.installTooltip(statusPill, "Trạng thái kết nối thời gian thực");
         titleRow.getChildren().addAll(brandMark, titleLbl, sp, statusPill);
@@ -1079,7 +1080,7 @@ public class MainWorkspaceView extends StackPane {
 
         Label errorLbl = new Label("");
         errorLbl.setWrapText(true);
-        errorLbl.setStyle("-fx-font-size: 12px;");
+        errorLbl.setStyle("-fx-font-size: 0.923em;");
         errorLbl.getStyleClass().add("lg-text-danger");
 
         Button createBtn = new Button("Tạo nhóm");
@@ -1106,11 +1107,11 @@ public class MainWorkspaceView extends StackPane {
                 StackPane av = UiKit.createAvatar(u.bestDisplayName(), 34, false);
                 VBox meta = new VBox(1);
                 Label nLbl = new Label(u.bestDisplayName());
-                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
                 nLbl.getStyleClass().add("lg-text-primary");
                 String handle = u.displayHandle().isEmpty() ? u.email() : u.displayHandle();
                 Label hLbl = new Label(handle);
-                hLbl.setStyle("-fx-font-size: 11px;");
+                hLbl.setStyle("-fx-font-size: 0.846em;");
                 hLbl.getStyleClass().add("lg-text-accent");
                 meta.getChildren().addAll(nLbl, hLbl);
                 HBox.setHgrow(meta, Priority.ALWAYS);
@@ -1228,11 +1229,11 @@ public class MainWorkspaceView extends StackPane {
 
         TextField codeF = new TextField();
         codeF.setPromptText("VD: 770324");
-        codeF.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;");
+        codeF.setStyle("-fx-font-size: 1.154em; -fx-font-weight: bold;");
 
         Label errorLbl = new Label("");
         errorLbl.setWrapText(true);
-        errorLbl.setStyle("-fx-font-size: 12px;");
+        errorLbl.setStyle("-fx-font-size: 0.923em;");
         errorLbl.getStyleClass().add("lg-text-danger");
 
         Button joinBtn = new Button("Tham gia");
@@ -1482,13 +1483,13 @@ public class MainWorkspaceView extends StackPane {
             HBox top = new HBox(6);
             top.setAlignment(Pos.CENTER_LEFT);
             Label title = new Label(item.title());
-            title.setStyle("-fx-font-weight: bold; -fx-font-size: 13px;");
+            title.setStyle("-fx-font-weight: bold; -fx-font-size: 1.000em;");
             title.getStyleClass().add("lg-text-primary");
             title.setMaxWidth(Double.MAX_VALUE);
             title.setTextOverrun(OverrunStyle.ELLIPSIS);
             HBox.setHgrow(title, Priority.ALWAYS);
             Label time = new Label(item.lastTimestamp() == null ? "" : item.lastTimestamp());
-            time.setStyle("-fx-font-size: 10.5px;");
+            time.setStyle("-fx-font-size: 0.808em;");
             time.getStyleClass().add("lg-text-muted");
             time.setMinWidth(Region.USE_PREF_SIZE);
             top.getChildren().addAll(title, time);
@@ -1498,7 +1499,7 @@ public class MainWorkspaceView extends StackPane {
                     && item.lastMessage() != null && !item.lastMessage().isBlank()) {
                 String handleText = item.subtitle().split("•")[0].trim();
                 handleLbl = new Label(handleText);
-                handleLbl.setStyle("-fx-font-size: 10.5px; -fx-font-weight: bold;");
+                handleLbl.setStyle("-fx-font-size: 0.808em; -fx-font-weight: bold;");
                 handleLbl.getStyleClass().add("lg-text-accent");
             }
 

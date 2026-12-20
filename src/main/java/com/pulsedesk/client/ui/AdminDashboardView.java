@@ -139,7 +139,7 @@ public class AdminDashboardView extends BorderPane {
 
         feedbackLabel.setWrapText(true);
         feedbackLabel.setPadding(new Insets(0, 18, 4, 18));
-        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
         feedbackLabel.getStyleClass().add("lg-text-accent");
         feedbackLabel.setVisible(false);
         feedbackLabel.setManaged(false);
@@ -466,7 +466,7 @@ public class AdminDashboardView extends BorderPane {
             HBox top = new HBox(8);
             top.setAlignment(Pos.CENTER_LEFT);
             Label code = new Label((item.orderCode().isBlank() ? item.id() : item.orderCode()) + " — " + item.buyerName());
-            code.setStyle("-fx-font-weight: bold; -fx-font-size: 13.5px;");
+            code.setStyle("-fx-font-weight: bold; -fx-font-size: 1.038em;");
             Region sp = new Region();
             HBox.setHgrow(sp, Priority.ALWAYS);
             String st = item.status() == null ? "" : item.status().toUpperCase();
@@ -545,7 +545,7 @@ public class AdminDashboardView extends BorderPane {
             }
             if ("REJECTED".equals(st) && !item.rejectReason().isBlank()) {
                 Label r = new Label("Lý do từ chối: " + item.rejectReason());
-                r.setStyle("-fx-font-size: 11.5px;");
+                r.setStyle("-fx-font-size: 0.885em;");
                 r.getStyleClass().add("lg-text-danger");
                 card.getChildren().add(r);
             }
@@ -722,7 +722,7 @@ public class AdminDashboardView extends BorderPane {
     private void showFeedback(String message, boolean isError) {
         if (message == null || message.isBlank()) return;
         feedbackLabel.setText(message);
-        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
         feedbackLabel.getStyleClass().removeAll(List.of("lg-text-danger", "lg-text-success", "lg-text-accent"));
         feedbackLabel.getStyleClass().add(isError ? "lg-text-danger" : "lg-text-success");
         feedbackLabel.setVisible(true);

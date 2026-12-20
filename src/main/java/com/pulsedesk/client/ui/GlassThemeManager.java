@@ -23,8 +23,9 @@ public final class GlassThemeManager {
     public static final String KEY_THEME = "appearance.theme";
     public static final String KEY_WALLPAPER = "appearance.customWallpaper";
     public static final String KEY_REDUCE_TRANSPARENCY = "appearance.reduceTransparency";
-    public static final String KEY_UI_SCALE = "appearance.uiScale";
+    public static final String KEY_UI_SCALE = "appearance.fontScale";
 
+    public static final double BASE_FONT_SIZE_PX = 13.0;
     public static final double MIN_UI_SCALE = 0.80;
     public static final double MAX_UI_SCALE = 1.40;
     public static final double DEFAULT_UI_SCALE = 1.00;
@@ -52,7 +53,21 @@ public final class GlassThemeManager {
         REGISTERED_SCENES.add(new WeakReference<>(scene));
         if (scene.getRoot() != null) {
             applyClasses(scene.getRoot());
+            applyFontSize(scene.getRoot(), getUiScale());
         }
+    }
+
+    public static double baseFontSizePx(double scale) {
+        return Math.round(BASE_FONT_SIZE_PX * clampAndSnapScale(scale) * 100.0) / 100.0;
+    }
+
+    public static void applyFontSize(Parent root, double scale) {
+        if (root == null) return;
+        double basePx = baseFontSizePx(scale);
+        String current = root.getStyle() == null ? "" : root.getStyle();
+        String cleaned = current.replaceAll("-fx-font-size\\s*:\\s*[^;]+;?", "").trim();
+        String rule = String.format(Locale.ROOT, "-fx-font-size: %.2fpx;", basePx);
+        root.setStyle(cleaned.isEmpty() ? rule : cleaned + " " + rule);
     }
 
     public static void addListener(Runnable listener) {
@@ -242,8 +257,8 @@ public final class GlassThemeManager {
         Runnable run = () -> {
             for (WeakReference<Scene> ref : REGISTERED_SCENES) {
                 Scene sc = ref.get();
-                if (sc != null) {
-                    UiKit.applySceneScale(sc, scale);
+                if (sc != null && sc.getRoot() != null) {
+                    applyFontSize(sc.getRoot(), scale);
                 }
             }
             REGISTERED_SCENES.removeIf(ref -> ref.get() == null);

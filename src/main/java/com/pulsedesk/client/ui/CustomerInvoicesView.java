@@ -77,7 +77,7 @@ public class CustomerInvoicesView extends BorderPane {
 
         statusBanner.setWrapText(true);
         statusBanner.setPadding(new Insets(4, 18, 0, 18));
-        statusBanner.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+        statusBanner.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
         statusBanner.getStyleClass().add("lg-text-danger");
         statusBanner.setVisible(false);
         statusBanner.setManaged(false);
@@ -111,7 +111,7 @@ public class CustomerInvoicesView extends BorderPane {
             emptyCard.setPadding(new Insets(22));
             emptyCard.setAlignment(Pos.CENTER_LEFT);
             Label t = new Label("Chưa có hóa đơn VAT nào");
-            t.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
+            t.setStyle("-fx-font-weight: bold; -fx-font-size: 1.077em;");
             Label d = new Label("Khi bạn cần xuất hóa đơn điện tử bản mềm (PDF), hãy nhắn mã đơn hàng và thông tin MST cho nhân viên CSKH.");
             d.getStyleClass().add("muted");
             d.setWrapText(true);
@@ -138,7 +138,7 @@ public class CustomerInvoicesView extends BorderPane {
             String titleStr = (item.orderCode().isBlank() ? item.id() : item.orderCode())
                     + (item.invoiceNumber().isBlank() ? "" : " • " + item.invoiceNumber());
             Label codeLbl = new Label(titleStr);
-            codeLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 13.5px;");
+            codeLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 1.038em;");
             Region sp = new Region();
             HBox.setHgrow(sp, Priority.ALWAYS);
 
@@ -158,7 +158,7 @@ public class CustomerInvoicesView extends BorderPane {
             Label buyerLbl = new Label("Đơn vị mua: " + item.buyerName()
                     + (item.taxCode().isBlank() ? "" : " • MST: " + item.taxCode()));
             buyerLbl.setWrapText(true);
-            buyerLbl.setStyle("-fx-font-size: 12.5px;");
+            buyerLbl.setStyle("-fx-font-size: 0.962em;");
 
             Label summaryLbl = new Label(item.itemSummary());
             summaryLbl.setWrapText(true);
@@ -166,7 +166,7 @@ public class CustomerInvoicesView extends BorderPane {
 
             Label moneyLbl = new Label("Tạm tính: " + nf.format(item.subtotalVnd()) + " đ • VAT (" + item.vatPercent() + "%): "
                     + nf.format(item.vatAmountVnd()) + " đ • Tổng: " + nf.format(item.totalVnd()) + " đ");
-            moneyLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+            moneyLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
             moneyLbl.getStyleClass().add("lg-text-primary");
 
             card.getChildren().addAll(top, buyerLbl, summaryLbl, moneyLbl);
@@ -174,7 +174,7 @@ public class CustomerInvoicesView extends BorderPane {
             if ("REJECTED".equals(statusUpper) && !item.rejectReason().isBlank()) {
                 Label rej = new Label("Lý do từ chối: " + item.rejectReason());
                 rej.setWrapText(true);
-                rej.setStyle("-fx-font-size: 12px;");
+                rej.setStyle("-fx-font-size: 0.923em;");
                 rej.getStyleClass().add("lg-text-danger");
                 card.getChildren().add(rej);
             }

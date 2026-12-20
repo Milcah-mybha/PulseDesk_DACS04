@@ -176,17 +176,17 @@ public class AuthView extends StackPane {
         }
         VBox titles = new VBox(2);
         Label appName = new Label("PulseDesk");
-        appName.setStyle("-fx-font-size: 30px; -fx-font-weight: bold;");
+        appName.setStyle("-fx-font-size: 2.308em; -fx-font-weight: bold;");
         appName.getStyleClass().add("lg-text-primary");
         Label appTag = new Label("Trung tâm CSKH & Tư vấn nội bộ");
-        appTag.setStyle("-fx-font-size: 14px;");
+        appTag.setStyle("-fx-font-size: 1.077em;");
         appTag.getStyleClass().add("lg-text-secondary");
         titles.getChildren().addAll(appName, appTag);
         header.getChildren().add(titles);
 
         Label desc = new Label("Kết nối khách hàng, nhân viên hỗ trợ và quản trị viên trên cùng một nền tảng trò chuyện thời gian thực, an toàn và thông minh.");
         desc.setWrapText(true);
-        desc.setStyle("-fx-font-size: 13.5px; -fx-line-spacing: 3;");
+        desc.setStyle("-fx-font-size: 1.038em; -fx-line-spacing: 3;");
         desc.getStyleClass().add("lg-text-secondary");
 
         VBox highlights = new VBox(9);
@@ -203,7 +203,7 @@ public class AuthView extends StackPane {
 
         serverBadge.setWrapText(true);
         serverBadge.setMaxWidth(Double.MAX_VALUE);
-        serverBadge.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+        serverBadge.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
 
         serverDetail.getStyleClass().add("caption");
         serverDetail.setWrapText(true);
@@ -234,11 +234,11 @@ public class AuthView extends StackPane {
         HBox row = new HBox(8);
         row.setAlignment(Pos.CENTER_LEFT);
         Label dot = new Label("●");
-        dot.setStyle("-fx-font-size: 10px;");
+        dot.setStyle("-fx-font-size: 0.769em;");
         dot.getStyleClass().add("lg-text-accent");
         Label lbl = new Label(text);
         lbl.setWrapText(true);
-        lbl.setStyle("-fx-font-size: 13px;");
+        lbl.setStyle("-fx-font-size: 1.000em;");
         lbl.getStyleClass().add("lg-text-secondary");
         row.getChildren().addAll(dot, lbl);
         return row;
@@ -615,7 +615,7 @@ public class AuthView extends StackPane {
 
     private void updateHealthBadge(HealthStatusDto snap) {
         String detail = snap.detailMessage() == null ? "" : snap.detailMessage().trim();
-        serverBadge.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+        serverBadge.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
         serverBadge.getStyleClass().removeAll(List.of("lg-text-success", "lg-text-warning", "lg-text-accent", "lg-text-danger"));
         if (snap.serverUp() && snap.sqliteConnected()) {
             serverBadge.setText("● " + snap.summaryText());

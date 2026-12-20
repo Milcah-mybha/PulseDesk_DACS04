@@ -94,7 +94,7 @@ public class AiAssistantView extends BorderPane {
     private Button quickChip(String text) {
         Button b = new Button(text);
         b.getStyleClass().add("btn-ghost");
-        b.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 10;");
+        b.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 10;");
         b.setOnAction(e -> {
             input.setText(text);
             submitQuestion();
@@ -164,7 +164,7 @@ public class AiAssistantView extends BorderPane {
             citBox.setPadding(new Insets(6, 10, 6, 10));
             citBox.getStyleClass().add("lg-subcard");
             Label ctTitle = new Label("Nguồn tham khảo:");
-            ctTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 11px;");
+            ctTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 0.846em;");
             ctTitle.getStyleClass().add("lg-text-secondary");
             citBox.getChildren().add(ctTitle);
             for (AiAnswerDto.Citation c : ans.citations()) {
@@ -185,7 +185,7 @@ public class AiAssistantView extends BorderPane {
             handoffBox.getStyleClass().add("banner-warning");
             Label hint = new Label("Độ tin cậy thấp hoặc cần hỗ trợ chuyên sâu từ nhân viên CSKH.");
             hint.setWrapText(true);
-            hint.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+            hint.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
             hint.getStyleClass().add("lg-text-warning");
             Button handoffBtn = new Button("Gặp nhân viên tư vấn ngay");
             handoffBtn.getStyleClass().add("btn-primary");

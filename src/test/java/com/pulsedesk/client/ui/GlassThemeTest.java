@@ -47,5 +47,8 @@ class GlassThemeTest {
         assertEquals(1.40, GlassThemeManager.clampAndSnapScale(1.90));
         assertEquals(1.00, GlassThemeManager.clampAndSnapScale(Double.NaN));
         assertEquals(1.00, GlassThemeManager.clampAndSnapScale(Double.POSITIVE_INFINITY));
+        assertEquals(10.40, GlassThemeManager.baseFontSizePx(0.80));
+        assertEquals(13.00, GlassThemeManager.baseFontSizePx(1.00));
+        assertEquals(18.20, GlassThemeManager.baseFontSizePx(1.40));
     }
 }

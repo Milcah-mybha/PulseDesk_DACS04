@@ -287,7 +287,7 @@ public class ChatPaneView extends BorderPane {
         headerAvatarSlot.getChildren().setAll(UiKit.createAvatar("P", 40, true));
 
         VBox titleCol = new VBox(3);
-        convTitle.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;");
+        convTitle.setStyle("-fx-font-size: 1.154em; -fx-font-weight: bold;");
         convTitle.getStyleClass().add("lg-text-primary");
         topicChip.getStyleClass().add("chip-blue");
         lockChip.getStyleClass().add("chip-slate");
@@ -330,13 +330,13 @@ public class ChatPaneView extends BorderPane {
 
         Button prevBtn = new Button("▲");
         prevBtn.getStyleClass().add("btn-ghost");
-        prevBtn.setStyle("-fx-font-size: 10.5px; -fx-padding: 4 8;");
+        prevBtn.setStyle("-fx-font-size: 0.808em; -fx-padding: 4 8;");
         UiKit.installTooltip(prevBtn, "Kết quả trước (Shift+Enter)");
         prevBtn.setOnAction(e -> navigateSearchMatch(-1));
 
         Button nextBtn = new Button("▼");
         nextBtn.getStyleClass().add("btn-ghost");
-        nextBtn.setStyle("-fx-font-size: 10.5px; -fx-padding: 4 8;");
+        nextBtn.setStyle("-fx-font-size: 0.808em; -fx-padding: 4 8;");
         UiKit.installTooltip(nextBtn, "Kết quả tiếp theo (Enter)");
         nextBtn.setOnAction(e -> navigateSearchMatch(1));
 
@@ -354,7 +354,7 @@ public class ChatPaneView extends BorderPane {
         pinnedMsgBanner.getStyleClass().add("pinned-msg-banner");
         pinnedMsgBanner.setAlignment(Pos.CENTER_LEFT);
         StackPane pinIcon = UiKit.iconBox(UiKit.ICON_PIN, 14, "#B45309");
-        pinnedMsgBannerText.setStyle("-fx-font-size: 12px; -fx-font-weight: bold;");
+        pinnedMsgBannerText.setStyle("-fx-font-size: 0.923em; -fx-font-weight: bold;");
         pinnedMsgBannerText.getStyleClass().add("lg-text-warning");
         pinnedMsgBannerText.setMaxWidth(Double.MAX_VALUE);
         pinnedMsgBannerText.setTextOverrun(OverrunStyle.ELLIPSIS);
@@ -422,7 +422,7 @@ public class ChatPaneView extends BorderPane {
         sugHeader.setAlignment(Pos.CENTER_LEFT);
         StackPane sugSpark = UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 14, "#0068FF");
         Label sugTitle = new Label("Đề xuất theo Trí nhớ AI");
-        sugTitle.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold;");
+        sugTitle.setStyle("-fx-font-size: 0.885em; -fx-font-weight: bold;");
         sugTitle.getStyleClass().add("lg-text-accent");
         smartSuggestStatusLbl.getStyleClass().add("caption");
         Region sugSp = new Region();
@@ -483,7 +483,7 @@ public class ChatPaneView extends BorderPane {
         replyPreviewBar.getStyleClass().add("reply-preview-bar");
         replyPreviewBar.setAlignment(Pos.CENTER_LEFT);
         StackPane replyIcon = UiKit.iconBox(UiKit.ICON_REPLY, 15, "#0055D4");
-        replyPreviewTitle.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold;");
+        replyPreviewTitle.setStyle("-fx-font-size: 0.885em; -fx-font-weight: bold;");
         replyPreviewTitle.getStyleClass().add("lg-text-accent");
         replyPreviewSnippet.getStyleClass().add("caption");
         replyPreviewSnippet.setTextOverrun(OverrunStyle.ELLIPSIS);
@@ -500,7 +500,7 @@ public class ChatPaneView extends BorderPane {
         // Thanh thông báo khóa khung soạn tin khi bị cấm chat / chỉ Admin được gửi
         composerLockBanner.getStyleClass().add("banner-warning");
         composerLockBanner.setAlignment(Pos.CENTER_LEFT);
-        composerLockLabel.setStyle("-fx-font-size: 12px; -fx-font-weight: bold;");
+        composerLockLabel.setStyle("-fx-font-size: 0.923em; -fx-font-weight: bold;");
         composerLockLabel.getStyleClass().add("lg-text-warning");
         composerLockLabel.setWrapText(true);
         HBox.setHgrow(composerLockLabel, Priority.ALWAYS);
@@ -511,7 +511,7 @@ public class ChatPaneView extends BorderPane {
         pendingFileBar.getStyleClass().add("attachment-preview-bar");
         pendingFileBar.setAlignment(Pos.CENTER_LEFT);
         StackPane fileIcon = UiKit.iconBox(UiKit.ICON_FILE, 18, "#0055D4");
-        pendingFileNameLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+        pendingFileNameLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
         pendingFileNameLbl.getStyleClass().add("lg-text-primary");
         pendingFileNameLbl.setTextOverrun(OverrunStyle.ELLIPSIS);
         pendingFileSizeLbl.getStyleClass().add("caption");
@@ -874,7 +874,7 @@ public class ChatPaneView extends BorderPane {
         Button aiBoxBtn = new Button("Trợ lý AI");
         aiBoxBtn.setGraphic(UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 14, aiOpen ? "#FFFFFF" : accentIconHex));
         aiBoxBtn.getStyleClass().add(aiOpen ? "btn-primary" : "btn-secondary");
-        aiBoxBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 6 11;");
+        aiBoxBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 6 11;");
         UiKit.installTooltip(aiBoxBtn, aiOpen ? "Đóng Chatbox Trợ lý AI" : "Mở Chatbox Trợ lý AI ngay trong đoạn chat");
         UiKit.installLiquidPress(aiBoxBtn);
         aiBoxBtn.setOnAction(e -> setRightPanelMode(aiOpen ? RightPanelMode.NONE : RightPanelMode.AI_BOX));
@@ -917,7 +917,7 @@ public class ChatPaneView extends BorderPane {
             emptyBox.setAlignment(Pos.CENTER);
             emptyBox.setPadding(new Insets(48, 0, 0, 0));
             Label emptyTitle = new Label("Bắt đầu cuộc trò chuyện");
-            emptyTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
+            emptyTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 1.077em;");
             emptyTitle.getStyleClass().add("lg-text-secondary");
             Label emptySub = new Label("Gửi lời chào hoặc đính kèm tệp để trao đổi trực tiếp.");
             emptySub.getStyleClass().add("muted");
@@ -983,10 +983,10 @@ public class ChatPaneView extends BorderPane {
             if (msg.edited() && !msg.recalled()) metaText.append(" • đã chỉnh sửa");
             Label meta = new Label(metaText.toString());
             meta.setStyle(msg.recalled()
-                    ? "-fx-font-size: 10.5px; -fx-text-fill: " + mutedMetaHex + ";"
+                    ? "-fx-font-size: 0.808em; -fx-text-fill: " + mutedMetaHex + ";"
                     : (isAiMsg
-                        ? "-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: " + accentMetaHex + ";"
-                        : "-fx-font-size: 10.5px; -fx-text-fill: " + (darkTheme ? "#CBD5E1" : "#475569") + ";"));
+                        ? "-fx-font-size: 0.808em; -fx-font-weight: bold; -fx-text-fill: " + accentMetaHex + ";"
+                        : "-fx-font-size: 0.808em; -fx-text-fill: " + (darkTheme ? "#CBD5E1" : "#475569") + ";"));
             if (msg.pinned() && !msg.recalled()) {
                 HBox metaRow = new HBox(5, UiKit.iconBox(UiKit.ICON_PIN, 11, "#F59E0B"), meta);
                 metaRow.setAlignment(Pos.CENTER_LEFT);
@@ -1000,10 +1000,10 @@ public class ChatPaneView extends BorderPane {
                 quoteBox.getStyleClass().add(isMine ? "reply-quote-self" : "reply-quote-other");
                 Label qSender = new Label(msg.replyToSenderName() == null || msg.replyToSenderName().isBlank()
                         ? "Tin nhắn gốc" : msg.replyToSenderName());
-                qSender.setStyle("-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: " + accentMetaHex + ";");
+                qSender.setStyle("-fx-font-size: 0.808em; -fx-font-weight: bold; -fx-text-fill: " + accentMetaHex + ";");
                 Label qText = new Label(msg.replyToSnippet() == null || msg.replyToSnippet().isBlank()
                         ? "[Nội dung đính kèm]" : msg.replyToSnippet());
-                qText.setStyle("-fx-font-size: 11px; -fx-text-fill: " + (darkTheme ? "#CBD5E1" : "#334155") + ";");
+                qText.setStyle("-fx-font-size: 0.846em; -fx-text-fill: " + (darkTheme ? "#CBD5E1" : "#334155") + ";");
                 qText.setMaxWidth(460);
                 qText.setTextOverrun(OverrunStyle.ELLIPSIS);
                 quoteBox.getChildren().addAll(qSender, qText);
@@ -1094,9 +1094,9 @@ public class ChatPaneView extends BorderPane {
     private String resolveChatFontSizePx() {
         String pref = ServerEndpointConfig.getLocalConfig().get(KEY_CHAT_FONT_SIZE, "NORMAL").toUpperCase(Locale.ROOT);
         return switch (pref) {
-            case "SMALL" -> "12px";
-            case "LARGE" -> "15.5px";
-            default -> "13.5px";
+            case "SMALL" -> "0.923em";
+            case "LARGE" -> "1.192em";
+            default -> "1.038em";
         };
     }
 
@@ -1220,12 +1220,12 @@ public class ChatPaneView extends BorderPane {
         String hashTag = (att.sha256() == null || att.sha256().isBlank()) ? "Đã xác minh toàn vẹn"
                 : "SHA-256: " + (att.sha256().length() > 16 ? att.sha256().substring(0, 16) + "…" : att.sha256());
         Label info = new Label(att.fileSize() + " • " + hashTag);
-        info.setStyle("-fx-font-size: 10.5px; -fx-text-fill: " + (dark ? "#6EE7B7" : "#059669") + ";");
+        info.setStyle("-fx-font-size: 0.808em; -fx-text-fill: " + (dark ? "#6EE7B7" : "#059669") + ";");
 
         File local = FileTransferClient.resolveLocalFile(att);
         Button openBtn = new Button(local != null ? "Mở tệp" : "Tải tệp");
         openBtn.getStyleClass().add("btn-secondary");
-        openBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 4 10;");
+        openBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 4 10;");
         openBtn.setOnAction(e -> handleOpenOrDownloadAttachment(att, openBtn));
         card.getChildren().addAll(nameRow, info, openBtn);
         return card;
@@ -1613,7 +1613,7 @@ public class ChatPaneView extends BorderPane {
         drawerHeader.setAlignment(Pos.CENTER_LEFT);
         drawerHeader.setPadding(new Insets(14, 14, 14, 16));
 
-        infoDrawerTitle.setStyle("-fx-font-size: 14px; -fx-font-weight: bold;");
+        infoDrawerTitle.setStyle("-fx-font-size: 1.077em; -fx-font-weight: bold;");
         infoDrawerTitle.getStyleClass().add("lg-text-primary");
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
@@ -1653,11 +1653,11 @@ public class ChatPaneView extends BorderPane {
         header.setPadding(new Insets(12, 12, 12, 14));
         StackPane spark = UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 16, "#0068FF");
         Label title = new Label("Trợ lý AI");
-        title.setStyle("-fx-font-size: 14px; -fx-font-weight: bold;");
+        title.setStyle("-fx-font-size: 1.077em; -fx-font-weight: bold;");
         title.getStyleClass().add("lg-text-primary");
         Label autoBadge = new Label("Tự lưu Trí nhớ");
         autoBadge.getStyleClass().add("chip-green");
-        autoBadge.setStyle("-fx-font-size: 10px; -fx-padding: 2 7;");
+        autoBadge.setStyle("-fx-font-size: 0.769em; -fx-padding: 2 7;");
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
 
@@ -1711,7 +1711,7 @@ public class ChatPaneView extends BorderPane {
 
         aiBoxInput.setPromptText("Hỏi AI hoặc nhờ làm việc...");
         aiBoxInput.getStyleClass().add("zalo-composer-input");
-        aiBoxInput.setStyle("-fx-font-size: 12.5px; -fx-padding: 7 10;");
+        aiBoxInput.setStyle("-fx-font-size: 0.962em; -fx-padding: 7 10;");
         VietnameseTelexIme.install(aiBoxInput);
         HBox.setHgrow(aiBoxInput, Priority.ALWAYS);
         aiBoxInput.setOnAction(e -> {
@@ -1724,7 +1724,7 @@ public class ChatPaneView extends BorderPane {
         aiBoxSendBtn.setContentDisplay(ContentDisplay.RIGHT);
         aiBoxSendBtn.setGraphicTextGap(4);
         aiBoxSendBtn.getStyleClass().add("btn-primary");
-        aiBoxSendBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 7 11;");
+        aiBoxSendBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 7 11;");
         aiBoxSendBtn.setOnAction(e -> {
             String p = aiBoxInput.getText();
             aiBoxInput.clear();
@@ -1782,7 +1782,7 @@ public class ChatPaneView extends BorderPane {
             welcome.setPadding(new Insets(12));
             Label wTitle = new Label("AI sẵn sàng làm việc trong đoạn chat này");
             wTitle.setWrapText(true);
-            wTitle.setStyle("-fx-font-size: 12.5px; -fx-font-weight: bold;");
+            wTitle.setStyle("-fx-font-size: 0.962em; -fx-font-weight: bold;");
             wTitle.getStyleClass().add("lg-text-primary");
             Label wDesc = new Label("Hỏi đáp, tóm tắt, rút trích đầu việc hoặc soạn phản hồi dựa trên Trí nhớ AI toàn tổ chức. Bạn cũng có thể gõ @ai ngay trong khung chat chính.\n\nMọi trao đổi 2 chiều trong đoạn chat đều được tự động lưu vào Trí nhớ AI.");
             wDesc.setWrapText(true);
@@ -1808,7 +1808,7 @@ public class ChatPaneView extends BorderPane {
 
                 Label ansLbl = new Label(entry.text());
                 ansLbl.setWrapText(true);
-                ansLbl.setStyle("-fx-font-size: 12px;");
+                ansLbl.setStyle("-fx-font-size: 0.923em;");
                 ansLbl.getStyleClass().add(entry.error() ? "lg-text-danger" : "lg-text-primary");
                 botCard.getChildren().add(ansLbl);
 
@@ -1821,7 +1821,7 @@ public class ChatPaneView extends BorderPane {
                         String txt = prefix + (cit.title().length() > 26 ? cit.title().substring(0, 23) + "..." : cit.title());
                         Label chip = new Label(txt);
                         chip.getStyleClass().add("chip-blue");
-                        chip.setStyle("-fx-font-size: 9.5px; -fx-padding: 2 6;");
+                        chip.setStyle("-fx-font-size: 0.731em; -fx-padding: 2 6;");
                         citPane.getChildren().add(chip);
                     }
                     botCard.getChildren().add(citPane);
@@ -1834,7 +1834,7 @@ public class ChatPaneView extends BorderPane {
 
                     Button sendChatBtn = new Button("Gửi vào chat");
                     sendChatBtn.getStyleClass().add("btn-secondary");
-                    sendChatBtn.setStyle("-fx-font-size: 11px; -fx-padding: 4 10; -fx-font-weight: bold;");
+                    sendChatBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 4 10; -fx-font-weight: bold;");
                     sendChatBtn.setOnAction(e -> sendTextMessageDirectly(entry.text()));
 
                     Button copyBtn = new Button("Sao chép");
@@ -1932,7 +1932,7 @@ public class ChatPaneView extends BorderPane {
         HBox nameRow = new HBox(6);
         nameRow.setAlignment(Pos.CENTER);
         Label nameLbl = new Label(conv.title());
-        nameLbl.setStyle("-fx-font-size: 14.5px; -fx-font-weight: bold;");
+        nameLbl.setStyle("-fx-font-size: 1.115em; -fx-font-weight: bold;");
         nameLbl.getStyleClass().add("lg-text-primary");
         nameLbl.setWrapText(true);
         nameLbl.setAlignment(Pos.CENTER);
@@ -2050,7 +2050,7 @@ public class ChatPaneView extends BorderPane {
             HBox.setHgrow(mSp, Priority.ALWAYS);
             Button addBtn = new Button("+ Thêm");
             addBtn.getStyleClass().add("btn-ghost");
-            addBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 8;");
+            addBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 3 8;");
             addBtn.setDisable(!canAdd);
             UiKit.installTooltip(addBtn, canAdd ? "Thêm thành viên vào nhóm" : "Chỉ Trưởng/Phó nhóm được thêm thành viên");
             addBtn.setOnAction(e -> openInviteMembersDialog());
@@ -2089,7 +2089,7 @@ public class ChatPaneView extends BorderPane {
                     HBox nameWithBadge = new HBox(5);
                     nameWithBadge.setAlignment(Pos.CENTER_LEFT);
                     Label nLbl = new Label(dispName + (session.matchesUserId(mid) ? " (Bạn)" : ""));
-                    nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+                    nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
                     nLbl.getStyleClass().add("lg-text-primary");
                     nLbl.setTextOverrun(OverrunStyle.ELLIPSIS);
                     nameWithBadge.getChildren().add(nLbl);
@@ -2135,7 +2135,7 @@ public class ChatPaneView extends BorderPane {
                             : "Xem tất cả (" + memberIds.size() + ")");
                     toggleMoreBtn.getStyleClass().add("btn-ghost");
                     toggleMoreBtn.setMaxWidth(Double.MAX_VALUE);
-                    toggleMoreBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 4 8;");
+                    toggleMoreBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 4 8;");
                     toggleMoreBtn.setOnAction(e -> {
                         showAllDrawerMembers = !showAllDrawerMembers;
                         renderInfoDrawer();
@@ -2207,25 +2207,25 @@ public class ChatPaneView extends BorderPane {
             Button claimBtn = new Button("Tiếp nhận");
             claimBtn.getStyleClass().add("btn-secondary");
             claimBtn.setMaxWidth(Double.MAX_VALUE);
-            claimBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 8;");
+            claimBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
             claimBtn.setOnAction(e -> runSupportAction("claim"));
 
             Button transferBtn = new Button("Chuyển giao");
             transferBtn.getStyleClass().add("btn-ghost");
             transferBtn.setMaxWidth(Double.MAX_VALUE);
-            transferBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 8;");
+            transferBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
             transferBtn.setOnAction(e -> openTransferDialog());
 
             Button releaseBtn = new Button("Nhả khóa");
             releaseBtn.getStyleClass().add("btn-ghost");
             releaseBtn.setMaxWidth(Double.MAX_VALUE);
-            releaseBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 8;");
+            releaseBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
             releaseBtn.setOnAction(e -> runSupportAction("release"));
 
             Button resolveBtn = new Button("Hoàn tất");
             resolveBtn.getStyleClass().add("btn-success");
             resolveBtn.setMaxWidth(Double.MAX_VALUE);
-            resolveBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 8;");
+            resolveBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 8;");
             resolveBtn.setOnAction(e -> runSupportAction("resolve"));
 
             grid.add(claimBtn, 0, 0);
@@ -2252,7 +2252,7 @@ public class ChatPaneView extends BorderPane {
         HBox.setHgrow(fSp, Priority.ALWAYS);
         Button viewAllFilesBtn = new Button("Xem tất cả");
         viewAllFilesBtn.getStyleClass().add("btn-ghost");
-        viewAllFilesBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 8;");
+        viewAllFilesBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 3 8;");
         viewAllFilesBtn.setOnAction(e -> openSharedFilesDialog());
         fHead.getChildren().addAll(fTitle, fSp, viewAllFilesBtn);
         filesCard.getChildren().add(fHead);
@@ -2270,7 +2270,7 @@ public class ChatPaneView extends BorderPane {
                 fRow.setAlignment(Pos.CENTER_LEFT);
                 VBox fMeta = new VBox(1,
                         new Label(att.fileName()) {{
-                            setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+                            setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
                             getStyleClass().add("lg-text-primary");
                             setTextOverrun(OverrunStyle.ELLIPSIS);
                         }},
@@ -2406,7 +2406,7 @@ public class ChatPaneView extends BorderPane {
         btn.setOnAction(e -> onClick.run());
 
         Label lbl = new Label(labelText);
-        lbl.setStyle("-fx-font-size: 10.5px;" + (active ? " -fx-font-weight: bold;" : ""));
+        lbl.setStyle("-fx-font-size: 0.808em;" + (active ? " -fx-font-weight: bold;" : ""));
         lbl.getStyleClass().add(active ? "lg-text-accent" : "lg-text-secondary");
         lbl.setWrapText(true);
         lbl.setAlignment(Pos.CENTER);
@@ -2453,7 +2453,7 @@ public class ChatPaneView extends BorderPane {
         VietnameseTelexIme.install(topicF);
         Label errLbl = new Label("");
         errLbl.setWrapText(true);
-        errLbl.setStyle("-fx-font-size: 12px;");
+        errLbl.setStyle("-fx-font-size: 0.923em;");
         errLbl.getStyleClass().add("lg-text-danger");
 
         Button saveBtn = new Button("Lưu thay đổi");
@@ -2507,7 +2507,7 @@ public class ChatPaneView extends BorderPane {
 
         Label errLbl = new Label("");
         errLbl.setWrapText(true);
-        errLbl.setStyle("-fx-font-size: 12px;");
+        errLbl.setStyle("-fx-font-size: 0.923em;");
         errLbl.getStyleClass().add("lg-text-danger");
 
         Button clearBtn = new Button("Xóa biệt danh");
@@ -2598,7 +2598,7 @@ public class ChatPaneView extends BorderPane {
 
             VBox meta = new VBox(1,
                     new Label(realName + (session.matchesUserId(mid) ? " (Bạn)" : "")) {{
-                        setStyle("-fx-font-weight: bold; -fx-font-size: 12px;");
+                        setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
                         getStyleClass().add("lg-text-primary");
                         setTextOverrun(OverrunStyle.ELLIPSIS);
                     }},
@@ -2626,7 +2626,7 @@ public class ChatPaneView extends BorderPane {
 
         Label errLbl = new Label("");
         errLbl.setWrapText(true);
-        errLbl.setStyle("-fx-font-size: 12px;");
+        errLbl.setStyle("-fx-font-size: 0.923em;");
         errLbl.getStyleClass().add("lg-text-danger");
 
         Button cancelBtn = new Button("Hủy");
@@ -2727,7 +2727,7 @@ public class ChatPaneView extends BorderPane {
 
         Label errLbl = new Label("");
         errLbl.setWrapText(true);
-        errLbl.setStyle("-fx-font-size: 12px;");
+        errLbl.setStyle("-fx-font-size: 0.923em;");
         errLbl.getStyleClass().add("lg-text-danger");
 
         Button inviteBtn = new Button("Mời vào nhóm");
@@ -2995,14 +2995,14 @@ public class ChatPaneView extends BorderPane {
                     msgLbl.setWrapText(true);
                     msgLbl.setMinWidth(0);
                     msgLbl.setMaxWidth(Double.MAX_VALUE);
-                    msgLbl.setStyle("-fx-font-size: 12px;");
+                    msgLbl.setStyle("-fx-font-size: 0.923em;");
                     msgLbl.getStyleClass().add("lg-text-primary");
                     String confText = item.confidence() > 0 ? " (" + Math.round(item.confidence() * 100) + "%)" : "";
                     Label srcLbl = new Label((item.sourceLabel() == null || item.sourceLabel().isBlank() ? "Theo vai trò & thói quen" : item.sourceLabel()) + confText);
                     srcLbl.setWrapText(true);
                     srcLbl.setMinWidth(0);
                     srcLbl.getStyleClass().add("caption");
-                    srcLbl.setStyle("-fx-font-size: 10px;");
+                    srcLbl.setStyle("-fx-font-size: 0.769em;");
                     srcLbl.getStyleClass().add("lg-text-muted");
                     textCol.getChildren().addAll(msgLbl, srcLbl);
 
@@ -3014,7 +3014,7 @@ public class ChatPaneView extends BorderPane {
 
                     Button sendNowBtn = new Button("Gửi");
                     sendNowBtn.getStyleClass().add("btn-primary");
-                    sendNowBtn.setStyle("-fx-font-size: 11px; -fx-padding: 5 11;");
+                    sendNowBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 5 11;");
                     sendNowBtn.setMinWidth(Region.USE_PREF_SIZE);
                     sendNowBtn.setPrefWidth(Region.USE_COMPUTED_SIZE);
                     sendNowBtn.setOnAction(e -> sendTextMessageDirectly(item.text()));
@@ -3214,17 +3214,17 @@ public class ChatPaneView extends BorderPane {
             VBox meta = new VBox(1);
             HBox.setHgrow(meta, Priority.ALWAYS);
             Label nameLbl = new Label(c.displayName());
-            nameLbl.setStyle("-fx-font-size: 12px; -fx-font-weight: bold;");
+            nameLbl.setStyle("-fx-font-size: 0.923em; -fx-font-weight: bold;");
             nameLbl.getStyleClass().add("lg-text-primary");
             Label subLbl = new Label(c.subtitle());
-            subLbl.setStyle("-fx-font-size: 10.5px;");
+            subLbl.setStyle("-fx-font-size: 0.808em;");
             subLbl.getStyleClass().add("lg-text-muted");
             meta.getChildren().addAll(nameLbl, subLbl);
             row.getChildren().addAll(avatar, meta);
             if (!c.badge().isBlank()) {
                 Label badge = new Label(c.badge());
                 badge.getStyleClass().add(c.isAi() ? "chip-blue" : "chip-slate");
-                badge.setStyle("-fx-font-size: 9.5px; -fx-padding: 2 6;");
+                badge.setStyle("-fx-font-size: 0.731em; -fx-padding: 2 6;");
                 row.getChildren().add(badge);
             }
             row.setOnMouseEntered(e -> {
@@ -3264,13 +3264,9 @@ public class ChatPaneView extends BorderPane {
         }
     }
 
-    private TextFlow buildFormattedMessageText(String content, boolean isMine, boolean isAiMsg, String fontPx) {
+    private TextFlow buildFormattedMessageText(String content, boolean isMine, boolean isAiMsg, String fontSizeCss) {
         TextFlow flow = new TextFlow();
-        double size = 13.5;
-        try {
-            size = Double.parseDouble(fontPx.replace("px", "").trim());
-        } catch (Exception ignored) {
-        }
+        String cssSize = (fontSizeCss == null || fontSizeCss.isBlank()) ? "1.038em" : fontSizeCss.trim();
         GlassThemeManager.ThemeState themeSt = GlassThemeManager.getState();
         boolean dark = themeSt.effectiveDark();
         Color normalColor = dark ? Color.web("#F1F5F9") : Color.web("#0F172A");
@@ -3284,19 +3280,19 @@ public class ChatPaneView extends BorderPane {
             if (m.start() > cursor) {
                 Text plain = new Text(content.substring(cursor, m.start()));
                 plain.setFill(normalColor);
-                plain.setStyle("-fx-font-size: " + size + "px;");
+                plain.setStyle("-fx-font-size: " + cssSize + ";");
                 flow.getChildren().add(plain);
             }
             Text tag = new Text(m.group());
             tag.setFill(mentionColor);
-            tag.setStyle("-fx-font-size: " + size + "px; -fx-font-weight: bold;");
+            tag.setStyle("-fx-font-size: " + cssSize + "; -fx-font-weight: bold;");
             flow.getChildren().add(tag);
             cursor = m.end();
         }
         if (cursor < content.length()) {
             Text tail = new Text(content.substring(cursor));
             tail.setFill(normalColor);
-            tail.setStyle("-fx-font-size: " + size + "px;");
+            tail.setStyle("-fx-font-size: " + cssSize + ";");
             flow.getChildren().add(tail);
         }
         return flow;
@@ -3653,7 +3649,7 @@ public class ChatPaneView extends BorderPane {
 
         Label errLbl = new Label("");
         errLbl.setWrapText(true);
-        errLbl.setStyle("-fx-font-size: 12px;");
+        errLbl.setStyle("-fx-font-size: 0.923em;");
         errLbl.getStyleClass().add("lg-text-danger");
 
         Button cancelBtn = new Button("Hủy");
@@ -3708,7 +3704,7 @@ public class ChatPaneView extends BorderPane {
         preview.getStyleClass().add("reply-preview-bar");
         preview.getChildren().addAll(
                 new Label("Từ " + displaySender) {{
-                    setStyle("-fx-font-size: 11px; -fx-font-weight: bold;");
+                    setStyle("-fx-font-size: 0.846em; -fx-font-weight: bold;");
                     getStyleClass().add("lg-text-accent");
                 }},
                 new Label(buildReplySnippet(msg)) {{
@@ -3754,7 +3750,7 @@ public class ChatPaneView extends BorderPane {
                 cb.setMouseTransparent(true);
                 StackPane av = c.isGroup() ? UiKit.createGroupAvatar(c.title(), 32) : UiKit.createAvatar(c.title(), 32, false);
                 VBox meta = new VBox(1,
-                        new Label(c.title()) {{ setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;"); getStyleClass().add("lg-text-primary"); }},
+                        new Label(c.title()) {{ setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;"); getStyleClass().add("lg-text-primary"); }},
                         new Label(c.isGroup() ? ("Nhóm • #" + c.groupCode()) : (c.subtitle() == null ? "Trò chuyện riêng" : c.subtitle())) {{ getStyleClass().add("caption"); }});
                 HBox.setHgrow(meta, Priority.ALWAYS);
                 HBox row = new HBox(10, cb, av, meta);
@@ -3788,7 +3784,7 @@ public class ChatPaneView extends BorderPane {
 
         Label errLbl = new Label("");
         errLbl.setWrapText(true);
-        errLbl.setStyle("-fx-font-size: 12px;");
+        errLbl.setStyle("-fx-font-size: 0.923em;");
         errLbl.getStyleClass().add("lg-text-danger");
 
         Button cancelBtn = new Button("Hủy");
@@ -3865,7 +3861,7 @@ public class ChatPaneView extends BorderPane {
         scopeBox.setMaxWidth(Double.MAX_VALUE);
 
         Label errLbl = new Label("");
-        errLbl.setStyle("-fx-font-size: 12px;");
+        errLbl.setStyle("-fx-font-size: 0.923em;");
         errLbl.getStyleClass().add("lg-text-danger");
 
         Button saveBtn = new Button("Lưu tri thức");
@@ -4061,7 +4057,7 @@ public class ChatPaneView extends BorderPane {
                 HBox nameRow = new HBox(6);
                 nameRow.setAlignment(Pos.CENTER_LEFT);
                 Label nLbl = new Label((nick.isBlank() ? realName : nick) + (isSelf ? " (Bạn)" : ""));
-                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
                 nLbl.getStyleClass().add("lg-text-primary");
                 nameRow.getChildren().add(nLbl);
                 if ("OWNER".equals(mRole)) {
@@ -4085,7 +4081,7 @@ public class ChatPaneView extends BorderPane {
                 actions.setAlignment(Pos.CENTER_RIGHT);
                 Button actBtn = new Button("Thao tác ▾");
                 actBtn.getStyleClass().add("btn-ghost");
-                actBtn.setStyle("-fx-font-size: 11px; -fx-padding: 4 8;");
+                actBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 4 8;");
                 actBtn.setOnAction(e -> {
                     ContextMenu cm = buildMemberAdminMenu(conv, mid, targetKey, realName, nick, mRole, mMuted, myRole);
                     cm.show(actBtn, Side.BOTTOM, 0, 2);

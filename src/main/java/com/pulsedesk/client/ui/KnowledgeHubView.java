@@ -254,7 +254,7 @@ public class KnowledgeHubView extends BorderPane {
         Label t = new Label(title);
         t.getStyleClass().add("caption");
         Label v = new Label(value);
-        v.setStyle("-fx-font-size: 22px; -fx-font-weight: bold;");
+        v.setStyle("-fx-font-size: 1.692em; -fx-font-weight: bold;");
         v.getStyleClass().add("lg-text-accent");
         Label s = new Label(sub);
         s.getStyleClass().add("muted");

@@ -258,7 +258,7 @@ public class InvoiceWorkflowDialog {
 
             if (!item.pdfFileName().isBlank()) {
                 Label fileLbl = new Label("Tệp đã gửi vào chat: " + item.pdfFileName());
-                fileLbl.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold;");
+                fileLbl.setStyle("-fx-font-size: 0.885em; -fx-font-weight: bold;");
                 fileLbl.getStyleClass().add("lg-text-success");
                 row.getChildren().add(fileLbl);
             }

@@ -32,7 +32,6 @@ import javafx.scene.shape.Circle;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.shape.StrokeLineCap;
 import javafx.scene.shape.StrokeLineJoin;
-import javafx.scene.transform.Scale;
 import javafx.util.Duration;
 
 import java.io.File;
@@ -337,77 +336,17 @@ public final class UiKit {
     private static final String PRESS_NODE_FLAG = "pulsedesk.pressNodeOwned";
 
     /**
-     * Container gốc co giãn toàn bộ giao diện theo tỷ lệ UI Scale (80% – 140%)
-     * trong khi vẫn giữ TooltipOverlay ở đúng tọa độ pixel của Scene.
-     */
-    private static final class ScaledRootPane extends StackPane {
-        final Parent content;
-        final Scale scaleTransform = new Scale(1.0, 1.0, 0.0, 0.0);
-
-        ScaledRootPane(Parent content) {
-            this.content = content;
-            content.setManaged(false);
-            content.getTransforms().add(scaleTransform);
-            getChildren().add(content);
-            setStyle("-fx-background-color: transparent;");
-        }
-
-        void setScale(double rawScale) {
-            double s = GlassThemeManager.clampAndSnapScale(rawScale);
-            scaleTransform.setX(s);
-            scaleTransform.setY(s);
-            requestLayout();
-        }
-
-        @Override
-        protected double computeMinWidth(double height) {
-            return 0.0;
-        }
-
-        @Override
-        protected double computeMinHeight(double width) {
-            return 0.0;
-        }
-
-        @Override
-        protected void layoutChildren() {
-            double w = getWidth();
-            double h = getHeight();
-            double s = scaleTransform.getX() > 0.0 ? scaleTransform.getX() : 1.0;
-            content.resizeRelocate(0.0, 0.0, Math.max(0.0, w / s), Math.max(0.0, h / s));
-            for (Node child : getChildren()) {
-                if (child != content) {
-                    child.resizeRelocate(0.0, 0.0, w, h);
-                }
-            }
-        }
-    }
-
-    /**
-     * Áp theme Liquid Glass, UI Scale toàn cục, phím tắt Ctrl +/-/0, hiệu ứng nhấn đàn hồi
-     * cho mọi ButtonBase trong Scene, đồng thời chạy chuyển cảnh mở mượt mà cho cả màn hình chính lẫn modal.
+     * Áp theme Liquid Glass, cỡ chữ toàn cục (font-size em scaling), phím tắt Ctrl +/-/0,
+     * hiệu ứng nhấn đàn hồi cho mọi ButtonBase và chuyển cảnh mở mượt mà.
      */
     public static void enhanceScene(Scene scene) {
         if (scene == null || scene.getRoot() == null) return;
-        ScaledRootPane scaled;
-        if (scene.getRoot() instanceof ScaledRootPane existing) {
-            scaled = existing;
-        } else {
-            scaled = new ScaledRootPane(scene.getRoot());
-            scene.setRoot(scaled);
-        }
-        scaled.setScale(GlassThemeManager.getUiScale());
         GlassThemeManager.registerScene(scene);
-        GlassThemeManager.applyClasses(scaled);
+        GlassThemeManager.applyClasses(scene.getRoot());
+        GlassThemeManager.applyFontSize(scene.getRoot(), GlassThemeManager.getUiScale());
         installGlobalButtonPress(scene);
         installScaleShortcuts(scene);
-        animateSceneOpen(scaled.content);
-    }
-
-    public static void applySceneScale(Scene scene, double scale) {
-        if (scene != null && scene.getRoot() instanceof ScaledRootPane scaled) {
-            scaled.setScale(scale);
-        }
+        animateSceneOpen(scene.getRoot());
     }
 
     private static void installScaleShortcuts(Scene scene) {
