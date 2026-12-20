@@ -1427,6 +1427,11 @@ public class ChatPaneView extends BorderPane {
                             appendIncomingMessage(localMsg);
                         }
                         onRefreshSidebar.run();
+                        if (sentTcp && messages.size() <= 2) {
+                            PauseTransition retry = new PauseTransition(Duration.millis(320));
+                            retry.setOnFinished(ev -> onRefreshSidebar.run());
+                            retry.play();
+                        }
                     });
                 } catch (Exception ex) {
                     Platform.runLater(() -> {
@@ -1511,7 +1516,14 @@ public class ChatPaneView extends BorderPane {
                     });
                 }
             }
-            Platform.runLater(onRefreshSidebar);
+            Platform.runLater(() -> {
+                onRefreshSidebar.run();
+                if (sentTcp && messages.size() <= 2) {
+                    PauseTransition retry = new PauseTransition(Duration.millis(320));
+                    retry.setOnFinished(ev -> onRefreshSidebar.run());
+                    retry.play();
+                }
+            });
         }, "pulsedesk-send").start();
     }
 

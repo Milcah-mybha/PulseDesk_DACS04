@@ -11,6 +11,7 @@ import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerEndpointConfig;
 import com.pulsedesk.client.service.UdpMulticastClient;
 import com.pulsedesk.client.service.VietnameseTelexIme;
+import javafx.animation.PauseTransition;
 import javafx.animation.TranslateTransition;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
@@ -63,6 +64,9 @@ public class MainWorkspaceView extends StackPane {
     private boolean syncingSelection = false;
 
     private final TextField searchField = new TextField();
+    private final PauseTransition userSearchDebounce = new PauseTransition(Duration.millis(250));
+    private final Label listPlaceholderTitle = new Label("Chưa có đoạn chat nào");
+    private final Label listPlaceholderSub = new Label("Tìm tên hoặc @username ở ô phía trên để bắt đầu nhắn tin.");
     private final Circle connIndicatorDot = new Circle(4.5, Color.web("#F59E0B"));
     private final Label connDotText = new Label("Đang kết nối");
     private final Button tabChatsBtn = new Button("Tất cả");
@@ -705,11 +709,18 @@ public class MainWorkspaceView extends StackPane {
         StackPane.setAlignment(clearSearchBtn, Pos.CENTER_RIGHT);
         StackPane.setMargin(clearSearchBtn, new Insets(0, 6, 0, 0));
 
+        userSearchDebounce.setOnFinished(e -> triggerLiveUserSearch(searchField.getText()));
         searchField.textProperty().addListener((obs, o, n) -> {
             boolean hasText = n != null && !n.isEmpty();
             clearSearchBtn.setVisible(hasText);
             clearSearchBtn.setManaged(hasText);
             applyFilter();
+            String trimmed = n == null ? "" : n.trim();
+            if (trimmed.length() >= 2) {
+                userSearchDebounce.playFromStart();
+            } else {
+                userSearchDebounce.stop();
+            }
         });
         searchField.setOnAction(e -> triggerLiveUserSearch(searchField.getText()));
         searchIconSlot.setMouseTransparent(true);
@@ -766,6 +777,18 @@ public class MainWorkspaceView extends StackPane {
         panel.getChildren().add(segTrack);
 
         // Conversation list
+        listPlaceholderTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 1.000em;");
+        listPlaceholderTitle.getStyleClass().add("lg-text-primary");
+        listPlaceholderTitle.setWrapText(true);
+        listPlaceholderTitle.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        listPlaceholderSub.getStyleClass().add("muted");
+        listPlaceholderSub.setWrapText(true);
+        listPlaceholderSub.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        VBox placeholderBox = new VBox(6, listPlaceholderTitle, listPlaceholderSub);
+        placeholderBox.setAlignment(Pos.CENTER);
+        placeholderBox.setPadding(new Insets(28, 16, 16, 16));
+        listView.setPlaceholder(placeholderBox);
+
         listView.setStyle("-fx-focus-color: transparent; -fx-faint-focus-color: transparent;");
         listView.setCellFactory(lv -> new ConversationCell());
         listView.getSelectionModel().selectedItemProperty().addListener((obs, oldV, selected) -> {
@@ -929,6 +952,12 @@ public class MainWorkspaceView extends StackPane {
         }
     }
 
+    public static boolean shouldShowInConversationList(ConversationItem c) {
+        if (c == null || c.id() == null || c.id().isBlank()) return false;
+        if (c.isGroup() || c.spam() || c.unreadCount() > 0) return true;
+        return c.lastMessage() != null && !c.lastMessage().isBlank();
+    }
+
     public void refreshData() {
         new Thread(() -> {
             List<ConversationItem> remote = apiClient.fetchConversations();
@@ -962,24 +991,8 @@ public class MainWorkspaceView extends StackPane {
                     updated = updated.withSpam(s.spam(), s.reason(), s.spamScore());
                 }
                 updated = enrichConversationDisplay(updated, freshUserMap);
-                merged.put(updated.id(), updated);
-            }
-
-            for (RegisteredUserDto u : users) {
-                String otherKey = u.canonicalKey();
-                if (otherKey.equalsIgnoreCase(session.canonicalKey())) continue;
-                String dmId = buildDirectId(session.canonicalKey(), otherKey);
-                if (!merged.containsKey(dmId)) {
-                    ConversationItem dm = new ConversationItem(
-                            dmId, u.bestDisplayName(), buildUserSubtitle(u),
-                            otherKey, u.bestDisplayName(), false, "", List.of(session.canonicalKey(), otherKey),
-                            "Trò chuyện riêng", false, "", 0, 0, "Bắt đầu trao đổi riêng", "", null
-                    );
-                    if (spamMap.containsKey(dmId)) {
-                        var s = spamMap.get(dmId);
-                        dm = dm.withSpam(s.spam(), s.reason(), s.spamScore());
-                    }
-                    merged.put(dmId, dm);
+                if (shouldShowInConversationList(updated)) {
+                    merged.put(updated.id(), updated);
                 }
             }
 
@@ -1143,10 +1156,30 @@ public class MainWorkspaceView extends StackPane {
                             convId, u.bestDisplayName(), buildUserSubtitle(u),
                             otherKey, u.bestDisplayName(), false, "",
                             List.of(session.canonicalKey(), otherKey),
-                            "Trò chuyện riêng", false, "", 0, 0, "Bắt đầu trao đổi riêng", "", null
+                            "Trò chuyện riêng", false, "", 0, 0, "Nhấn để bắt đầu nhắn tin", "", null
                     ));
                 }
                 seenIds.add(convId);
+            }
+        }
+
+        if (!cleanQuery.isEmpty()) {
+            listPlaceholderTitle.setText("Không tìm thấy kết quả");
+            listPlaceholderSub.setText("Thử tìm theo tên, email hoặc @username.");
+        } else {
+            switch (activeTab) {
+                case GROUPS -> {
+                    listPlaceholderTitle.setText("Chưa tham gia nhóm nào");
+                    listPlaceholderSub.setText("Bấm nút tạo nhóm hoặc tham gia bằng mã phòng.");
+                }
+                case SPAM -> {
+                    listPlaceholderTitle.setText("Không có hội thoại Spam");
+                    listPlaceholderSub.setText("Các đoạn chat bị chặn hoặc đánh dấu Spam sẽ hiện ở đây.");
+                }
+                case CHATS -> {
+                    listPlaceholderTitle.setText("Chưa có đoạn chat nào");
+                    listPlaceholderSub.setText("Tìm tên hoặc @username ở ô phía trên để bắt đầu nhắn tin.");
+                }
             }
         }
 
@@ -1683,6 +1716,10 @@ public class MainWorkspaceView extends StackPane {
                 Label g = new Label("Nhóm • " + Math.max(1, item.memberIds().size()) + " TV");
                 g.getStyleClass().add("chip-group");
                 chips.getChildren().add(g);
+            } else if (item.lastTimestamp() == null || item.lastTimestamp().isBlank()) {
+                Label nc = new Label("Liên hệ mới");
+                nc.getStyleClass().add("chip-slate");
+                chips.getChildren().add(nc);
             }
 
             if (handleLbl != null) {
