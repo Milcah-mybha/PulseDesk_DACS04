@@ -225,13 +225,34 @@ public class ChatPaneView extends BorderPane {
         setStyle("-fx-background-color: transparent;");
         BorderPane chatMain = new BorderPane();
         chatMain.setStyle("-fx-background-color: transparent;");
-        chatMain.setTop(buildHeader());
-        chatMain.setCenter(buildMessageArea());
-        chatMain.setBottom(buildComposerArea());
+        VBox floatingHeader = buildHeader();
+        BorderPane.setMargin(floatingHeader, new Insets(0, 0, 6, 0));
+        VBox floatingComposer = buildComposerArea();
+        BorderPane.setMargin(floatingComposer, new Insets(6, 0, 0, 0));
+        chatMain.setTop(floatingHeader);
+        chatMain.setCenter(buildMessageAreaWithEdgeFade());
+        chatMain.setBottom(floatingComposer);
         setCenter(chatMain);
         buildInfoDrawer();
         buildAiBoxPanel();
         setRight(null);
+    }
+
+    public void toggleAiBox() {
+        setRightPanelMode(rightPanelMode == RightPanelMode.AI_BOX ? RightPanelMode.NONE : RightPanelMode.AI_BOX);
+    }
+
+    public void applyThemeColors() {
+        boolean dark = GlassThemeManager.getState().effectiveDark();
+        String iconHex = dark ? "#E2E8F0" : "#334155";
+        attachBtn.setGraphic(UiKit.iconBox(UiKit.ICON_ATTACH, 18, iconHex));
+        if (currentConv != null) {
+            renderHeader(currentConv);
+        }
+        renderMessages();
+        if (rightPanelMode == RightPanelMode.INFO) {
+            renderInfoDrawer();
+        }
     }
 
     public void updateSession(UserSession updated) {
@@ -264,7 +285,8 @@ public class ChatPaneView extends BorderPane {
         headerAvatarSlot.getChildren().setAll(UiKit.createAvatar("P", 40, true));
 
         VBox titleCol = new VBox(3);
-        convTitle.setStyle("-fx-font-size: 15px; -fx-font-weight: bold; -fx-text-fill: #0F172A;");
+        convTitle.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;");
+        convTitle.getStyleClass().add("lg-text-primary");
         topicChip.getStyleClass().add("chip-blue");
         lockChip.getStyleClass().add("chip-slate");
         pinnedChip.getStyleClass().add("chip-amber");
@@ -367,14 +389,22 @@ public class ChatPaneView extends BorderPane {
         return top;
     }
 
-    private ScrollPane buildMessageArea() {
-        messagesContainer.setPadding(new Insets(18, 20, 14, 20));
+    private StackPane buildMessageAreaWithEdgeFade() {
+        messagesContainer.setPadding(new Insets(16, 18, 16, 18));
         messagesContainer.setFillWidth(true);
         scrollPane.setFitToWidth(true);
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scrollPane.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
         scrollPane.setContent(messagesContainer);
-        return scrollPane;
+
+        Region topFade = UiKit.createScrollEdgeFade(true, 18);
+        Region bottomFade = UiKit.createScrollEdgeFade(false, 18);
+        StackPane.setAlignment(topFade, Pos.TOP_CENTER);
+        StackPane.setAlignment(bottomFade, Pos.BOTTOM_CENTER);
+
+        StackPane wrap = new StackPane(scrollPane, topFade, bottomFade);
+        wrap.setStyle("-fx-background-color: transparent;");
+        return wrap;
     }
 
     private VBox buildComposerArea() {
@@ -497,6 +527,7 @@ public class ChatPaneView extends BorderPane {
         attachBtn.setGraphic(UiKit.iconBox(UiKit.ICON_ATTACH, 18, "#475569"));
         attachBtn.getStyleClass().add("icon-btn");
         UiKit.installTooltip(attachBtn, "Chọn tệp đính kèm (nhấn Gửi để gửi đi)");
+        UiKit.installLiquidPress(attachBtn);
         attachBtn.setOnAction(e -> chooseAttachmentFile());
 
         inputField.setPromptText(enterToSend
@@ -557,11 +588,13 @@ public class ChatPaneView extends BorderPane {
         sendBtn.setGraphicTextGap(6);
         sendBtn.getStyleClass().add("btn-send-zalo");
         UiKit.installTooltip(sendBtn, "Gửi tin nhắn");
+        UiKit.installLiquidPress(sendBtn);
         sendBtn.setOnAction(e -> sendCurrentMessage());
 
         HBox row = new HBox(9, attachBtn, inputField, sendBtn);
         row.setAlignment(Pos.CENTER_LEFT);
         bottom.getChildren().addAll(smartSuggestBar, advisoryBanner, composerLockBanner, replyPreviewBar, pendingFileBar, uploadBar, row);
+        UiKit.installMouseSpecular(bottom);
         return bottom;
     }
 
@@ -814,23 +847,29 @@ public class ChatPaneView extends BorderPane {
         boolean aiOpen = rightPanelMode == RightPanelMode.AI_BOX;
         boolean infoOpen = rightPanelMode == RightPanelMode.INFO;
 
+        GlassThemeManager.ThemeState themeSt = GlassThemeManager.getState();
+        String accentIconHex = themeSt.effectiveDark() ? themeSt.theme().aiAccentHex() : themeSt.theme().accentHex();
+        String idleIconHex = themeSt.effectiveDark() ? "#E2E8F0" : "#334155";
+
         headerActions.getChildren().clear();
         Button aiBoxBtn = new Button("Trợ lý AI");
-        aiBoxBtn.setGraphic(UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 14, aiOpen ? "#FFFFFF" : "#0055D4"));
+        aiBoxBtn.setGraphic(UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 14, aiOpen ? "#FFFFFF" : accentIconHex));
         aiBoxBtn.getStyleClass().add(aiOpen ? "btn-primary" : "btn-secondary");
         aiBoxBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 6 11;");
         UiKit.installTooltip(aiBoxBtn, aiOpen ? "Đóng Chatbox Trợ lý AI" : "Mở Chatbox Trợ lý AI ngay trong đoạn chat");
+        UiKit.installLiquidPress(aiBoxBtn);
         aiBoxBtn.setOnAction(e -> setRightPanelMode(aiOpen ? RightPanelMode.NONE : RightPanelMode.AI_BOX));
         headerActions.getChildren().add(aiBoxBtn);
 
         Button moreBtn = new Button();
-        moreBtn.setGraphic(UiKit.iconBox(UiKit.ICON_MORE_DOTS, 18, infoOpen ? "#0068FF" : "#334155"));
+        moreBtn.setGraphic(UiKit.iconBox(UiKit.ICON_MORE_DOTS, 18, infoOpen ? accentIconHex : idleIconHex));
         if (infoOpen) {
             moreBtn.getStyleClass().addAll("icon-btn", "icon-btn-active");
         } else {
             moreBtn.getStyleClass().add("icon-btn");
         }
         UiKit.installTooltip(moreBtn, infoOpen ? "Đóng thông tin hội thoại" : "Thông tin hội thoại");
+        UiKit.installLiquidPress(moreBtn);
         moreBtn.setOnAction(e -> setRightPanelMode(infoOpen ? RightPanelMode.NONE : RightPanelMode.INFO));
         headerActions.getChildren().add(moreBtn);
 
@@ -855,7 +894,8 @@ public class ChatPaneView extends BorderPane {
             emptyBox.setAlignment(Pos.CENTER);
             emptyBox.setPadding(new Insets(48, 0, 0, 0));
             Label emptyTitle = new Label("Bắt đầu cuộc trò chuyện");
-            emptyTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #334155;");
+            emptyTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
+            emptyTitle.getStyleClass().add("lg-text-secondary");
             Label emptySub = new Label("Gửi lời chào hoặc đính kèm tệp để trao đổi trực tiếp.");
             emptySub.getStyleClass().add("muted");
             emptyBox.getChildren().addAll(UiKit.iconBox(UiKit.ICON_CHAT, 36, "#94A3B8"), emptyTitle, emptySub);
@@ -898,14 +938,19 @@ public class ChatPaneView extends BorderPane {
                 }
             }
 
+            GlassThemeManager.ThemeState themeSt = GlassThemeManager.getState();
+            boolean darkTheme = themeSt.effectiveDark();
+            String mutedMetaHex = darkTheme ? "#94A3B8" : "#64748B";
+            String accentMetaHex = darkTheme ? themeSt.theme().aiAccentHex() : themeSt.theme().accentHex();
+
             if (msg.forwarded() && !msg.recalled()) {
                 String from = (msg.forwardedFromName() == null || msg.forwardedFromName().isBlank())
                         ? "hội thoại khác" : msg.forwardedFromName();
-                HBox fwdRow = new HBox(4, UiKit.iconBox(UiKit.ICON_FORWARD, 11, isMine ? "#E0F2FE" : "#64748B"));
+                HBox fwdRow = new HBox(4, UiKit.iconBox(UiKit.ICON_FORWARD, 11, mutedMetaHex));
                 fwdRow.setAlignment(Pos.CENTER_LEFT);
                 Label fwdLbl = new Label("Đã chuyển tiếp từ " + from);
                 fwdLbl.getStyleClass().add("forwarded-tag");
-                fwdLbl.setStyle(isMine ? "-fx-text-fill: rgba(224,242,254,0.92);" : "-fx-text-fill: #64748B;");
+                fwdLbl.setStyle("-fx-text-fill: " + mutedMetaHex + ";");
                 fwdRow.getChildren().add(fwdLbl);
                 bubble.getChildren().add(fwdRow);
             }
@@ -915,14 +960,12 @@ public class ChatPaneView extends BorderPane {
             if (msg.edited() && !msg.recalled()) metaText.append(" • đã chỉnh sửa");
             Label meta = new Label(metaText.toString());
             meta.setStyle(msg.recalled()
-                    ? "-fx-font-size: 10.5px; -fx-text-fill: #64748B;"
+                    ? "-fx-font-size: 10.5px; -fx-text-fill: " + mutedMetaHex + ";"
                     : (isAiMsg
-                        ? "-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: #0055D4;"
-                        : (isMine
-                            ? "-fx-font-size: 10.5px; -fx-text-fill: rgba(255,255,255,0.84);"
-                            : "-fx-font-size: 10.5px; -fx-text-fill: #64748B;")));
+                        ? "-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: " + accentMetaHex + ";"
+                        : "-fx-font-size: 10.5px; -fx-text-fill: " + (darkTheme ? "#CBD5E1" : "#475569") + ";"));
             if (msg.pinned() && !msg.recalled()) {
-                HBox metaRow = new HBox(5, UiKit.iconBox(UiKit.ICON_PIN, 11, isMine ? "#FDE68A" : "#D97706"), meta);
+                HBox metaRow = new HBox(5, UiKit.iconBox(UiKit.ICON_PIN, 11, "#F59E0B"), meta);
                 metaRow.setAlignment(Pos.CENTER_LEFT);
                 bubble.getChildren().add(metaRow);
             } else {
@@ -934,14 +977,10 @@ public class ChatPaneView extends BorderPane {
                 quoteBox.getStyleClass().add(isMine ? "reply-quote-self" : "reply-quote-other");
                 Label qSender = new Label(msg.replyToSenderName() == null || msg.replyToSenderName().isBlank()
                         ? "Tin nhắn gốc" : msg.replyToSenderName());
-                qSender.setStyle(isMine
-                        ? "-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: #FFFFFF;"
-                        : "-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: #0055D4;");
+                qSender.setStyle("-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: " + accentMetaHex + ";");
                 Label qText = new Label(msg.replyToSnippet() == null || msg.replyToSnippet().isBlank()
                         ? "[Nội dung đính kèm]" : msg.replyToSnippet());
-                qText.setStyle(isMine
-                        ? "-fx-font-size: 11px; -fx-text-fill: rgba(255,255,255,0.88);"
-                        : "-fx-font-size: 11px; -fx-text-fill: #334155;");
+                qText.setStyle("-fx-font-size: 11px; -fx-text-fill: " + (darkTheme ? "#CBD5E1" : "#334155") + ";");
                 qText.setMaxWidth(460);
                 qText.setTextOverrun(OverrunStyle.ELLIPSIS);
                 quoteBox.getChildren().addAll(qSender, qText);
@@ -1131,16 +1170,18 @@ public class ChatPaneView extends BorderPane {
     // ================= ATTACHMENTS =================
 
     private VBox buildAttachmentCard(ChatMessageItem.AttachmentItem att, boolean isMine) {
+        GlassThemeManager.ThemeState themeSt = GlassThemeManager.getState();
+        boolean dark = themeSt.effectiveDark();
         VBox card = new VBox(5);
         card.setPadding(new Insets(8, 10, 8, 10));
-        card.setStyle(isMine
-                ? "-fx-background-color: rgba(255,255,255,0.20); -fx-background-radius: 10;"
-                : "-fx-background-color: rgba(241,245,249,0.85); -fx-background-radius: 10; -fx-border-color: rgba(203,213,225,0.8); -fx-border-radius: 10;");
+        card.setStyle(dark
+                ? "-fx-background-color: rgba(255,255,255,0.08); -fx-background-radius: 12; -fx-border-color: rgba(255,255,255,0.14); -fx-border-radius: 12;"
+                : "-fx-background-color: rgba(255,255,255,0.62); -fx-background-radius: 12; -fx-border-color: rgba(15,23,42,0.10); -fx-border-radius: 12;");
 
         HBox nameRow = new HBox(6,
-                UiKit.iconBox(UiKit.ICON_INVOICE, 15, isMine ? "#FFFFFF" : "#0068FF"),
+                UiKit.iconBox(UiKit.ICON_INVOICE, 15, dark ? themeSt.theme().aiAccentHex() : themeSt.theme().accentHex()),
                 new Label(att.fileName()) {{
-                    setStyle(isMine ? "-fx-font-weight: bold; -fx-text-fill: #FFFFFF;" : "-fx-font-weight: bold; -fx-text-fill: #0F172A;");
+                    setStyle("-fx-font-weight: bold; -fx-text-fill: " + (dark ? "#F1F5F9" : "#0F172A") + ";");
                     setWrapText(true);
                 }});
         nameRow.setAlignment(Pos.CENTER_LEFT);
@@ -1148,11 +1189,11 @@ public class ChatPaneView extends BorderPane {
         String hashTag = (att.sha256() == null || att.sha256().isBlank()) ? "Đã xác minh toàn vẹn"
                 : "SHA-256: " + (att.sha256().length() > 16 ? att.sha256().substring(0, 16) + "…" : att.sha256());
         Label info = new Label(att.fileSize() + " • " + hashTag);
-        info.setStyle(isMine ? "-fx-font-size: 10.5px; -fx-text-fill: #E0F2FE;" : "-fx-font-size: 10.5px; -fx-text-fill: #059669;");
+        info.setStyle("-fx-font-size: 10.5px; -fx-text-fill: " + (dark ? "#6EE7B7" : "#059669") + ";");
 
         File local = FileTransferClient.resolveLocalFile(att);
         Button openBtn = new Button(local != null ? "Mở tệp" : "Tải tệp");
-        openBtn.getStyleClass().add(isMine ? "btn-ghost" : "btn-secondary");
+        openBtn.getStyleClass().add("btn-secondary");
         openBtn.setStyle("-fx-font-size: 11.5px; -fx-padding: 4 10;");
         openBtn.setOnAction(e -> handleOpenOrDownloadAttachment(att, openBtn));
         card.getChildren().addAll(nameRow, info, openBtn);
@@ -3172,8 +3213,12 @@ public class ChatPaneView extends BorderPane {
             size = Double.parseDouble(fontPx.replace("px", "").trim());
         } catch (Exception ignored) {
         }
-        Color normalColor = isMine ? Color.WHITE : Color.web("#0F172A");
-        Color mentionColor = isMine ? Color.web("#FEF08A") : (isAiMsg ? Color.web("#0369A1") : Color.web("#0055D4"));
+        GlassThemeManager.ThemeState themeSt = GlassThemeManager.getState();
+        boolean dark = themeSt.effectiveDark();
+        Color normalColor = dark ? Color.web("#F1F5F9") : Color.web("#0F172A");
+        Color mentionColor = dark
+                ? Color.web(isAiMsg ? "#67E8F9" : (isMine ? "#FDE68A" : themeSt.theme().aiAccentHex()))
+                : Color.web(isAiMsg ? "#5E5CE6" : themeSt.theme().accentHex());
 
         Matcher m = MENTION_TOKEN_PATTERN.matcher(content);
         int cursor = 0;

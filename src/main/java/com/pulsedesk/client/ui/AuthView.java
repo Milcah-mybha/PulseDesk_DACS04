@@ -106,7 +106,7 @@ public class AuthView extends StackPane {
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
 
-        getChildren().addAll(UiKit.createOrbLayer(this), scrollPane);
+        getChildren().add(UiKit.wrapAmbientBackdrop(scrollPane));
 
         this.healthListener = snap -> Platform.runLater(() -> updateHealthBadge(snap));
         ServerBootstrapManager.getInstance().addListener(healthListener);

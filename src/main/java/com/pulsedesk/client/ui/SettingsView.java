@@ -19,7 +19,10 @@ import javafx.scene.control.*;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.*;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Circle;
 import javafx.stage.DirectoryChooser;
+import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 
@@ -73,9 +76,13 @@ public class SettingsView extends BorderPane {
     private final Label shiftFeedback = new Label("");
 
     // Tab 2: Appearance & Messaging
+    private final GridPane themeSwatchGrid = new GridPane();
+    private final Label wallpaperStatusLabel = new Label("");
+    private final CheckBox reduceTransparencyCb = new CheckBox("Giảm độ trong suốt (tăng độ tương phản, dễ đọc & nhẹ máy)");
     private final Label downloadDirLabel = new Label("");
     private final Label pinnedMutedSummary = new Label("");
     private final Label previewBubbleText = new Label("Dạ em đã tiếp nhận thông tin và đang kiểm tra ngay ạ!");
+    private final Runnable themeListener = () -> Platform.runLater(this::refreshThemeControls);
 
     // Tab 3: Connection & Server
     private final TextField hostField = new TextField();
@@ -157,6 +164,7 @@ public class SettingsView extends BorderPane {
             }
         };
         tcpClient.addListener(tcpListener);
+        GlassThemeManager.addListener(themeListener);
 
         refreshProfileDisplay();
         refreshPinnedMutedSummary();
@@ -181,6 +189,7 @@ public class SettingsView extends BorderPane {
     public void dispose() {
         ServerBootstrapManager.getInstance().removeListener(healthListener);
         tcpClient.removeListener(tcpListener);
+        GlassThemeManager.removeListener(themeListener);
         if (adminDashboardView != null) {
             adminDashboardView.dispose();
         }
@@ -394,6 +403,71 @@ public class SettingsView extends BorderPane {
         return root;
     }
 
+    private void refreshThemeControls() {
+        GlassThemeManager.ThemeState st = GlassThemeManager.getState();
+        themeSwatchGrid.getChildren().clear();
+        GlassTheme[] all = GlassTheme.values();
+        for (int i = 0; i < all.length; i++) {
+            GlassTheme t = all[i];
+            boolean active = st.customWallpaperPath().isEmpty() && t == st.theme();
+            VBox card = new VBox(6);
+            card.getStyleClass().add("theme-swatch-card");
+            if (active) card.getStyleClass().add("theme-swatch-card-active");
+            card.setPrefWidth(210);
+
+            StackPane preview = new StackPane();
+            preview.setPrefHeight(54);
+            preview.setMinHeight(54);
+            preview.setStyle("-fx-background-color: " + t.swatchGradientCss()
+                    + "; -fx-background-radius: 10; -fx-border-color: rgba(255,255,255,0.45); -fx-border-radius: 10; -fx-border-width: 1;");
+            HBox mini = new HBox(5);
+            mini.setAlignment(Pos.CENTER);
+            mini.setMaxSize(112, 22);
+            mini.setStyle("-fx-background-color: " + (t.isDark() ? "rgba(18,23,38,0.62)" : "rgba(255,255,255,0.74)")
+                    + "; -fx-background-radius: 999; -fx-border-color: rgba(255,255,255,0.72); -fx-border-radius: 999; -fx-border-width: 0.9;");
+            Circle dot = new Circle(5, Color.web(t.accentHex()));
+            Region bar = new Region();
+            bar.setPrefSize(56, 5);
+            bar.setMaxSize(56, 5);
+            bar.setStyle("-fx-background-color: " + (t.isDark() ? "rgba(255,255,255,0.58)" : "rgba(15,23,42,0.36)") + "; -fx-background-radius: 999;");
+            mini.getChildren().addAll(dot, bar);
+            preview.getChildren().add(mini);
+            if (active) {
+                StackPane check = UiKit.iconBox(UiKit.ICON_CHECK, 12, "#FFFFFF");
+                check.setStyle("-fx-background-color: " + t.accentHex() + "; -fx-background-radius: 999; -fx-padding: 3;");
+                StackPane.setAlignment(check, Pos.TOP_RIGHT);
+                StackPane.setMargin(check, new Insets(5, 5, 0, 0));
+                preview.getChildren().add(check);
+            }
+
+            Label name = new Label(t.displayName() + (t.isDark() ? "  •  Tối" : "  •  Sáng"));
+            name.setStyle("-fx-font-size: 12px; -fx-font-weight: bold;");
+            name.getStyleClass().add("lg-text-primary");
+            Label desc = new Label(t.subtitle());
+            desc.getStyleClass().add("caption");
+            card.getChildren().addAll(preview, name, desc);
+            UiKit.installLiquidPress(card);
+            card.setOnMouseClicked(e -> {
+                GlassThemeManager.setCustomWallpaperPath(null);
+                GlassThemeManager.setTheme(t);
+            });
+            themeSwatchGrid.add(card, i % 3, i / 3);
+            GridPane.setHgrow(card, Priority.ALWAYS);
+        }
+
+        if (st.customWallpaperPath().isEmpty()) {
+            wallpaperStatusLabel.setText("Đang dùng nền cực quang: " + st.theme().displayName()
+                    + (st.effectiveDark() ? " (Kính khói tối)" : " (Kính ngọc trai sáng)"));
+        } else {
+            String lumPct = st.wallpaperLuminance() >= 0.0
+                    ? String.format(Locale.ROOT, " • độ sáng %.0f%%", st.wallpaperLuminance() * 100.0)
+                    : "";
+            wallpaperStatusLabel.setText("Đang dùng ảnh riêng: " + new File(st.customWallpaperPath()).getName()
+                    + lumPct + (st.effectiveDark() ? " → tự chuyển Kính khói tối" : " → tự chuyển Kính ngọc trai sáng"));
+        }
+        reduceTransparencyCb.setSelected(st.reduceTransparency());
+    }
+
     private void refreshProfileDisplay() {
         profileAvatarSlot.getChildren().setAll(UiKit.createAvatar(session.bestDisplayName(), 52, true));
         profileNameLbl.setText(session.bestDisplayName());
@@ -506,6 +580,48 @@ public class SettingsView extends BorderPane {
     private VBox buildPreferencesTab() {
         VBox root = new VBox(14);
         LocalClientConfig cfg = ServerEndpointConfig.getLocalConfig();
+
+        // Liquid Glass Backdrop Themes card (6 presets + custom wallpaper + accessibility)
+        VBox themeCard = new VBox(10);
+        themeCard.getStyleClass().add("card");
+        themeCard.setPadding(new Insets(16));
+        Label thTitle = new Label("Chủ đề Liquid Glass & Nền");
+        thTitle.getStyleClass().add("title-md");
+        Label thSub = new Label("Chọn 1 trong 6 nền cực quang (3 Sáng / 3 Tối) hoặc dùng ảnh nền riêng — tự động điều chỉnh kính sáng/tối theo độ sáng nền.");
+        thSub.getStyleClass().add("caption");
+        thSub.setWrapText(true);
+
+        themeSwatchGrid.setHgap(10);
+        themeSwatchGrid.setVgap(10);
+
+        Button pickWpBtn = new Button("Chọn ảnh nền tùy ý...");
+        pickWpBtn.getStyleClass().add("btn-secondary");
+        pickWpBtn.setOnAction(e -> {
+            FileChooser fc = new FileChooser();
+            fc.setTitle("Chọn ảnh nền Liquid Glass");
+            fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("Hình ảnh", "*.png", "*.jpg", "*.jpeg", "*.webp"));
+            File chosen = fc.showOpenDialog(ownerStage);
+            if (chosen != null) {
+                GlassThemeManager.setCustomWallpaperPath(chosen.getAbsolutePath());
+            }
+        });
+        Button clearWpBtn = new Button("Bỏ ảnh nền");
+        clearWpBtn.getStyleClass().add("btn-ghost");
+        clearWpBtn.setOnAction(e -> GlassThemeManager.setCustomWallpaperPath(null));
+
+        wallpaperStatusLabel.getStyleClass().add("caption");
+        wallpaperStatusLabel.setWrapText(true);
+
+        reduceTransparencyCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceTransparencyCb.isSelected()));
+
+        themeCard.getChildren().addAll(
+                thTitle, thSub, themeSwatchGrid,
+                new HBox(8, pickWpBtn, clearWpBtn),
+                wallpaperStatusLabel,
+                reduceTransparencyCb
+        );
+        root.getChildren().add(themeCard);
+        refreshThemeControls();
 
         VBox chatPrefCard = new VBox(10);
         chatPrefCard.getStyleClass().add("card");
