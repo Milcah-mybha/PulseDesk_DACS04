@@ -79,10 +79,14 @@ public class SettingsView extends BorderPane {
     private final GridPane themeSwatchGrid = new GridPane();
     private final Label wallpaperStatusLabel = new Label("");
     private final CheckBox reduceTransparencyCb = new CheckBox("Giảm độ trong suốt (tăng độ tương phản, dễ đọc & nhẹ máy)");
+    private final Slider uiScaleSlider = new Slider(GlassThemeManager.MIN_UI_SCALE, GlassThemeManager.MAX_UI_SCALE, GlassThemeManager.DEFAULT_UI_SCALE);
+    private final Label uiScaleValueLabel = new Label("100%");
+    private boolean syncingScaleUi = false;
     private final Label downloadDirLabel = new Label("");
     private final Label pinnedMutedSummary = new Label("");
     private final Label previewBubbleText = new Label("Dạ em đã tiếp nhận thông tin và đang kiểm tra ngay ạ!");
     private final Runnable themeListener = () -> Platform.runLater(this::refreshThemeControls);
+    private final Runnable scaleListener = () -> Platform.runLater(this::syncScaleControls);
 
     // Tab 3: Connection & Server
     private final TextField hostField = new TextField();
@@ -168,6 +172,7 @@ public class SettingsView extends BorderPane {
         };
         tcpClient.addListener(tcpListener);
         GlassThemeManager.addListener(themeListener);
+        GlassThemeManager.addScaleListener(scaleListener);
 
         refreshProfileDisplay();
         refreshPinnedMutedSummary();
@@ -193,6 +198,7 @@ public class SettingsView extends BorderPane {
         ServerBootstrapManager.getInstance().removeListener(healthListener);
         tcpClient.removeListener(tcpListener);
         GlassThemeManager.removeListener(themeListener);
+        GlassThemeManager.removeScaleListener(scaleListener);
         if (adminDashboardView != null) {
             adminDashboardView.dispose();
         }
@@ -473,6 +479,17 @@ public class SettingsView extends BorderPane {
         reduceTransparencyCb.setSelected(st.reduceTransparency());
     }
 
+    private void syncScaleControls() {
+        double s = GlassThemeManager.getUiScale();
+        syncingScaleUi = true;
+        try {
+            uiScaleSlider.setValue(s);
+            uiScaleValueLabel.setText(Math.round(s * 100.0) + "%");
+        } finally {
+            syncingScaleUi = false;
+        }
+    }
+
     private void refreshProfileDisplay() {
         profileAvatarSlot.getChildren().setAll(UiKit.createAvatar(session.bestDisplayName(), 52, true));
         profileNameLbl.setText(session.bestDisplayName());
@@ -619,11 +636,66 @@ public class SettingsView extends BorderPane {
 
         reduceTransparencyCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceTransparencyCb.isSelected()));
 
+        // Thanh scale giao diện toàn ứng dụng (80% – 140%, lưu bền vững & phím tắt Ctrl +/-/0)
+        VBox scaleBox = new VBox(8);
+        scaleBox.getStyleClass().add("lg-subcard");
+        scaleBox.setPadding(new Insets(12));
+
+        Label scaleTitle = new Label("Tỷ lệ hiển thị giao diện");
+        scaleTitle.setStyle("-fx-font-weight: bold;");
+        scaleTitle.getStyleClass().add("lg-text-primary");
+        uiScaleValueLabel.getStyleClass().add("chip-blue");
+        Region scaleSpacer = new Region();
+        HBox.setHgrow(scaleSpacer, Priority.ALWAYS);
+        Button resetScaleBtn = new Button("Đặt lại 100%");
+        resetScaleBtn.getStyleClass().add("btn-ghost");
+        resetScaleBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 8;");
+        resetScaleBtn.setOnAction(e -> GlassThemeManager.setUiScale(GlassThemeManager.DEFAULT_UI_SCALE));
+        HBox scaleHeader = new HBox(8, scaleTitle, uiScaleValueLabel, scaleSpacer, resetScaleBtn);
+        scaleHeader.setAlignment(Pos.CENTER_LEFT);
+
+        uiScaleSlider.getStyleClass().add("lg-scale-slider");
+        uiScaleSlider.setBlockIncrement(GlassThemeManager.UI_SCALE_STEP);
+        uiScaleSlider.setMajorTickUnit(0.15);
+        uiScaleSlider.setMinorTickCount(2);
+        uiScaleSlider.setShowTickLabels(true);
+        uiScaleSlider.setLabelFormatter(new javafx.util.StringConverter<>() {
+            @Override
+            public String toString(Double v) {
+                return v == null ? "" : Math.round(v * 100.0) + "%";
+            }
+
+            @Override
+            public Double fromString(String s) {
+                return GlassThemeManager.DEFAULT_UI_SCALE;
+            }
+        });
+        uiScaleSlider.valueProperty().addListener((obs, oldV, newV) -> {
+            if (syncingScaleUi || newV == null) return;
+            double snapped = GlassThemeManager.clampAndSnapScale(newV.doubleValue());
+            uiScaleValueLabel.setText(Math.round(snapped * 100.0) + "%");
+            GlassThemeManager.setUiScale(snapped);
+        });
+
+        HBox presetRow = new HBox(6);
+        presetRow.setAlignment(Pos.CENTER_LEFT);
+        for (int pct : new int[]{85, 100, 115, 130}) {
+            Button chip = new Button(pct + "%");
+            chip.getStyleClass().add("ai-quick-task-btn");
+            chip.setOnAction(e -> GlassThemeManager.setUiScale(pct / 100.0));
+            presetRow.getChildren().add(chip);
+        }
+        Label scaleHint = new Label("Phím tắt: Ctrl + (phóng to) • Ctrl − (thu nhỏ) • Ctrl 0 (100%)");
+        scaleHint.getStyleClass().add("caption");
+        scaleBox.getChildren().addAll(scaleHeader, uiScaleSlider, presetRow, scaleHint);
+        syncScaleControls();
+
         themeCard.getChildren().addAll(
                 thTitle, thSub, themeSwatchGrid,
                 new HBox(8, pickWpBtn, clearWpBtn),
                 wallpaperStatusLabel,
-                reduceTransparencyCb
+                reduceTransparencyCb,
+                scaleBox
         );
         root.getChildren().add(themeCard);
         refreshThemeControls();

@@ -35,4 +35,17 @@ class GlassThemeTest {
         assertFalse(GlassTheme.isLuminanceDark(0.50));
         assertFalse(GlassTheme.isLuminanceDark(0.92));
     }
+
+    @Test
+    void clampsAndSnapsUiScaleToSafeFivePercentSteps() {
+        assertEquals(0.80, GlassThemeManager.clampAndSnapScale(0.50));
+        assertEquals(0.80, GlassThemeManager.clampAndSnapScale(0.80));
+        assertEquals(0.85, GlassThemeManager.clampAndSnapScale(0.87));
+        assertEquals(1.00, GlassThemeManager.clampAndSnapScale(1.00));
+        assertEquals(1.10, GlassThemeManager.clampAndSnapScale(1.12));
+        assertEquals(1.15, GlassThemeManager.clampAndSnapScale(1.13));
+        assertEquals(1.40, GlassThemeManager.clampAndSnapScale(1.90));
+        assertEquals(1.00, GlassThemeManager.clampAndSnapScale(Double.NaN));
+        assertEquals(1.00, GlassThemeManager.clampAndSnapScale(Double.POSITIVE_INFINITY));
+    }
 }

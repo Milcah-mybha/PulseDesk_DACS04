@@ -10,17 +10,25 @@ import javafx.scene.image.Image;
 import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Quản lý trạng thái Theme Liquid Glass, ảnh nền tùy ý (tự đo luminance thích nghi)
- * và chế độ Accessibility giảm độ trong suốt, lưu bền vững trong LocalClientConfig.
+ * Quản lý trạng thái Theme Liquid Glass, ảnh nền tùy ý (tự đo luminance thích nghi),
+ * tỷ lệ phóng to/thu nhỏ giao diện (UI Scale) và chế độ Accessibility giảm độ trong suốt,
+ * lưu bền vững trong LocalClientConfig.
  */
 public final class GlassThemeManager {
 
     public static final String KEY_THEME = "appearance.theme";
     public static final String KEY_WALLPAPER = "appearance.customWallpaper";
     public static final String KEY_REDUCE_TRANSPARENCY = "appearance.reduceTransparency";
+    public static final String KEY_UI_SCALE = "appearance.uiScale";
+
+    public static final double MIN_UI_SCALE = 0.80;
+    public static final double MAX_UI_SCALE = 1.40;
+    public static final double DEFAULT_UI_SCALE = 1.00;
+    public static final double UI_SCALE_STEP = 0.05;
 
     public record ThemeState(
             GlassTheme theme,
@@ -31,6 +39,7 @@ public final class GlassThemeManager {
     ) {}
 
     private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
+    private static final List<Runnable> SCALE_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<WeakReference<Scene>> REGISTERED_SCENES = new CopyOnWriteArrayList<>();
     private static volatile double cachedWallpaperLuminance = -1.0;
     private static volatile String cachedWallpaperPath = "";
@@ -52,6 +61,49 @@ public final class GlassThemeManager {
 
     public static void removeListener(Runnable listener) {
         LISTENERS.remove(listener);
+    }
+
+    public static void addScaleListener(Runnable listener) {
+        if (listener != null) SCALE_LISTENERS.add(listener);
+    }
+
+    public static void removeScaleListener(Runnable listener) {
+        SCALE_LISTENERS.remove(listener);
+    }
+
+    public static double clampAndSnapScale(double raw) {
+        if (Double.isNaN(raw) || Double.isInfinite(raw)) {
+            return DEFAULT_UI_SCALE;
+        }
+        double clamped = Math.max(MIN_UI_SCALE, Math.min(MAX_UI_SCALE, raw));
+        double snapped = Math.round(clamped / UI_SCALE_STEP) * UI_SCALE_STEP;
+        return Math.round(Math.max(MIN_UI_SCALE, Math.min(MAX_UI_SCALE, snapped)) * 100.0) / 100.0;
+    }
+
+    public static double getUiScale() {
+        String raw = ServerEndpointConfig.getLocalConfig().get(KEY_UI_SCALE, "");
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_UI_SCALE;
+        }
+        try {
+            return clampAndSnapScale(Double.parseDouble(raw.trim()));
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_UI_SCALE;
+        }
+    }
+
+    public static void setUiScale(double rawScale) {
+        double next = clampAndSnapScale(rawScale);
+        double cur = getUiScale();
+        if (Math.abs(next - cur) < 0.001) {
+            return;
+        }
+        ServerEndpointConfig.getLocalConfig().set(KEY_UI_SCALE, String.format(Locale.ROOT, "%.2f", next));
+        notifyScaleListeners(next);
+    }
+
+    public static void stepUiScale(double delta) {
+        setUiScale(getUiScale() + delta);
     }
 
     public static GlassTheme getTheme() {
@@ -173,6 +225,29 @@ public final class GlassThemeManager {
             }
             REGISTERED_SCENES.removeIf(ref -> ref.get() == null);
             for (Runnable l : LISTENERS) {
+                try {
+                    l.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        if (Platform.isFxApplicationThread()) {
+            run.run();
+        } else {
+            Platform.runLater(run);
+        }
+    }
+
+    private static void notifyScaleListeners(double scale) {
+        Runnable run = () -> {
+            for (WeakReference<Scene> ref : REGISTERED_SCENES) {
+                Scene sc = ref.get();
+                if (sc != null) {
+                    UiKit.applySceneScale(sc, scale);
+                }
+            }
+            REGISTERED_SCENES.removeIf(ref -> ref.get() == null);
+            for (Runnable l : SCALE_LISTENERS) {
                 try {
                     l.run();
                 } catch (Throwable ignored) {

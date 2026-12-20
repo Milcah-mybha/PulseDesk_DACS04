@@ -18,6 +18,8 @@ import javafx.scene.effect.GaussianBlur;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelReader;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
@@ -30,6 +32,7 @@ import javafx.scene.shape.Circle;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.shape.StrokeLineCap;
 import javafx.scene.shape.StrokeLineJoin;
+import javafx.scene.transform.Scale;
 import javafx.util.Duration;
 
 import java.io.File;
@@ -330,18 +333,100 @@ public final class UiKit {
     }
 
     private static final String PRESS_INSTALLED_KEY = "pulsedesk.globalPress";
+    private static final String SCALE_SHORTCUT_KEY = "pulsedesk.scaleShortcuts";
     private static final String PRESS_NODE_FLAG = "pulsedesk.pressNodeOwned";
 
     /**
-     * Áp theme Liquid Glass, hiệu ứng nhấn đàn hồi toàn cục cho mọi ButtonBase trong Scene,
-     * đồng thời chạy chuyển cảnh mở mượt mà cho cả màn hình chính lẫn hộp thoại/modal.
+     * Container gốc co giãn toàn bộ giao diện theo tỷ lệ UI Scale (80% – 140%)
+     * trong khi vẫn giữ TooltipOverlay ở đúng tọa độ pixel của Scene.
+     */
+    private static final class ScaledRootPane extends StackPane {
+        final Parent content;
+        final Scale scaleTransform = new Scale(1.0, 1.0, 0.0, 0.0);
+
+        ScaledRootPane(Parent content) {
+            this.content = content;
+            content.setManaged(false);
+            content.getTransforms().add(scaleTransform);
+            getChildren().add(content);
+            setStyle("-fx-background-color: transparent;");
+        }
+
+        void setScale(double rawScale) {
+            double s = GlassThemeManager.clampAndSnapScale(rawScale);
+            scaleTransform.setX(s);
+            scaleTransform.setY(s);
+            requestLayout();
+        }
+
+        @Override
+        protected double computeMinWidth(double height) {
+            return 0.0;
+        }
+
+        @Override
+        protected double computeMinHeight(double width) {
+            return 0.0;
+        }
+
+        @Override
+        protected void layoutChildren() {
+            double w = getWidth();
+            double h = getHeight();
+            double s = scaleTransform.getX() > 0.0 ? scaleTransform.getX() : 1.0;
+            content.resizeRelocate(0.0, 0.0, Math.max(0.0, w / s), Math.max(0.0, h / s));
+            for (Node child : getChildren()) {
+                if (child != content) {
+                    child.resizeRelocate(0.0, 0.0, w, h);
+                }
+            }
+        }
+    }
+
+    /**
+     * Áp theme Liquid Glass, UI Scale toàn cục, phím tắt Ctrl +/-/0, hiệu ứng nhấn đàn hồi
+     * cho mọi ButtonBase trong Scene, đồng thời chạy chuyển cảnh mở mượt mà cho cả màn hình chính lẫn modal.
      */
     public static void enhanceScene(Scene scene) {
         if (scene == null || scene.getRoot() == null) return;
+        ScaledRootPane scaled;
+        if (scene.getRoot() instanceof ScaledRootPane existing) {
+            scaled = existing;
+        } else {
+            scaled = new ScaledRootPane(scene.getRoot());
+            scene.setRoot(scaled);
+        }
+        scaled.setScale(GlassThemeManager.getUiScale());
         GlassThemeManager.registerScene(scene);
-        GlassThemeManager.applyClasses(scene.getRoot());
+        GlassThemeManager.applyClasses(scaled);
         installGlobalButtonPress(scene);
-        animateSceneOpen(scene.getRoot());
+        installScaleShortcuts(scene);
+        animateSceneOpen(scaled.content);
+    }
+
+    public static void applySceneScale(Scene scene, double scale) {
+        if (scene != null && scene.getRoot() instanceof ScaledRootPane scaled) {
+            scaled.setScale(scale);
+        }
+    }
+
+    private static void installScaleShortcuts(Scene scene) {
+        if (Boolean.TRUE.equals(scene.getProperties().get(SCALE_SHORTCUT_KEY))) return;
+        scene.getProperties().put(SCALE_SHORTCUT_KEY, Boolean.TRUE);
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+            if (!e.isControlDown() || e.isAltDown()) return;
+            KeyCode code = e.getCode();
+            if (code == KeyCode.EQUALS || code == KeyCode.PLUS || code == KeyCode.ADD) {
+                GlassThemeManager.stepUiScale(GlassThemeManager.UI_SCALE_STEP);
+                e.consume();
+            } else if (code == KeyCode.MINUS || code == KeyCode.SUBTRACT) {
+                GlassThemeManager.stepUiScale(-GlassThemeManager.UI_SCALE_STEP);
+                e.consume();
+            } else if (code == KeyCode.DIGIT0 || code == KeyCode.NUMPAD0) {
+                GlassThemeManager.setUiScale(GlassThemeManager.DEFAULT_UI_SCALE);
+                e.consume();
+            }
+        });
     }
 
     private static void installGlobalButtonPress(Scene scene) {

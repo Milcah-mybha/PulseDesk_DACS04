@@ -94,9 +94,14 @@ public class MainWorkspaceView extends StackPane {
 
     private final Popup themePopup = new Popup();
     private final VBox themePopupBox = new VBox(10);
+    private final VBox popupScaleSection = new VBox(5);
+    private final Slider popupScaleSlider = new Slider(GlassThemeManager.MIN_UI_SCALE, GlassThemeManager.MAX_UI_SCALE, GlassThemeManager.DEFAULT_UI_SCALE);
+    private final Label popupScaleValueLbl = new Label("100%");
+    private boolean syncingScaleUi = false;
 
     private final java.util.function.Consumer<Boolean> imeListener = enabled -> Platform.runLater(this::syncImeButton);
     private final Runnable themeListener = () -> Platform.runLater(this::applyThemeState);
+    private final Runnable scaleListener = () -> Platform.runLater(this::syncPopupScaleControls);
 
     private final ChatPaneView chatPane;
     private final AiAssistantView aiView;
@@ -174,12 +179,14 @@ public class MainWorkspaceView extends StackPane {
         themePopup.setHideOnEscape(true);
         themePopupBox.getStyleClass().add("theme-popup-card");
         themePopupBox.setPrefWidth(320);
+        initPopupScaleSection();
         themePopup.getContent().setAll(themePopupBox);
 
         this.tcpListener = createTcpListener();
         tcpClient.addListener(tcpListener);
         VietnameseTelexIme.addEnabledListener(imeListener);
         GlassThemeManager.addListener(themeListener);
+        GlassThemeManager.addScaleListener(scaleListener);
         addEventFilter(KeyEvent.KEY_PRESSED, ev -> {
             if (ev.isAltDown() && !ev.isControlDown() && !ev.isMetaDown()) {
                 if (ev.getCode() == KeyCode.V) {
@@ -202,6 +209,7 @@ public class MainWorkspaceView extends StackPane {
         tcpClient.removeListener(tcpListener);
         VietnameseTelexIme.removeEnabledListener(imeListener);
         GlassThemeManager.removeListener(themeListener);
+        GlassThemeManager.removeScaleListener(scaleListener);
         themePopup.hide();
         settingsView.dispose();
     }
@@ -374,15 +382,62 @@ public class MainWorkspaceView extends StackPane {
         chatPane.applyThemeColors();
     }
 
+    private void initPopupScaleSection() {
+        popupScaleSection.getStyleClass().add("lg-subcard");
+        popupScaleSection.setPadding(new Insets(8, 10, 8, 10));
+
+        Label lbl = new Label("Tỷ lệ giao diện");
+        lbl.setStyle("-fx-font-size: 11.5px; -fx-font-weight: bold;");
+        lbl.getStyleClass().add("lg-text-primary");
+        popupScaleValueLbl.getStyleClass().add("chip-blue");
+        popupScaleValueLbl.setStyle("-fx-font-size: 10.5px; -fx-padding: 1 6;");
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+        Button resetBtn = new Button("100%");
+        resetBtn.getStyleClass().add("btn-ghost");
+        resetBtn.setStyle("-fx-font-size: 10.5px; -fx-padding: 2 7;");
+        resetBtn.setOnAction(e -> GlassThemeManager.setUiScale(GlassThemeManager.DEFAULT_UI_SCALE));
+
+        HBox row = new HBox(6, lbl, popupScaleValueLbl, sp, resetBtn);
+        row.setAlignment(Pos.CENTER_LEFT);
+
+        popupScaleSlider.getStyleClass().add("lg-scale-slider");
+        popupScaleSlider.setBlockIncrement(GlassThemeManager.UI_SCALE_STEP);
+        popupScaleSlider.valueProperty().addListener((obs, oldV, newV) -> {
+            if (syncingScaleUi || newV == null) return;
+            double snapped = GlassThemeManager.clampAndSnapScale(newV.doubleValue());
+            popupScaleValueLbl.setText(Math.round(snapped * 100.0) + "%");
+            GlassThemeManager.setUiScale(snapped);
+        });
+
+        popupScaleSection.getChildren().setAll(row, popupScaleSlider);
+        syncPopupScaleControls();
+    }
+
+    private void syncPopupScaleControls() {
+        double s = GlassThemeManager.getUiScale();
+        syncingScaleUi = true;
+        try {
+            popupScaleSlider.setValue(s);
+            popupScaleValueLbl.setText(Math.round(s * 100.0) + "%");
+        } finally {
+            syncingScaleUi = false;
+        }
+    }
+
     private void toggleThemePopup() {
         if (themePopup.isShowing()) {
             themePopup.hide();
             return;
         }
         renderThemePopupContent();
+        syncPopupScaleControls();
         var bounds = themePickerBtn.localToScreen(themePickerBtn.getBoundsInLocal());
         if (bounds != null) {
-            themePopup.show(themePickerBtn, bounds.getMinX(), bounds.getMinY() - 332);
+            themePopupBox.applyCss();
+            themePopupBox.layout();
+            double popupH = Math.max(390.0, themePopupBox.prefHeight(320.0));
+            themePopup.show(themePickerBtn, bounds.getMinX(), Math.max(8.0, bounds.getMinY() - popupH - 10.0));
             UiKit.animatePopupEnter(themePopupBox);
         }
     }
@@ -432,7 +487,7 @@ public class MainWorkspaceView extends StackPane {
         reduceCb.setStyle("-fx-font-size: 11.5px;");
         reduceCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceCb.isSelected()));
 
-        themePopupBox.getChildren().addAll(head, sub, grid, wpRow, reduceCb);
+        themePopupBox.getChildren().addAll(head, sub, grid, wpRow, popupScaleSection, reduceCb);
     }
 
     private VBox buildSwatchCard(GlassTheme t, boolean active) {

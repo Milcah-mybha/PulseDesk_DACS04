@@ -420,6 +420,39 @@
     -fx-effect: dropshadow(gaussian, -lg-accent-soft, 12, 0.18, 0, 2);
 }
 
+/* Liquid Glass UI Scale Slider */
+.lg-scale-slider .track {
+    -fx-background-color: -lg-seg-track;
+    -fx-background-radius: 999;
+    -fx-pref-height: 6;
+    -fx-border-color: -lg-hairline;
+    -fx-border-radius: 999;
+    -fx-border-width: 1;
+}
+.lg-scale-slider .thumb {
+    -fx-background-color: linear-gradient(to bottom right, -lg-accent, -lg-accent-2);
+    -fx-background-radius: 999;
+    -fx-pref-width: 16;
+    -fx-pref-height: 16;
+    -fx-border-color: rgba(255, 255, 255, 0.90);
+    -fx-border-radius: 999;
+    -fx-border-width: 1.5;
+    -fx-effect: dropshadow(gaussian, -lg-shadow, 8, 0.18, 0, 2);
+    -fx-cursor: hand;
+}
+.lg-scale-slider .thumb:hover {
+    -fx-scale-x: 1.12;
+    -fx-scale-y: 1.12;
+}
+.lg-scale-slider .thumb:pressed {
+    -fx-scale-x: 0.96;
+    -fx-scale-y: 0.96;
+}
+.lg-scale-slider .axis {
+    -fx-tick-label-fill: -lg-text-muted;
+    -fx-font-size: 10px;
+}
+
 /* Headings & Text */
 .title-lg {
     -fx-font-size: 22px;
