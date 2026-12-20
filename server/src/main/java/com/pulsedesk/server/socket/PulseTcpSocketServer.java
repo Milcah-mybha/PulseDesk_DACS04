@@ -117,6 +117,30 @@ public class PulseTcpSocketServer {
         this.spamDetectionService = spamDetectionService;
     }
 
+    public int getBoundPort() {
+        return serverSocket != null ? serverSocket.getLocalPort() : port;
+    }
+
+    private void persistSpamStateBestEffort(String conversationId, boolean isSpam, String reason, int score, String actor) {
+        if (conversationId == null || conversationId.isBlank()) return;
+        if (conversationRepository != null) {
+            try {
+                conversationRepository.findById(conversationId).ifPresent(conv -> {
+                    conv.setSpam(isSpam);
+                    conv.setSpamReason(isSpam ? reason : null);
+                    conv.setSpamScore(isSpam ? score : 0);
+                    conv.setSpamMarkedAt(isSpam ? java.time.Instant.now() : null);
+                    conv.setSpamMarkedBy(isSpam ? actor : null);
+                    conversationRepository.save(conv);
+                });
+            } catch (Exception ignored) {
+                // Không chặn luồng chính nếu SQLite tạm thời offline
+            }
+        } else if (databaseService != null) {
+            databaseService.persistSpamStateBestEffort(conversationId, isSpam, reason, score, actor);
+        }
+    }
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private ServerSocket serverSocket;
@@ -506,6 +530,9 @@ public class PulseTcpSocketServer {
             packet.put("onlyAdminsCanEditInfo", group.isOnlyAdminsCanEditInfo());
             packet.put("onlyAdminsCanAddMembers", group.isOnlyAdminsCanAddMembers());
             packet.put("pinnedMessageId", group.getPinnedMessageId() != null ? group.getPinnedMessageId() : "");
+            packet.put("spam", group.isSpam());
+            packet.put("spamReason", group.getSpamReason() != null ? group.getSpamReason() : "");
+            packet.put("spamScore", group.getSpamScore());
             packet.put("senderName", actorName != null && !actorName.isBlank() ? actorName : "Đồng nghiệp");
             packet.put("timestamp", System.currentTimeMillis());
             String payload = objectMapper.writeValueAsString(packet);
@@ -1240,6 +1267,11 @@ public class PulseTcpSocketServer {
             var spamCheck = getSpamDetectionService().evaluateIncomingMessage(convId, senderId, socketUserRole, text);
             if (spamCheck.blocked()) {
                 log.warn("🚫 Chặn tin nhắn Spam từ [{}] tại [{}]: {}", senderId, convId, spamCheck.reason());
+                SpamDetectionService.SpamRecord record = getSpamDetectionService().getSpamRecord(convId).orElse(null);
+                String markedBy = (record != null && record.markedBy() != null && !record.markedBy().isBlank())
+                        ? record.markedBy()
+                        : "SYSTEM_ANTI_SPAM";
+                persistSpamStateBestEffort(convId, true, spamCheck.reason(), spamCheck.spamScore(), markedBy);
                 Map<String, Object> spamBlocked = new HashMap<>();
                 spamBlocked.put("type", "SPAM_BLOCKED");
                 spamBlocked.put("code", spamCheck.code());
@@ -1250,7 +1282,9 @@ public class PulseTcpSocketServer {
                 spamBlocked.put("retryAfterSeconds", spamCheck.retryAfterSeconds());
                 spamBlocked.put("movedToSpam", spamCheck.conversationInSpam());
                 sendJson(spamBlocked);
-                getSpamDetectionService().getSpamRecord(convId).ifPresent(PulseTcpSocketServer.this::broadcastSpamStatus);
+                if (record != null) {
+                    PulseTcpSocketServer.this.broadcastSpamStatus(record);
+                }
                 return;
             }
 

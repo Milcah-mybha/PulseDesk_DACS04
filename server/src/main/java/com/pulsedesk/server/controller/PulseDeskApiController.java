@@ -1944,8 +1944,12 @@ public class PulseDeskApiController {
         var spamCheck = getSpamDetectionService().evaluateIncomingMessage(
                 conversationId, senderId, session.role(), moderatedContent);
         if (spamCheck.blocked()) {
-            persistSpamStateBestEffort(conversationId, true, spamCheck.reason(), spamCheck.spamScore(), "SYSTEM_ANTI_SPAM");
-            getSpamDetectionService().getSpamRecord(conversationId).ifPresent(tcpSocketServer::broadcastSpamStatus);
+            Optional<SpamDetectionService.SpamRecord> recOpt = getSpamDetectionService().getSpamRecord(conversationId);
+            String markedBy = recOpt.map(SpamDetectionService.SpamRecord::markedBy)
+                    .filter(s -> s != null && !s.isBlank())
+                    .orElse("SYSTEM_ANTI_SPAM");
+            persistSpamStateBestEffort(conversationId, true, spamCheck.reason(), spamCheck.spamScore(), markedBy);
+            recOpt.ifPresent(tcpSocketServer::broadcastSpamStatus);
             return CompletableFuture.completedFuture(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of(
                     "status", "FAILED",
                     "code", spamCheck.code(),

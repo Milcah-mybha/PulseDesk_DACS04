@@ -14,12 +14,14 @@ import java.util.regex.Pattern;
 
 /**
  * Dịch vụ chống Spam & tự động phân loại hội thoại vào Mục Spam (Full-stack Backend).
+ * Áp dụng bình đẳng cho mọi vai trò (CUSTOMER, STAFF, ADMIN) kiểu Zalo.
  * Phát hiện:
  *  1) Flood / gửi dồn dập (>= 5 tin trong 10 giây)
  *  2) Lặp cùng một nội dung (>= 3 tin giống hệt nhau trong 30 giây)
  *  3) Tin rác quảng cáo / cờ bạc / link spam / chuỗi ký tự lặp vô nghĩa (>= 15 ký tự giống nhau)
- * Khi phát hiện spam: chặn tin nhắn (SPAM_BLOCKED) và tự động đưa hội thoại vào Mục Spam
- * để không làm nhiễu danh sách Hội thoại CSKH chính. Nhân viên/Admin có thể đánh dấu hoặc khôi phục thủ công.
+ *  4) Phân loại ML TF-IDF (>= 0.80 độ tin cậy) khi microservice ML đang bật
+ * Khi phát hiện spam: chặn tin nhắn (SPAM_BLOCKED), cooldown 15 giây theo cặp (conversationId, senderId),
+ * và tự động đưa hội thoại vào Mục Spam. Người dùng có thể đánh dấu hoặc khôi phục thủ công.
  */
 @Service
 public class SpamDetectionService {
@@ -94,7 +96,7 @@ public class SpamDetectionService {
 
     /**
      * Đánh giá tin nhắn gửi đi có phải spam hay không.
-     * Chỉ áp dụng chống spam tự động cho Khách hàng (CUSTOMER) để không cản trở nhân viên CSKH.
+     * Áp dụng bình đẳng cho mọi vai trò (CUSTOMER, STAFF, ADMIN).
      */
     public SpamCheckResult evaluateIncomingMessage(
             String conversationId,
@@ -117,11 +119,6 @@ public class SpamDetectionService {
         }
         SpamRecord existingSpam = spamRegistry.get(conversationId);
         boolean alreadySpam = existingSpam != null && existingSpam.spam();
-
-        // Nhân viên / Quản trị không bị hệ thống chống spam tự động chặn
-        if (senderRole == UserRole.STAFF || senderRole == UserRole.ADMIN) {
-            return SpamCheckResult.clean(alreadySpam, existingSpam != null ? existingSpam.reason() : "");
-        }
 
         String trackerKey = conversationId + "::" + (senderId == null ? "anon" : senderId.trim().toLowerCase(Locale.ROOT));
 

@@ -409,6 +409,51 @@ class PulseDeskApiControllerSecurityTest {
     }
 
     @Test
+    void blocksAdminDuplicateSpamEquallyViaHttp() throws Exception {
+        String convId = "dm_admin1_pulsedesk_vn__staff1_pulsedesk_vn";
+        MessageDocument saved1 = new MessageDocument(convId, "admin1@pulsedesk.vn", "Quản Trị 1", SenderType.ADMIN, "hehe", null);
+        saved1.setId("msg_dup_1");
+        MessageDocument saved2 = new MessageDocument(convId, "admin1@pulsedesk.vn", "Quản Trị 1", SenderType.ADMIN, "hehe", null);
+        saved2.setId("msg_dup_2");
+        when(databaseService.saveIncomingMessageAsync(
+                eq("msg_dup_1"), eq(convId), eq("admin1@pulsedesk.vn"), eq("Quản Trị 1"),
+                eq(SenderType.ADMIN), eq("hehe"), any()))
+                .thenReturn(CompletableFuture.completedFuture(saved1));
+        when(databaseService.saveIncomingMessageAsync(
+                eq("msg_dup_2"), eq(convId), eq("admin1@pulsedesk.vn"), eq("Quản Trị 1"),
+                eq(SenderType.ADMIN), eq("hehe"), any()))
+                .thenReturn(CompletableFuture.completedFuture(saved2));
+
+        for (int i = 1; i <= 2; i++) {
+            MvcResult okAsync = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"id\":\"msg_dup_" + i + "\",\"content\":\"hehe\"}"))
+                    .andExpect(request().asyncStarted())
+                    .andReturn();
+            mockMvc.perform(asyncDispatch(okAsync))
+                    .andExpect(status().isOk());
+        }
+
+        MvcResult blockedAsync = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"msg_dup_3\",\"content\":\"hehe\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        mockMvc.perform(asyncDispatch(blockedAsync))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("SPAM_BLOCKED"))
+                .andExpect(jsonPath("$.movedToSpam").value(true));
+
+        verify(databaseService, times(2)).saveIncomingMessageAsync(
+                any(), eq(convId), eq("admin1@pulsedesk.vn"), eq("Quản Trị 1"),
+                eq(SenderType.ADMIN), eq("hehe"), any());
+        verify(databaseService, never()).saveIncomingMessageAsync(
+                eq("msg_dup_3"), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void enforcesAdminOnlyInvoiceIssueAndAiExtractionWorkflow() throws Exception {
         String convId = "support_cust1_gmail_com";
 

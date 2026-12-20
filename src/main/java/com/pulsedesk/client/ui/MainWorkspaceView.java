@@ -448,11 +448,18 @@ public class MainWorkspaceView extends StackPane {
                 String otherKey = u.canonicalKey();
                 if (otherKey.equalsIgnoreCase(session.canonicalKey())) continue;
                 String dmId = buildDirectId(session.canonicalKey(), otherKey);
-                merged.putIfAbsent(dmId, new ConversationItem(
-                        dmId, u.bestDisplayName(), buildUserSubtitle(u),
-                        otherKey, u.bestDisplayName(), false, "", List.of(session.canonicalKey(), otherKey),
-                        "Trò chuyện riêng", false, "", 0, 0, "Bắt đầu trao đổi riêng", "", null
-                ));
+                if (!merged.containsKey(dmId)) {
+                    ConversationItem dm = new ConversationItem(
+                            dmId, u.bestDisplayName(), buildUserSubtitle(u),
+                            otherKey, u.bestDisplayName(), false, "", List.of(session.canonicalKey(), otherKey),
+                            "Trò chuyện riêng", false, "", 0, 0, "Bắt đầu trao đổi riêng", "", null
+                    );
+                    if (spamMap.containsKey(dmId)) {
+                        var s = spamMap.get(dmId);
+                        dm = dm.withSpam(s.spam(), s.reason(), s.spamScore());
+                    }
+                    merged.put(dmId, dm);
+                }
             }
 
             for (ConversationItem g : syncedGroups) {
@@ -979,6 +986,17 @@ public class MainWorkspaceView extends StackPane {
             public void onSpamStatusUpdated(String conversationId, boolean spam, String reason, int score) {
                 Platform.runLater(() -> {
                     chatPane.updateSpamStatus(conversationId, spam, reason, score);
+                    boolean updatedList = false;
+                    for (int i = 0; i < allConversations.size(); i++) {
+                        ConversationItem c = allConversations.get(i);
+                        if (c.id().equals(conversationId)) {
+                            allConversations.set(i, c.withSpam(spam, reason, score));
+                            updatedList = true;
+                        }
+                    }
+                    if (updatedList) {
+                        applyFilter();
+                    }
                     refreshData();
                 });
             }
@@ -998,17 +1016,25 @@ public class MainWorkspaceView extends StackPane {
 
             @Override
             public void onModerationBlocked(String conversationId, String messageId, String message, String politeSuggestion) {
-                Platform.runLater(() -> chatPane.showTransientError(message + (politeSuggestion == null || politeSuggestion.isBlank() ? "" : " • Gợi ý: " + politeSuggestion)));
+                Platform.runLater(() -> {
+                    chatPane.rejectOptimisticMessage(conversationId, messageId);
+                    chatPane.showTransientError(message + (politeSuggestion == null || politeSuggestion.isBlank() ? "" : " • Gợi ý: " + politeSuggestion));
+                });
             }
 
             @Override
             public void onSpamBlocked(String conversationId, String messageId, String message) {
-                Platform.runLater(() -> chatPane.showTransientError(message));
+                Platform.runLater(() -> {
+                    chatPane.rejectOptimisticMessage(conversationId, messageId);
+                    chatPane.showTransientError(message);
+                    refreshData();
+                });
             }
 
             @Override
             public void onLockViolation(String conversationId, String messageId, String message, SupportLockDto lock) {
                 Platform.runLater(() -> {
+                    chatPane.rejectOptimisticMessage(conversationId, messageId);
                     if (lock != null) chatPane.updateConversationLock(lock);
                     chatPane.showTransientError(message);
                 });
@@ -1016,7 +1042,10 @@ public class MainWorkspaceView extends StackPane {
 
             @Override
             public void onSecurityError(String conversationId, String messageId, String message) {
-                Platform.runLater(() -> chatPane.showTransientError(message));
+                Platform.runLater(() -> {
+                    chatPane.rejectOptimisticMessage(conversationId, messageId);
+                    chatPane.showTransientError(message);
+                });
             }
         };
     }
