@@ -78,7 +78,7 @@ public class PulseDeskServerApplication {
         return args -> {
             databaseService.seedInitialDataIfEmptyAsync();
             try {
-                spamDetectionService.hydrateFromConversations(conversationRepository.findAll());
+                spamDetectionService.hydrateFromUserSpamRows(conversationRepository.findAllUserSpams());
             } catch (Exception ignored) {
                 // Fallback nếu SQLite chưa sẵn sàng
             }

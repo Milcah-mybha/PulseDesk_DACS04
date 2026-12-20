@@ -494,6 +494,31 @@ public class DatabaseService {
         }
     }
 
+    public void upsertUserSpamBestEffort(
+            String ownerKey,
+            String conversationId,
+            String reason,
+            int score,
+            long markedAtEpochMs,
+            String actor
+    ) {
+        if (ownerKey == null || ownerKey.isBlank() || conversationId == null || conversationId.isBlank()) return;
+        try {
+            conversationRepository.upsertUserSpam(ownerKey, conversationId, reason, score, markedAtEpochMs, actor);
+        } catch (Exception ignored) {
+            // Không chặn luồng chính nếu SQLite tạm thời offline
+        }
+    }
+
+    public void deleteUserSpamBestEffort(String ownerKey, String conversationId) {
+        if (ownerKey == null || ownerKey.isBlank() || conversationId == null || conversationId.isBlank()) return;
+        try {
+            conversationRepository.deleteUserSpam(ownerKey, conversationId);
+        } catch (Exception ignored) {
+            // Không chặn luồng chính nếu SQLite tạm thời offline
+        }
+    }
+
     public CompletableFuture<List<KnowledgeBaseDocument>> findKnowledgeContextAsync(String queryText) {
         return searchKnowledgeBaseAsync(queryText, 5);
     }

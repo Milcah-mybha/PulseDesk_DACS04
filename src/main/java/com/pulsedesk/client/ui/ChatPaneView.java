@@ -835,7 +835,7 @@ public class ChatPaneView extends BorderPane {
         headerActions.getChildren().add(moreBtn);
 
         if (conv.spam()) {
-            spamBannerText.setText("Hội thoại đang nằm trong Mục Spam"
+            spamBannerText.setText("Hội thoại đang nằm trong Mục Spam của bạn"
                     + (conv.spamReason().isBlank() ? "" : " — Lý do: " + conv.spamReason()));
             setVisibleManaged(spamBanner, true);
         } else {
@@ -2253,7 +2253,7 @@ public class ChatPaneView extends BorderPane {
                         TextInputDialog dlg = new TextInputDialog("Đánh dấu thủ công");
                         dlg.initOwner(ownerStage);
                         dlg.setTitle("Đánh dấu là Spam");
-                        dlg.setHeaderText("Đưa hội thoại \"" + conv.title() + "\" vào Mục Spam");
+                        dlg.setHeaderText("Đưa hội thoại \"" + conv.title() + "\" vào Mục Spam của bạn (chỉ ẩn trên tài khoản của bạn)");
                         dlg.setContentText("Lý do (tùy chọn):");
                         dlg.showAndWait().ifPresent(reason -> toggleSpam(true, reason.trim()));
                     }

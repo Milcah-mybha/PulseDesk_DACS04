@@ -657,9 +657,13 @@ public class PulseDeskApiController {
         ApiSessionManager.ApiSession session = sessionOpt.get();
         if (staffId != null && !staffId.isBlank() && isStaffOrAdmin(session)) {
             return databaseService.getStaffConversationsAsync(staffId)
-                    .<ResponseEntity<?>>handle((list, ex) -> ex != null
-                            ? ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(List.<ConversationDocument>of())
-                            : ResponseEntity.ok(list));
+                    .<ResponseEntity<?>>handle((list, ex) -> {
+                        if (ex != null) {
+                            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(List.<ConversationDocument>of());
+                        }
+                        applyViewerSpamProjection(list, session);
+                        return ResponseEntity.ok(list);
+                    });
         }
         return CompletableFuture.supplyAsync(() -> {
             try {
@@ -672,6 +676,7 @@ public class PulseDeskApiController {
                             return true;
                         })
                         .toList();
+                applyViewerSpamProjection(filtered, session);
                 return ResponseEntity.ok(filtered);
             } catch (Exception ex) {
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(List.<ConversationDocument>of());
@@ -1941,15 +1946,16 @@ public class PulseDeskApiController {
         }
         String moderatedContent = moderation.processedContent();
 
+        Set<String> senderKeys = resolveViewerKeys(session);
         var spamCheck = getSpamDetectionService().evaluateIncomingMessage(
-                conversationId, senderId, session.role(), moderatedContent);
+                conversationId, senderId, senderKeys, session.role(), moderatedContent);
         if (spamCheck.blocked()) {
-            Optional<SpamDetectionService.SpamRecord> recOpt = getSpamDetectionService().getSpamRecord(conversationId);
-            String markedBy = recOpt.map(SpamDetectionService.SpamRecord::markedBy)
-                    .filter(s -> s != null && !s.isBlank())
-                    .orElse("SYSTEM_ANTI_SPAM");
-            persistSpamStateBestEffort(conversationId, true, spamCheck.reason(), spamCheck.spamScore(), markedBy);
-            recOpt.ifPresent(tcpSocketServer::broadcastSpamStatus);
+            for (String ownerKey : spamCheck.recipientSpamOwnerKeys()) {
+                getSpamDetectionService().getSpamRecordForOwner(ownerKey, conversationId).ifPresent(rec -> {
+                    persistUserSpamBestEffort(rec);
+                    tcpSocketServer.broadcastSpamStatus(rec);
+                });
+            }
             return CompletableFuture.completedFuture(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of(
                     "status", "FAILED",
                     "code", spamCheck.code(),
@@ -3101,13 +3107,9 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
-        try {
-            List<ConversationDocument> allConvs = conversationRepository.findAll();
-            getSpamDetectionService().hydrateFromConversations(allConvs);
-        } catch (Exception ignored) {
-            // Fallback dùng bộ nhớ trong trường hợp SQLite chưa sẵn sàng
-        }
-        List<Map<String, Object>> items = getSpamDetectionService().getAllSpamRecords().stream()
+        hydrateUserSpamsBestEffort();
+        Set<String> viewerKeys = resolveViewerKeys(session);
+        List<Map<String, Object>> items = getSpamDetectionService().getSpamRecordsForViewer(viewerKeys, session.role()).stream()
                 .filter(r -> canAccessConversationWithGroupCheck(session, r.conversationId()))
                 .map(SpamDetectionService.SpamRecord::toMap)
                 .toList();
@@ -3132,9 +3134,10 @@ public class PulseDeskApiController {
             return forbiddenResponse("Bạn không có quyền truy cập hội thoại này.");
         }
         String reason = body != null ? body.getOrDefault("reason", "").trim() : "";
-        var record = getSpamDetectionService().markConversationSpam(
-                conversationId, reason, session.preferredDisplayName());
-        persistSpamStateBestEffort(conversationId, true, record.reason(), record.spamScore(), record.markedBy());
+        String ownerKey = resolveManualSpamOwnerKey(session, conversationId);
+        var record = getSpamDetectionService().markConversationSpamForUser(
+                ownerKey, conversationId, reason, session.preferredDisplayName());
+        persistUserSpamBestEffort(record);
         tcpSocketServer.broadcastSpamStatus(record);
         return ResponseEntity.ok(Map.of(
                 "status", "SUCCESS",
@@ -3154,9 +3157,11 @@ public class PulseDeskApiController {
         if (!canAccessConversationWithGroupCheck(session, conversationId)) {
             return forbiddenResponse("Bạn không có quyền truy cập hội thoại này.");
         }
-        var record = getSpamDetectionService().unmarkConversationSpam(
-                conversationId, session.preferredDisplayName());
-        persistSpamStateBestEffort(conversationId, false, "", 0, record.markedBy());
+        String ownerKey = resolveManualSpamOwnerKey(session, conversationId);
+        Set<String> actorKeys = resolveViewerKeys(session);
+        var record = getSpamDetectionService().unmarkConversationSpamForUser(
+                ownerKey, actorKeys, conversationId, session.preferredDisplayName());
+        deleteUserSpamBestEffort(ownerKey, actorKeys, conversationId);
         tcpSocketServer.broadcastSpamStatus(record);
         return ResponseEntity.ok(Map.of(
                 "status", "SUCCESS",
@@ -3164,17 +3169,88 @@ public class PulseDeskApiController {
         ));
     }
 
-    private void persistSpamStateBestEffort(String conversationId, boolean isSpam, String reason, int score, String actor) {
+    private Set<String> resolveViewerKeys(ApiSessionManager.ApiSession session) {
+        Set<String> keys = new LinkedHashSet<>(ApiSessionManager.candidateAccountKeys(
+                session.email(), session.staffId(), session.userId()));
+        String preferred = session.preferredSenderId();
+        if (preferred != null && !preferred.isBlank()) {
+            keys.add(ApiSessionManager.normalizeAccountKey(preferred));
+        }
+        return keys;
+    }
+
+    private String resolveManualSpamOwnerKey(ApiSessionManager.ApiSession session, String conversationId) {
+        if (conversationId != null && conversationId.trim().startsWith("support_") && isStaffOrAdmin(session)) {
+            return SpamDetectionService.SCOPE_SUPPORT_STAFF;
+        }
+        return ApiSessionManager.normalizeAccountKey(session.preferredSenderId());
+    }
+
+    private void hydrateUserSpamsBestEffort() {
+        try {
+            List<ConversationRepository.UserSpamRow> rows = conversationRepository.findAllUserSpams();
+            if (rows != null) {
+                getSpamDetectionService().hydrateFromUserSpamRows(rows);
+            }
+        } catch (Exception ignored) {
+            // Fallback dùng bộ nhớ trong trường hợp SQLite chưa sẵn sàng
+        }
+    }
+
+    private void applyViewerSpamProjection(List<ConversationDocument> list, ApiSessionManager.ApiSession session) {
+        if (list == null || list.isEmpty() || session == null) return;
+        hydrateUserSpamsBestEffort();
+        Set<String> viewerKeys = resolveViewerKeys(session);
+        for (ConversationDocument conv : list) {
+            if (conv == null || conv.getId() == null) continue;
+            var recOpt = getSpamDetectionService().getSpamRecordForViewer(conv.getId(), viewerKeys, session.role());
+            if (recOpt.isPresent()) {
+                var rec = recOpt.get();
+                conv.setSpam(true);
+                conv.setSpamReason(rec.reason());
+                conv.setSpamScore(rec.spamScore());
+                conv.setSpamMarkedAt(java.time.Instant.ofEpochMilli(rec.markedAtEpochMs()));
+                conv.setSpamMarkedBy(rec.markedBy());
+            } else {
+                conv.setSpam(false);
+                conv.setSpamReason(null);
+                conv.setSpamScore(0);
+                conv.setSpamMarkedAt(null);
+                conv.setSpamMarkedBy(null);
+            }
+        }
+    }
+
+    private void persistUserSpamBestEffort(SpamDetectionService.SpamRecord record) {
+        if (record == null || record.ownerKey() == null || record.ownerKey().isBlank()
+                || record.conversationId() == null || record.conversationId().isBlank()) return;
+        try {
+            conversationRepository.upsertUserSpam(
+                    record.ownerKey(),
+                    record.conversationId(),
+                    record.reason(),
+                    record.spamScore(),
+                    record.markedAtEpochMs(),
+                    record.markedBy()
+            );
+        } catch (Exception ignored) {
+            // Không chặn luồng chính nếu SQLite tạm thời offline
+        }
+    }
+
+    private void deleteUserSpamBestEffort(String ownerKey, Set<String> actorKeys, String conversationId) {
         if (conversationId == null || conversationId.isBlank()) return;
         try {
-            conversationRepository.findById(conversationId).ifPresent(conv -> {
-                conv.setSpam(isSpam);
-                conv.setSpamReason(isSpam ? reason : null);
-                conv.setSpamScore(isSpam ? score : 0);
-                conv.setSpamMarkedAt(isSpam ? java.time.Instant.now() : null);
-                conv.setSpamMarkedBy(isSpam ? actor : null);
-                conversationRepository.save(conv);
-            });
+            if (ownerKey != null && !ownerKey.isBlank()) {
+                conversationRepository.deleteUserSpam(ownerKey, conversationId);
+            }
+            if (actorKeys != null) {
+                for (String k : actorKeys) {
+                    if (k != null && !k.isBlank()) {
+                        conversationRepository.deleteUserSpam(k, conversationId);
+                    }
+                }
+            }
         } catch (Exception ignored) {
             // Không chặn luồng chính nếu SQLite tạm thời offline
         }

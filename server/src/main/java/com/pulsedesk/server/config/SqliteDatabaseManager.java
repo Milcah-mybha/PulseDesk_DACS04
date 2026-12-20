@@ -198,6 +198,21 @@ public class SqliteDatabaseManager {
                 """);
 
                 st.execute("""
+                    CREATE TABLE IF NOT EXISTS user_spam_conversations (
+                        owner_key TEXT NOT NULL,
+                        conversation_id TEXT NOT NULL,
+                        spam INTEGER NOT NULL DEFAULT 1,
+                        reason TEXT,
+                        spam_score INTEGER NOT NULL DEFAULT 0,
+                        marked_at INTEGER,
+                        marked_by TEXT,
+                        PRIMARY KEY (owner_key, conversation_id)
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_user_spam_owner ON user_spam_conversations(owner_key);");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_user_spam_conv ON user_spam_conversations(conversation_id);");
+
+                st.execute("""
                     CREATE TABLE IF NOT EXISTS messages (
                         id TEXT PRIMARY KEY,
                         conversation_id TEXT NOT NULL,

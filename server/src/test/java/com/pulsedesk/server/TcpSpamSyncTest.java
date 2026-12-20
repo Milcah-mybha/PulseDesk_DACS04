@@ -28,9 +28,11 @@ import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -40,29 +42,23 @@ class TcpSpamSyncTest {
     @TempDir
     Path tempDir;
 
-    @Test
-    void tcpPathBlocksAdminDuplicateSpamAndPersistsFlagToSqlite() throws Exception {
-        SqliteDatabaseManager db = new SqliteDatabaseManager(tempDir.resolve("tcp_spam_sync.db").toString());
+    private record TestEnv(
+            ConversationRepository convRepo,
+            MessageRepository msgRepo,
+            ApiSessionManager sessionManager,
+            SpamDetectionService spamService,
+            PulseTcpSocketServer tcpServer
+    ) {}
+
+    private TestEnv startTestServer(String dbName) throws Exception {
+        SqliteDatabaseManager db = new SqliteDatabaseManager(tempDir.resolve(dbName).toString());
         UserRepository userRepo = new UserRepository(db);
         ConversationRepository convRepo = new ConversationRepository(db);
         MessageRepository msgRepo = new MessageRepository(db);
         KnowledgeBaseRepository kbRepo = new KnowledgeBaseRepository(db);
         DatabaseService dbService = new DatabaseService(db, userRepo, convRepo, msgRepo, kbRepo, new BCryptPasswordEncoder(10));
 
-        ConversationDocument group = new ConversationDocument();
-        group.setId("grp_tcp_spam_test");
-        group.setCustomerName("Nhóm Test Spam TCP");
-        group.setGroup(true);
-        group.setGroupCode("999001");
-        group.setOwnerId("admin_minh@pulsedesk.vn");
-        group.setMemberIds(List.of("admin_minh@pulsedesk.vn", "staff_lan@pulsedesk.vn"));
-        convRepo.save(group);
-
         ApiSessionManager sessionManager = new ApiSessionManager();
-        String adminToken = sessionManager.issueSession(
-                "uid_admin_minh", "admin_minh@pulsedesk.vn", "admin_minh", "Trần Minh Quân", UserRole.ADMIN
-        ).token();
-
         SpamDetectionService spamService = new SpamDetectionService();
         PulseTcpSocketServer tcpServer = new PulseTcpSocketServer(
                 dbService,
@@ -76,116 +72,182 @@ class TcpSpamSyncTest {
         tcpServer.setConversationRepository(convRepo);
         tcpServer.setApiSessionManager(sessionManager);
         tcpServer.setSpamDetectionService(spamService);
-
         tcpServer.startServer();
-        try {
-            long deadline = System.currentTimeMillis() + 5000L;
-            while (tcpServer.getBoundPort() <= 0 && System.currentTimeMillis() < deadline) {
-                Thread.sleep(25L);
-            }
-            int port = tcpServer.getBoundPort();
-            assertTrue(port > 0, "TCP test server should bind an ephemeral port");
 
-            try (Socket socket = new Socket("127.0.0.1", port);
+        long deadline = System.currentTimeMillis() + 5000L;
+        while (tcpServer.getBoundPort() <= 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25L);
+        }
+        assertTrue(tcpServer.getBoundPort() > 0, "TCP test server should bind an ephemeral port");
+        return new TestEnv(convRepo, msgRepo, sessionManager, spamService, tcpServer);
+    }
+
+    @Test
+    void tcpGroupSpamBlocksSenderOnlyWithoutMovingGroupToSpam() throws Exception {
+        TestEnv env = startTestServer("tcp_group_spam.db");
+        try {
+            ConversationDocument group = new ConversationDocument();
+            group.setId("grp_tcp_spam_test");
+            group.setCustomerName("Nhóm Test Spam TCP");
+            group.setGroup(true);
+            group.setGroupCode("999001");
+            group.setOwnerId("admin_minh@pulsedesk.vn");
+            group.setMemberIds(List.of("admin_minh@pulsedesk.vn", "staff_lan@pulsedesk.vn"));
+            env.convRepo().save(group);
+
+            String adminToken = env.sessionManager().issueSession(
+                    "uid_admin_minh", "admin_minh@pulsedesk.vn", "admin_minh", "Trần Minh Quân", UserRole.ADMIN
+            ).token();
+
+            try (Socket socket = new Socket("127.0.0.1", env.tcpServer().getBoundPort());
                  BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
                  BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))) {
                 socket.setSoTimeout(5000);
+                assertEquals("SYSTEM", new JSONObject(reader.readLine()).optString("type"));
 
-                // Read welcome packet
-                JSONObject welcome = new JSONObject(reader.readLine());
-                assertEquals("SYSTEM", welcome.optString("type"));
+                sendPacket(writer, new JSONObject().put("action", "AUTH_TOKEN").put("token", adminToken));
+                assertNotNull(readUntilType(reader, "AUTH_TOKEN_OK"));
 
-                // Authenticate as ADMIN via AUTH_TOKEN
-                writer.write(new JSONObject()
-                        .put("action", "AUTH_TOKEN")
-                        .put("token", adminToken)
-                        .toString());
-                writer.newLine();
-                writer.flush();
-                JSONObject authOk = readUntilType(reader, "AUTH_TOKEN_OK");
-                assertNotNull(authOk, "Expected AUTH_TOKEN_OK packet");
-
-                // Send 2 identical messages -> allowed & persisted (sender does not receive CHAT_MESSAGE echo)
                 for (int i = 1; i <= 2; i++) {
                     String expectedId = "msg_" + i;
-                    writer.write(new JSONObject()
+                    sendPacket(writer, new JSONObject()
                             .put("action", "CHAT_SEND")
                             .put("id", expectedId)
                             .put("conversationId", "grp_tcp_spam_test")
                             .put("senderName", "Trần Minh Quân")
-                            .put("message", "hehe")
-                            .toString());
-                    writer.newLine();
-                    writer.flush();
-                    long saveDeadline = System.currentTimeMillis() + 5000L;
-                    while (msgRepo.findByConversationIdOrderByTimestampAsc("grp_tcp_spam_test").stream()
-                            .noneMatch(m -> expectedId.equals(m.getId()))
-                            && System.currentTimeMillis() < saveDeadline) {
-                        Thread.sleep(25L);
-                    }
-                    assertTrue(msgRepo.findByConversationIdOrderByTimestampAsc("grp_tcp_spam_test").stream()
-                            .anyMatch(m -> expectedId.equals(m.getId())),
-                            "Expected message " + expectedId + " to be persisted in SQLite");
+                            .put("message", "hehe"));
+                    waitForSavedMessage(env.msgRepo(), "grp_tcp_spam_test", expectedId);
                 }
 
-                // Send 3rd identical message -> blocked + SPAM_STATUS_UPDATE + persisted in SQLite
-                writer.write(new JSONObject()
+                sendPacket(writer, new JSONObject()
                         .put("action", "CHAT_SEND")
                         .put("id", "msg_3")
                         .put("conversationId", "grp_tcp_spam_test")
                         .put("senderName", "Trần Minh Quân")
-                        .put("message", "hehe")
-                        .toString());
-                writer.newLine();
-                writer.flush();
+                        .put("message", "hehe"));
 
-                JSONObject spamBlocked = null;
-                JSONObject spamStatus = null;
-                for (int i = 0; i < 6 && (spamBlocked == null || spamStatus == null); i++) {
-                    String line = reader.readLine();
-                    assertNotNull(line, "Unexpected EOF waiting for SPAM_BLOCKED and SPAM_STATUS_UPDATE");
-                    JSONObject obj = new JSONObject(line);
-                    String type = obj.optString("type");
-                    if ("SPAM_BLOCKED".equals(type)) {
-                        spamBlocked = obj;
-                    } else if ("SPAM_STATUS_UPDATE".equals(type)) {
-                        spamStatus = obj;
-                    }
-                }
-
-                assertNotNull(spamBlocked, "Expected SPAM_BLOCKED packet on 3rd identical message");
+                JSONObject spamBlocked = readUntilType(reader, "SPAM_BLOCKED");
+                assertNotNull(spamBlocked, "Expected SPAM_BLOCKED on 3rd identical message");
                 assertEquals("grp_tcp_spam_test", spamBlocked.optString("conversationId"));
                 assertEquals("msg_3", spamBlocked.optString("messageId"));
-                assertTrue(spamBlocked.optBoolean("movedToSpam"));
+                assertFalse(spamBlocked.optBoolean("movedToSpam"),
+                        "Group chat must NEVER be auto-moved to Spam when 1 member spams");
 
-                assertNotNull(spamStatus, "Expected SPAM_STATUS_UPDATE packet");
-                assertEquals("grp_tcp_spam_test", spamStatus.optString("conversationId"));
-                assertTrue(spamStatus.optBoolean("spam"));
+                socket.setSoTimeout(300);
+                assertNull(tryReadType(reader, "SPAM_STATUS_UPDATE"),
+                        "Sender must NOT receive SPAM_STATUS_UPDATE for a group chat");
             }
 
-            ConversationDocument persisted = convRepo.findById("grp_tcp_spam_test").orElseThrow();
-            assertTrue(persisted.isSpam(), "SQLite conversation must persist spam=1 on TCP path");
-            assertNotNull(persisted.getSpamReason());
-            assertFalse(persisted.getSpamReason().isBlank());
-            assertTrue(persisted.getSpamScore() > 0);
-            assertNotNull(persisted.getSpamMarkedAt());
-            assertEquals("SYSTEM_ANTI_SPAM", persisted.getSpamMarkedBy());
-
-            List<MessageDocument> savedMessages = msgRepo.findByConversationIdOrderByTimestampAsc("grp_tcp_spam_test");
-            assertEquals(2, savedMessages.size(), "Blocked 3rd message must NOT be saved in SQLite");
+            assertTrue(env.convRepo().findAllUserSpams().isEmpty(),
+                    "user_spam_conversations must stay empty on group auto-spam");
+            List<MessageDocument> savedMessages = env.msgRepo().findByConversationIdOrderByTimestampAsc("grp_tcp_spam_test");
             assertEquals(List.of("msg_1", "msg_2"), savedMessages.stream().map(MessageDocument::getId).toList());
-
-            SpamDetectionService restartedService = new SpamDetectionService();
-            restartedService.hydrateFromConversations(convRepo.findAll());
-            assertTrue(restartedService.isConversationSpam("grp_tcp_spam_test"),
-                    "Fresh SpamDetectionService hydrated from SQLite must know conversation is spam");
         } finally {
-            tcpServer.stopServer();
+            env.tcpServer().stopServer();
         }
     }
 
+    @Test
+    void tcpDmSpamBlocksSenderAndMovesOnlyRecipientToSpamInSqlite() throws Exception {
+        TestEnv env = startTestServer("tcp_dm_spam.db");
+        try {
+            String dmId = "dm_admin_minh_pulsedesk_vn__staff_lan_pulsedesk_vn";
+            String adminToken = env.sessionManager().issueSession(
+                    "uid_admin_minh", "admin_minh@pulsedesk.vn", "admin_minh", "Trần Minh Quân", UserRole.ADMIN
+            ).token();
+            String staffToken = env.sessionManager().issueSession(
+                    "uid_staff_lan", "staff_lan@pulsedesk.vn", "staff_lan", "Nguyễn Lan", UserRole.STAFF
+            ).token();
+
+            try (Socket adminSocket = new Socket("127.0.0.1", env.tcpServer().getBoundPort());
+                 BufferedReader adminReader = new BufferedReader(new InputStreamReader(adminSocket.getInputStream(), StandardCharsets.UTF_8));
+                 BufferedWriter adminWriter = new BufferedWriter(new OutputStreamWriter(adminSocket.getOutputStream(), StandardCharsets.UTF_8));
+                 Socket staffSocket = new Socket("127.0.0.1", env.tcpServer().getBoundPort());
+                 BufferedReader staffReader = new BufferedReader(new InputStreamReader(staffSocket.getInputStream(), StandardCharsets.UTF_8));
+                 BufferedWriter staffWriter = new BufferedWriter(new OutputStreamWriter(staffSocket.getOutputStream(), StandardCharsets.UTF_8))) {
+
+                adminSocket.setSoTimeout(5000);
+                staffSocket.setSoTimeout(5000);
+                assertEquals("SYSTEM", new JSONObject(adminReader.readLine()).optString("type"));
+                assertEquals("SYSTEM", new JSONObject(staffReader.readLine()).optString("type"));
+
+                sendPacket(adminWriter, new JSONObject().put("action", "AUTH_TOKEN").put("token", adminToken));
+                assertNotNull(readUntilType(adminReader, "AUTH_TOKEN_OK"));
+
+                sendPacket(staffWriter, new JSONObject().put("action", "AUTH_TOKEN").put("token", staffToken));
+                assertNotNull(readUntilType(staffReader, "AUTH_TOKEN_OK"));
+
+                for (int i = 1; i <= 2; i++) {
+                    String expectedId = "dm_msg_" + i;
+                    sendPacket(adminWriter, new JSONObject()
+                            .put("action", "CHAT_SEND")
+                            .put("id", expectedId)
+                            .put("conversationId", dmId)
+                            .put("senderName", "Trần Minh Quân")
+                            .put("message", "hehe"));
+                    waitForSavedMessage(env.msgRepo(), dmId, expectedId);
+                }
+
+                sendPacket(adminWriter, new JSONObject()
+                        .put("action", "CHAT_SEND")
+                        .put("id", "dm_msg_3")
+                        .put("conversationId", dmId)
+                        .put("senderName", "Trần Minh Quân")
+                        .put("message", "hehe"));
+
+                JSONObject spamBlocked = readUntilType(adminReader, "SPAM_BLOCKED");
+                assertNotNull(spamBlocked, "Expected SPAM_BLOCKED for ADMIN sender");
+                assertEquals(dmId, spamBlocked.optString("conversationId"));
+                assertEquals("dm_msg_3", spamBlocked.optString("messageId"));
+                assertTrue(spamBlocked.optBoolean("movedToSpam"));
+
+                adminSocket.setSoTimeout(300);
+                assertNull(tryReadType(adminReader, "SPAM_STATUS_UPDATE"),
+                        "Sender must NEVER receive SPAM_STATUS_UPDATE pushing recipient into sender's Spam tab");
+
+                JSONObject staffSpamStatus = readUntilType(staffReader, "SPAM_STATUS_UPDATE");
+                assertNotNull(staffSpamStatus, "Recipient STAFF must receive SPAM_STATUS_UPDATE");
+                assertEquals(dmId, staffSpamStatus.optString("conversationId"));
+                assertTrue(staffSpamStatus.optBoolean("spam"));
+            }
+
+            List<ConversationRepository.UserSpamRow> rows = env.convRepo().findAllUserSpams();
+            assertEquals(1, rows.size(), "Only the recipient should have a Spam row persisted");
+            ConversationRepository.UserSpamRow row = rows.get(0);
+            assertEquals("staff_lan_pulsedesk_vn", row.ownerKey());
+            assertEquals(dmId, row.conversationId());
+            assertTrue(row.spam());
+            assertEquals("SYSTEM_ANTI_SPAM", row.markedBy());
+
+            SpamDetectionService restartedService = new SpamDetectionService();
+            restartedService.hydrateFromUserSpamRows(rows);
+            assertTrue(restartedService.isConversationSpamForViewer(dmId, Set.of("staff_lan_pulsedesk_vn"), UserRole.STAFF));
+            assertFalse(restartedService.isConversationSpamForViewer(dmId, Set.of("admin_minh_pulsedesk_vn"), UserRole.ADMIN));
+        } finally {
+            env.tcpServer().stopServer();
+        }
+    }
+
+    private static void sendPacket(BufferedWriter writer, JSONObject packet) throws Exception {
+        writer.write(packet.toString());
+        writer.newLine();
+        writer.flush();
+    }
+
+    private static void waitForSavedMessage(MessageRepository msgRepo, String convId, String expectedId) throws Exception {
+        long saveDeadline = System.currentTimeMillis() + 5000L;
+        while (msgRepo.findByConversationIdOrderByTimestampAsc(convId).stream()
+                .noneMatch(m -> expectedId.equals(m.getId()))
+                && System.currentTimeMillis() < saveDeadline) {
+            Thread.sleep(25L);
+        }
+        assertTrue(msgRepo.findByConversationIdOrderByTimestampAsc(convId).stream()
+                .anyMatch(m -> expectedId.equals(m.getId())),
+                "Expected message " + expectedId + " to be persisted in SQLite");
+    }
+
     private static JSONObject readUntilType(BufferedReader reader, String expectedType) throws Exception {
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 12; i++) {
             String line = reader.readLine();
             if (line == null) return null;
             JSONObject obj = new JSONObject(line);
@@ -194,5 +256,13 @@ class TcpSpamSyncTest {
             }
         }
         return null;
+    }
+
+    private static JSONObject tryReadType(BufferedReader reader, String expectedType) throws Exception {
+        try {
+            return readUntilType(reader, expectedType);
+        } catch (SocketTimeoutException ignored) {
+            return null;
+        }
     }
 }
