@@ -301,6 +301,14 @@ public final class FileTransferClient {
     }
 
     public static File defaultDownloadDir() {
+        String custom = ServerEndpointConfig.getLocalConfig().get("downloads.dir", "");
+        if (!custom.isBlank()) {
+            return new File(custom);
+        }
+        return systemDefaultDownloadDir();
+    }
+
+    public static File systemDefaultDownloadDir() {
         return new File(System.getProperty("user.home"), "Downloads/PulseDesk");
     }
 

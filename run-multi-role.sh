@@ -27,6 +27,11 @@ if ! is_java17 "${JAVA_HOME:-}"; then
     done
 fi
 
+export GTK_IM_MODULE="${GTK_IM_MODULE:-ibus}"
+export QT_IM_MODULE="${QT_IM_MODULE:-ibus}"
+export XMODIFIERS="${XMODIFIERS:-@im=ibus}"
+export LC_ALL="${LC_ALL:-en_US.UTF-8}"
+
 SERVER_PID=""
 cleanup() {
     if [[ -n "$SERVER_PID" ]]; then

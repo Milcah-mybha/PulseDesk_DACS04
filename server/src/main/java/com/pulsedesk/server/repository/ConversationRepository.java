@@ -15,7 +15,9 @@ import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -49,10 +51,13 @@ public class ConversationRepository {
             INSERT INTO conversations (
                 id, customer_id, customer_name, customer_email, assigned_staff_id, assigned_staff_name,
                 status, issue_type, last_message_snippet, last_message_at, unread_count, is_group,
-                group_code, member_ids_json, lock_state, assigned_role, assigned_shift_code,
+                group_code, member_ids_json, member_nicknames_json,
+                owner_id, member_roles_json, muted_members_json,
+                only_admins_can_send, only_admins_can_edit_info, only_admins_can_add_members, pinned_message_id,
+                lock_state, assigned_role, assigned_shift_code,
                 lock_version, spam, spam_reason, spam_score, spam_marked_at, spam_marked_by,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 customer_id = excluded.customer_id,
                 customer_name = excluded.customer_name,
@@ -67,6 +72,14 @@ public class ConversationRepository {
                 is_group = excluded.is_group,
                 group_code = excluded.group_code,
                 member_ids_json = excluded.member_ids_json,
+                member_nicknames_json = excluded.member_nicknames_json,
+                owner_id = excluded.owner_id,
+                member_roles_json = excluded.member_roles_json,
+                muted_members_json = excluded.muted_members_json,
+                only_admins_can_send = excluded.only_admins_can_send,
+                only_admins_can_edit_info = excluded.only_admins_can_edit_info,
+                only_admins_can_add_members = excluded.only_admins_can_add_members,
+                pinned_message_id = excluded.pinned_message_id,
                 lock_state = excluded.lock_state,
                 assigned_role = excluded.assigned_role,
                 assigned_shift_code = excluded.assigned_shift_code,
@@ -93,17 +106,25 @@ public class ConversationRepository {
             ps.setInt(12, conv.isGroup() ? 1 : 0);
             ps.setString(13, conv.getGroupCode());
             ps.setString(14, toJson(conv.getMemberIds()));
-            ps.setString(15, conv.getLockState());
-            ps.setString(16, conv.getAssignedRole());
-            ps.setString(17, conv.getAssignedShiftCode());
-            ps.setLong(18, conv.getLockVersion());
-            ps.setInt(19, conv.isSpam() ? 1 : 0);
-            ps.setString(20, conv.getSpamReason());
-            ps.setInt(21, conv.getSpamScore());
-            setNullableEpoch(ps, 22, conv.getSpamMarkedAt());
-            ps.setString(23, conv.getSpamMarkedBy());
-            setNullableEpoch(ps, 24, conv.getCreatedAt());
-            setNullableEpoch(ps, 25, conv.getUpdatedAt());
+            ps.setString(15, toJsonMap(conv.getMemberNicknames()));
+            ps.setString(16, conv.getOwnerId());
+            ps.setString(17, toJsonMap(conv.getMemberRoles()));
+            ps.setString(18, toJson(conv.getMutedMemberIds()));
+            ps.setInt(19, conv.isOnlyAdminsCanSend() ? 1 : 0);
+            ps.setInt(20, conv.isOnlyAdminsCanEditInfo() ? 1 : 0);
+            ps.setInt(21, conv.isOnlyAdminsCanAddMembers() ? 1 : 0);
+            ps.setString(22, conv.getPinnedMessageId());
+            ps.setString(23, conv.getLockState());
+            ps.setString(24, conv.getAssignedRole());
+            ps.setString(25, conv.getAssignedShiftCode());
+            ps.setLong(26, conv.getLockVersion());
+            ps.setInt(27, conv.isSpam() ? 1 : 0);
+            ps.setString(28, conv.getSpamReason());
+            ps.setInt(29, conv.getSpamScore());
+            setNullableEpoch(ps, 30, conv.getSpamMarkedAt());
+            ps.setString(31, conv.getSpamMarkedBy());
+            setNullableEpoch(ps, 32, conv.getCreatedAt());
+            setNullableEpoch(ps, 33, conv.getUpdatedAt());
             ps.executeUpdate();
         }
     }
@@ -245,6 +266,31 @@ public class ConversationRepository {
         });
     }
 
+    public Optional<ConversationDocument> findByGroupCode(String groupCode) {
+        if (groupCode == null || groupCode.isBlank()) return Optional.empty();
+        return db.withReadConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT * FROM conversations WHERE is_group = 1 AND UPPER(group_code) = UPPER(?) LIMIT 1")) {
+                ps.setString(1, groupCode.trim());
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                }
+            }
+        });
+    }
+
+    public void resetUnreadCount(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) return;
+        db.withWriteConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE conversations SET unread_count = 0 WHERE id = ?")) {
+                ps.setString(1, conversationId.trim());
+                ps.executeUpdate();
+            }
+            return null;
+        });
+    }
+
     public List<ConversationDocument> findAll() {
         return db.withReadConnection(conn -> {
             List<ConversationDocument> list = new ArrayList<>();
@@ -373,6 +419,21 @@ public class ConversationRepository {
         c.setGroup(rs.getInt("is_group") != 0);
         c.setGroupCode(rs.getString("group_code"));
         c.setMemberIds(fromJsonList(rs.getString("member_ids_json")));
+        try {
+            c.setMemberNicknames(fromJsonMap(rs.getString("member_nicknames_json")));
+        } catch (SQLException ignored) {
+            c.setMemberNicknames(new LinkedHashMap<>());
+        }
+        try {
+            c.setOwnerId(rs.getString("owner_id"));
+            c.setMemberRoles(fromJsonMap(rs.getString("member_roles_json")));
+            c.setMutedMemberIds(fromJsonList(rs.getString("muted_members_json")));
+            c.setOnlyAdminsCanSend(rs.getInt("only_admins_can_send") != 0);
+            c.setOnlyAdminsCanEditInfo(rs.getInt("only_admins_can_edit_info") != 0);
+            c.setOnlyAdminsCanAddMembers(rs.getInt("only_admins_can_add_members") != 0);
+            c.setPinnedMessageId(rs.getString("pinned_message_id"));
+        } catch (SQLException ignored) {
+        }
         c.setLockState(rs.getString("lock_state"));
         c.setAssignedRole(rs.getString("assigned_role"));
         c.setAssignedShiftCode(rs.getString("assigned_shift_code"));
@@ -411,6 +472,24 @@ public class ConversationRepository {
             return MAPPER.readValue(json, new TypeReference<>() {});
         } catch (Exception ex) {
             return new ArrayList<>();
+        }
+    }
+
+    private static String toJsonMap(Map<String, String> map) {
+        try {
+            return MAPPER.writeValueAsString(map != null ? map : Map.of());
+        } catch (Exception ex) {
+            return "{}";
+        }
+    }
+
+    private static Map<String, String> fromJsonMap(String json) {
+        if (json == null || json.isBlank()) return new LinkedHashMap<>();
+        try {
+            Map<String, String> parsed = MAPPER.readValue(json, new TypeReference<LinkedHashMap<String, String>>() {});
+            return parsed != null ? parsed : new LinkedHashMap<>();
+        } catch (Exception ex) {
+            return new LinkedHashMap<>();
         }
     }
 }

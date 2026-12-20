@@ -18,7 +18,9 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -30,13 +32,17 @@ public class PulseTcpClient {
     public interface TcpListener {
         default void onConnectionChanged(boolean connected) {}
         default void onChatMessage(ChatMessageItem msg) {}
+        default void onMessageUpdated(ChatMessageItem msg) {}
+        default void onMessageDeleted(String conversationId, String messageId) {}
+        default void onGroupRemoved(String conversationId, String reason) {}
         default void onLockChanged(SupportLockDto lock) {}
-        default void onShiftChanged(String userId, String shiftStatus, String shiftCode) {}
+        default void onShiftChanged(String userId, String internalName, String role, String shiftStatus, String shiftCode, boolean online) {}
         default void onSpamStatusUpdated(String conversationId, boolean spam, String reason, int score) {}
         default void onGroupSynced(ConversationItem group) {}
-        default void onModerationBlocked(String conversationId, String message, String politeSuggestion) {}
-        default void onSpamBlocked(String conversationId, String message) {}
-        default void onLockViolation(String conversationId, String message, SupportLockDto lock) {}
+        default void onModerationBlocked(String conversationId, String messageId, String message, String politeSuggestion) {}
+        default void onSpamBlocked(String conversationId, String messageId, String message) {}
+        default void onLockViolation(String conversationId, String messageId, String message, SupportLockDto lock) {}
+        default void onSecurityError(String conversationId, String messageId, String message) {}
     }
 
     private final List<TcpListener> listeners = new CopyOnWriteArrayList<>();
@@ -137,7 +143,14 @@ public class PulseTcpClient {
                     JSONObject ag = json.optJSONObject("agent");
                     if (ag != null) {
                         for (TcpListener l : listeners) {
-                            l.onShiftChanged(ag.optString("userId", ""), ag.optString("shiftStatus", "OFF_DUTY"), ag.optString("shiftCode", "CA_SANG"));
+                            l.onShiftChanged(
+                                    ag.optString("userId", ""),
+                                    ag.optString("internalName", ""),
+                                    ag.optString("role", "STAFF"),
+                                    ag.optString("shiftStatus", "OFF_DUTY"),
+                                    ag.optString("shiftCode", "CA_SANG"),
+                                    ag.optBoolean("online", false)
+                            );
                         }
                     }
                 }
@@ -151,23 +164,43 @@ public class PulseTcpClient {
                     }
                 }
                 case "MESSAGE_MODERATION_BLOCKED" -> {
+                    String msgId = json.optString("messageId", "");
                     for (TcpListener l : listeners) {
-                        l.onModerationBlocked(json.optString("conversationId", ""),
+                        l.onModerationBlocked(
+                                json.optString("conversationId", ""),
+                                msgId,
                                 json.optString("message", "Tin nhắn chứa ngôn từ thiếu chuẩn mực."),
-                                json.optString("politeSuggestion", ""));
+                                json.optString("politeSuggestion", "")
+                        );
                     }
                 }
                 case "SPAM_BLOCKED" -> {
+                    String msgId = json.optString("messageId", "");
                     for (TcpListener l : listeners) {
-                        l.onSpamBlocked(json.optString("conversationId", ""),
-                                json.optString("message", "Tin nhắn tạm thời bị chặn do nghi ngờ spam."));
+                        l.onSpamBlocked(
+                                json.optString("conversationId", ""),
+                                msgId,
+                                json.optString("message", "Tin nhắn tạm thời bị chặn do nghi ngờ spam.")
+                        );
                     }
                 }
                 case "CONVERSATION_LOCKED_BY_OTHER" -> {
+                    String msgId = json.optString("messageId", "");
                     SupportLockDto lock = json.optJSONObject("lock") != null ? SupportLockDto.fromJson(json.optJSONObject("lock")) : null;
                     for (TcpListener l : listeners) {
-                        l.onLockViolation(json.optString("conversationId", ""),
-                                json.optString("message", "Hội thoại đang được đồng nghiệp khác tiếp nhận."), lock);
+                        l.onLockViolation(
+                                json.optString("conversationId", ""),
+                                msgId,
+                                json.optString("message", "Hội thoại đang được đồng nghiệp khác tiếp nhận."),
+                                lock
+                        );
+                    }
+                }
+                case "SECURITY_ERROR" -> {
+                    String msgId = json.optString("messageId", "");
+                    String errMsg = json.optString("error", json.optString("message", "Thao tác bị từ chối do phân quyền."));
+                    for (TcpListener l : listeners) {
+                        l.onSecurityError(json.optString("conversationId", ""), msgId, errMsg);
                     }
                 }
                 case "GROUP_SYNC" -> {
@@ -175,6 +208,34 @@ public class PulseTcpClient {
                     JSONArray arr = json.optJSONArray("members");
                     if (arr != null) {
                         for (int i = 0; i < arr.length(); i++) members.add(arr.optString(i));
+                    }
+                    Map<String, String> nicknames = new LinkedHashMap<>();
+                    JSONObject nickObj = json.optJSONObject("memberNicknames");
+                    if (nickObj != null) {
+                        for (String key : nickObj.keySet()) {
+                            String val = nickObj.optString(key, "").trim();
+                            if (!key.isBlank() && !val.isEmpty()) {
+                                nicknames.put(key, val);
+                            }
+                        }
+                    }
+                    Map<String, String> roles = new LinkedHashMap<>();
+                    JSONObject roleObj = json.optJSONObject("memberRoles");
+                    if (roleObj != null) {
+                        for (String key : roleObj.keySet()) {
+                            String val = roleObj.optString(key, "").trim().toUpperCase();
+                            if (!key.isBlank() && !val.isEmpty()) {
+                                roles.put(key, val);
+                            }
+                        }
+                    }
+                    List<String> muted = new ArrayList<>();
+                    JSONArray mutedArr = json.optJSONArray("mutedMemberIds");
+                    if (mutedArr != null) {
+                        for (int i = 0; i < mutedArr.length(); i++) {
+                            String m = mutedArr.optString(i, "").trim();
+                            if (!m.isEmpty()) muted.add(m);
+                        }
                     }
                     ConversationItem group = new ConversationItem(
                             json.optString("id", "grp_" + System.currentTimeMillis()),
@@ -192,43 +253,40 @@ public class PulseTcpClient {
                             0,
                             "Nhóm đồng bộ từ " + json.optString("senderName", "Đồng nghiệp"),
                             nowTime(),
-                            null
+                            null,
+                            nicknames,
+                            json.optString("ownerId", ""),
+                            roles,
+                            muted,
+                            json.optBoolean("onlyAdminsCanSend", false),
+                            json.optBoolean("onlyAdminsCanEditInfo", false),
+                            json.optBoolean("onlyAdminsCanAddMembers", false),
+                            json.optString("pinnedMessageId", "")
                     );
                     for (TcpListener l : listeners) l.onGroupSynced(group);
                 }
-                case "CHAT_MESSAGE" -> {
-                    ChatMessageItem.AttachmentItem att = null;
-                    JSONObject attObj = json.optJSONObject("attachment");
-                    if (attObj != null) {
-                        att = new ChatMessageItem.AttachmentItem(
-                                attObj.optString("fileId", ""),
-                                attObj.optString("fileName", "file.bin"),
-                                attObj.optString("fileSize", FileTransferClient.formatFileSize(attObj.optLong("fileSizeBytes", 0L))),
-                                attObj.optLong("fileSizeBytes", 0L),
-                                attObj.optString("verificationHash", ""),
-                                attObj.optBoolean("isVerified", true),
-                                attObj.optString("localPath", "")
-                        );
+                case "GROUP_REMOVED" -> {
+                    String convId = json.optString("conversationId", "");
+                    String reason = json.optString("reason", "Bạn không còn trong nhóm này.");
+                    if (!convId.isBlank()) {
+                        for (TcpListener l : listeners) l.onGroupRemoved(convId, reason);
                     }
-                    String rawSender = json.optString("sender", "CUSTOMER").toUpperCase();
-                    String senderType = switch (rawSender) {
-                        case "SYSTEM" -> "SYSTEM";
-                        case "AGENT", "STAFF", "ADMIN" -> "STAFF";
-                        default -> "CUSTOMER";
-                    };
-                    ChatMessageItem msg = new ChatMessageItem(
-                            json.optString("id", "sock_" + System.currentTimeMillis()),
-                            json.optString("conversationId", ""),
-                            json.optString("senderId", ""),
-                            json.optString("senderName", ""),
-                            json.optString("customerFacingName", json.optString("senderName", "")),
-                            senderType,
-                            json.optString("message", ""),
-                            nowTime(),
-                            att
-                    );
+                }
+                case "MESSAGE_DELETED" -> {
+                    String convId = json.optString("conversationId", "");
+                    String msgId = json.optString("messageId", "");
+                    if (!convId.isBlank() && !msgId.isBlank()) {
+                        for (TcpListener l : listeners) l.onMessageDeleted(convId, msgId);
+                    }
+                }
+                case "CHAT_MESSAGE", "MESSAGE_UPDATED" -> {
+                    ChatMessageItem msg = parseSocketMessage(json);
                     if (!msg.conversationId().isBlank()) {
-                        for (TcpListener l : listeners) l.onChatMessage(msg);
+                        if ("MESSAGE_UPDATED".equals(type)) {
+                            for (TcpListener l : listeners) l.onMessageUpdated(msg);
+                        } else {
+                            for (TcpListener l : listeners) l.onChatMessage(msg);
+                        }
                     }
                 }
                 default -> {
@@ -239,18 +297,79 @@ public class PulseTcpClient {
         }
     }
 
+    private ChatMessageItem parseSocketMessage(JSONObject json) {
+        ChatMessageItem.AttachmentItem att = null;
+        JSONObject attObj = json.optJSONObject("attachment");
+        if (attObj != null) {
+            att = new ChatMessageItem.AttachmentItem(
+                    attObj.optString("fileId", ""),
+                    attObj.optString("fileName", "file.bin"),
+                    attObj.optString("fileSize", FileTransferClient.formatFileSize(attObj.optLong("fileSizeBytes", 0L))),
+                    attObj.optLong("fileSizeBytes", 0L),
+                    attObj.optString("verificationHash", ""),
+                    attObj.optBoolean("isVerified", true),
+                    attObj.optString("localPath", "")
+            );
+        }
+        String rawSender = json.optString("sender", "CUSTOMER").toUpperCase();
+        String senderType = switch (rawSender) {
+            case "SYSTEM" -> "SYSTEM";
+            case "AI_ASSISTANT" -> "AI_ASSISTANT";
+            case "AGENT", "STAFF", "ADMIN" -> "STAFF";
+            default -> "CUSTOMER";
+        };
+        return new ChatMessageItem(
+                json.optString("id", "sock_" + System.currentTimeMillis()),
+                json.optString("conversationId", ""),
+                json.optString("senderId", ""),
+                json.optString("senderName", ""),
+                json.optString("customerFacingName", json.optString("senderName", "")),
+                senderType,
+                json.optString("message", json.optString("content", "")),
+                nowTime(),
+                att,
+                json.optString("replyToMessageId", ""),
+                json.optString("replyToSenderName", ""),
+                json.optString("replyToSnippet", ""),
+                json.optBoolean("forwarded", false),
+                json.optString("forwardedFromName", ""),
+                json.optBoolean("edited", false),
+                json.optBoolean("recalled", false),
+                json.optString("recalledBy", ""),
+                json.optBoolean("pinned", false)
+        );
+    }
+
     public boolean sendChatMessage(String messageId, String conversationId, UserSession sender, String text, ChatMessageItem.AttachmentItem attachment) {
+        return sendChatMessage(messageId, conversationId, sender, text, attachment, null, null, null);
+    }
+
+    public boolean sendChatMessage(
+            String messageId,
+            String conversationId,
+            UserSession sender,
+            String text,
+            ChatMessageItem.AttachmentItem attachment,
+            String replyToMessageId,
+            String replyToSenderName,
+            String replyToSnippet
+    ) {
         try {
             boolean isSupport = ConversationItem.isSupportConversation(conversationId);
             JSONObject obj = new JSONObject()
                     .put("action", isSupport ? "CHAT_SEND" : "MESSAGE")
                     .put("id", messageId)
                     .put("conversationId", conversationId)
-                    .put("senderId", sender.canonicalKey())
+                    .put("senderId", sender.serverUserId())
                     .put("senderName", sender.bestDisplayName())
                     .put("sender", sender.isCustomer() ? "CUSTOMER" : (sender.isAdmin() ? "ADMIN" : "AGENT"))
                     .put("shiftCode", sender.shiftCode() == null ? "CA_SANG" : sender.shiftCode())
                     .put("message", text == null ? "" : text);
+            if (replyToMessageId != null && !replyToMessageId.isBlank()) {
+                obj.put("replyToMessageId", replyToMessageId.trim());
+                obj.put("replyToSenderName", replyToSenderName == null ? "" : replyToSenderName.trim());
+                obj.put("replyToSnippet", replyToSnippet == null ? "" : replyToSnippet.trim());
+            }
             if (attachment != null) {
                 obj.put("attachment", new JSONObject()
                         .put("fileId", attachment.fileId())
@@ -269,7 +388,7 @@ public class PulseTcpClient {
     public boolean sendShiftStatus(UserSession sender, String shiftStatus, String shiftCode) {
         return sendJson(new JSONObject()
                 .put("action", "SET_SHIFT_STATUS")
-                .put("userId", sender.canonicalKey())
+                .put("userId", sender.serverUserId())
                 .put("internalName", sender.bestDisplayName())
                 .put("role", sender.role())
                 .put("shiftStatus", shiftStatus)

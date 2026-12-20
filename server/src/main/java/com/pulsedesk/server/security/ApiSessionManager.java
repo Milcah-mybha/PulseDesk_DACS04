@@ -102,6 +102,29 @@ public class ApiSessionManager {
         return Optional.of(session);
     }
 
+    public Optional<ApiSession> updateSessionFullName(String authHeader, String newFullName) {
+        if (authHeader == null || authHeader.isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = authHeader.trim();
+        if (trimmed.length() <= 7 || !trimmed.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return Optional.empty();
+        }
+        String token = trimmed.substring(7).trim();
+        Optional<ApiSession> existingOpt = resolveToken(token);
+        if (existingOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        ApiSession cur = existingOpt.get();
+        String safeName = newFullName == null ? cur.fullName() : newFullName.trim();
+        ApiSession updated = new ApiSession(
+                cur.token(), cur.userId(), cur.email(), cur.staffId(),
+                safeName, cur.role(), cur.expiresAt()
+        );
+        sessionsByToken.put(token, updated);
+        return Optional.of(updated);
+    }
+
     public void revokeAuthorizationHeader(String authHeader) {
         if (authHeader == null || authHeader.isBlank()) {
             return;
@@ -166,9 +189,6 @@ public class ApiSessionManager {
         }
 
         if (conv.startsWith("dm_")) {
-            if (!isStaffOrAdmin) {
-                return false;
-            }
             String rest = conv.substring(3);
             int sep = rest.indexOf("__");
             if (sep <= 0) {
@@ -180,7 +200,8 @@ public class ApiSessionManager {
         }
 
         if (conv.startsWith("grp_") || conv.startsWith("group_")) {
-            return isStaffOrAdmin;
+            // Quyền thành viên thực tế của từng nhóm được kiểm tra ở Controller & TCP Server theo memberIds
+            return true;
         }
 
         return isStaffOrAdmin || keys.contains(normalizeAccountKey(conv));

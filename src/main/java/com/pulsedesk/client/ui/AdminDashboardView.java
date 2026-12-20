@@ -1,0 +1,734 @@
+package com.pulsedesk.client.ui;
+
+import com.pulsedesk.client.model.ConversationItem;
+import com.pulsedesk.client.model.InvoiceRequestDto;
+import com.pulsedesk.client.model.RegisteredUserDto;
+import com.pulsedesk.client.model.SupportLockDto;
+import com.pulsedesk.client.model.UserSession;
+import com.pulsedesk.client.service.FileTransferClient;
+import com.pulsedesk.client.service.PulseApiClient;
+import javafx.application.Platform;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Scene;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
+import javafx.stage.Modality;
+import javafx.stage.Stage;
+
+import java.io.File;
+import java.text.NumberFormat;
+import java.util.*;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+/**
+ * Trung tâm Quản trị hệ thống dành riêng cho ADMIN:
+ * - KPI tổng quan (nhân viên đang trực, hội thoại chờ/đang xử lý, hóa đơn chờ duyệt, tổng tài khoản).
+ * - Tab 1: Giám sát ca trực & Hàng đợi CSKH.
+ * - Tab 2: Duyệt Hóa đơn PDF toàn hệ thống (kèm badge số đơn chờ).
+ * - Tab 3: Quản lý Tài khoản & Phân quyền + Tạo tài khoản Nhân viên / Admin.
+ */
+public class AdminDashboardView extends BorderPane {
+
+    private final Stage ownerStage;
+    private final UserSession session;
+    private final PulseApiClient apiClient;
+    private final Consumer<String> onOpenConversation;
+    private final Consumer<Long> onPendingInvoiceCountChanged;
+
+    private final Label kpiOnDuty = new Label("0");
+    private final Label kpiTickets = new Label("0");
+    private final Label kpiPendingInv = new Label("0");
+    private final Label kpiUsers = new Label("0");
+    private final Label feedbackLabel = new Label("");
+
+    private final TabPane tabPane = new TabPane();
+    private final Tab monitorTab = new Tab("Giám sát ca trực & Hàng đợi");
+    private final Tab invoicesTab = new Tab("Duyệt Hóa đơn PDF");
+    private final Tab usersTab = new Tab("Tài khoản & Phân quyền");
+
+    private final VBox rosterBox = new VBox(8);
+    private final VBox queueBox = new VBox(8);
+
+    private String activeInvoiceFilter = "PENDING_ADMIN";
+    private final Button invPendingBtn = new Button("Chờ duyệt");
+    private final Button invIssuedBtn = new Button("Đã phát hành");
+    private final Button invRejectedBtn = new Button("Đã từ chối");
+    private final Button invAllBtn = new Button("Tất cả");
+    private final VBox invoicesListBox = new VBox(8);
+    private final Label invProgressLabel = new Label("");
+
+    private final TextField userSearchField = new TextField();
+    private final ComboBox<String> userRoleFilter = new ComboBox<>();
+    private final VBox usersListBox = new VBox(8);
+
+    private List<RegisteredUserDto> cachedUsers = List.of();
+    private List<InvoiceRequestDto> cachedInvoices = List.of();
+
+    private final ScheduledExecutorService debounceExec = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "pulsedesk-admin-debounce");
+        t.setDaemon(true);
+        return t;
+    });
+    private ScheduledFuture<?> pendingReloadTask;
+
+    public AdminDashboardView(
+            Stage ownerStage,
+            UserSession session,
+            PulseApiClient apiClient,
+            Consumer<String> onOpenConversation,
+            Consumer<Long> onPendingInvoiceCountChanged
+    ) {
+        this.ownerStage = ownerStage;
+        this.session = session;
+        this.apiClient = apiClient;
+        this.onOpenConversation = onOpenConversation;
+        this.onPendingInvoiceCountChanged = onPendingInvoiceCountChanged;
+
+        setStyle("-fx-background-color: transparent;");
+
+        setTop(buildHeaderAndKpis());
+        buildTabs();
+        setCenter(tabPane);
+    }
+
+    public void dispose() {
+        debounceExec.shutdownNow();
+    }
+
+    public void onRealtimeShiftOrLockChanged() {
+        if (!isVisible() || getParent() == null) return;
+        synchronized (this) {
+            if (pendingReloadTask != null) pendingReloadTask.cancel(false);
+            pendingReloadTask = debounceExec.schedule(this::reloadMonitorOnly, 600, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private VBox buildHeaderAndKpis() {
+        HBox header = new HBox(10);
+        header.getStyleClass().add("topbar");
+        header.setAlignment(Pos.CENTER_LEFT);
+        header.setPadding(new Insets(14, 18, 12, 18));
+
+        VBox titles = new VBox(2);
+        Label title = new Label("Trung tâm Quản trị hệ thống");
+        title.getStyleClass().add("title-md");
+        Label sub = new Label("Giám sát ca trực, duyệt hóa đơn VAT toàn hệ thống và quản lý phân quyền tài khoản.");
+        sub.getStyleClass().add("muted");
+        titles.getChildren().addAll(title, sub);
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        Button refreshBtn = new Button("Làm mới tất cả");
+        refreshBtn.getStyleClass().add("btn-secondary");
+        refreshBtn.setOnAction(e -> reloadAll());
+        header.getChildren().addAll(titles, spacer, refreshBtn);
+
+        HBox kpis = new HBox(10,
+                kpiCard("Nhân viên đang trực", kpiOnDuty, "#059669"),
+                kpiCard("Hội thoại chờ / đang xử lý", kpiTickets, "#2563EB"),
+                kpiCard("Hóa đơn chờ duyệt", kpiPendingInv, "#D97706"),
+                kpiCard("Tổng tài khoản", kpiUsers, "#0F172A")
+        );
+        kpis.setPadding(new Insets(12, 18, 6, 18));
+
+        feedbackLabel.setWrapText(true);
+        feedbackLabel.setPadding(new Insets(0, 18, 4, 18));
+        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 12px; -fx-text-fill: #1D4ED8;");
+        feedbackLabel.setVisible(false);
+        feedbackLabel.setManaged(false);
+
+        return new VBox(header, kpis, feedbackLabel);
+    }
+
+    private VBox kpiCard(String label, Label value, String colorHex) {
+        VBox card = new VBox(3);
+        card.getStyleClass().add("kpi-card");
+        HBox.setHgrow(card, Priority.ALWAYS);
+        Label lbl = new Label(label);
+        lbl.getStyleClass().add("kpi-label");
+        value.getStyleClass().add("kpi-value");
+        value.setStyle("-fx-text-fill: " + colorHex + ";");
+        card.getChildren().addAll(lbl, value);
+        return card;
+    }
+
+    private void buildTabs() {
+        tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+
+        // Tab 1: Giám sát ca trực & Hàng đợi
+        VBox monitorContent = new VBox(14);
+        monitorContent.setPadding(new Insets(14, 18, 18, 18));
+        Label rosterTitle = new Label("Danh sách nhân sự & Trạng thái ca trực");
+        rosterTitle.getStyleClass().add("title-md");
+        Label queueTitle = new Label("Hàng đợi hội thoại CSKH");
+        queueTitle.getStyleClass().add("title-md");
+        monitorContent.getChildren().addAll(rosterTitle, rosterBox, queueTitle, queueBox);
+        ScrollPane monitorScroll = new ScrollPane(monitorContent);
+        monitorScroll.setFitToWidth(true);
+        monitorTab.setContent(monitorScroll);
+
+        // Tab 2: Duyệt Hóa đơn PDF toàn hệ thống
+        VBox invRoot = new VBox(10);
+        invRoot.setPadding(new Insets(14, 18, 18, 18));
+        HBox filterBar = new HBox(6, invPendingBtn, invIssuedBtn, invRejectedBtn, invAllBtn);
+        filterBar.getStyleClass().add("seg-group");
+        invPendingBtn.setOnAction(e -> setInvoiceFilter("PENDING_ADMIN"));
+        invIssuedBtn.setOnAction(e -> setInvoiceFilter("ISSUED"));
+        invRejectedBtn.setOnAction(e -> setInvoiceFilter("REJECTED"));
+        invAllBtn.setOnAction(e -> setInvoiceFilter("ALL"));
+        for (Button b : List.of(invPendingBtn, invIssuedBtn, invRejectedBtn, invAllBtn)) {
+            b.setMaxWidth(Double.MAX_VALUE);
+            HBox.setHgrow(b, Priority.ALWAYS);
+        }
+        syncInvoiceFilterButtons();
+        invProgressLabel.getStyleClass().add("caption");
+        ScrollPane invScroll = new ScrollPane(invoicesListBox);
+        invScroll.setFitToWidth(true);
+        VBox.setVgrow(invScroll, Priority.ALWAYS);
+        invRoot.getChildren().addAll(filterBar, invProgressLabel, invScroll);
+        invoicesTab.setContent(invRoot);
+
+        // Tab 3: Tài khoản & Phân quyền
+        VBox usersRoot = new VBox(10);
+        usersRoot.setPadding(new Insets(14, 18, 18, 18));
+        userSearchField.setPromptText("Tìm theo tên, email, mã nhân viên...");
+        HBox.setHgrow(userSearchField, Priority.ALWAYS);
+        userSearchField.textProperty().addListener((o, ov, nv) -> renderUsers());
+        userRoleFilter.getItems().addAll("Tất cả vai trò", "CUSTOMER", "STAFF", "ADMIN");
+        userRoleFilter.setValue("Tất cả vai trò");
+        userRoleFilter.setOnAction(e -> renderUsers());
+        Button createAccBtn = new Button("+ Tạo tài khoản Nhân viên / Admin");
+        createAccBtn.getStyleClass().add("btn-primary");
+        createAccBtn.setOnAction(e -> openCreateAccountDialog());
+        HBox userControls = new HBox(8, userSearchField, userRoleFilter, createAccBtn);
+        userControls.setAlignment(Pos.CENTER_LEFT);
+        ScrollPane userScroll = new ScrollPane(usersListBox);
+        userScroll.setFitToWidth(true);
+        VBox.setVgrow(userScroll, Priority.ALWAYS);
+        usersRoot.getChildren().addAll(userControls, userScroll);
+        usersTab.setContent(usersRoot);
+
+        tabPane.getTabs().addAll(monitorTab, invoicesTab, usersTab);
+    }
+
+    public void reloadAll() {
+        new Thread(() -> {
+            List<RegisteredUserDto> users = apiClient.fetchUsers();
+            PulseApiClient.SupportSnapshot sup = apiClient.fetchSupportState();
+            List<ConversationItem> convs = apiClient.fetchConversations();
+            List<InvoiceRequestDto> allInvoices = apiClient.fetchInvoices(null, "ALL");
+            long pendingCount = allInvoices.stream()
+                    .filter(i -> "PENDING_ADMIN".equalsIgnoreCase(i.status()))
+                    .count();
+            Platform.runLater(() -> {
+                this.cachedUsers = users;
+                this.cachedInvoices = allInvoices;
+                updateInvoicePendingBadge(pendingCount);
+                renderMonitor(users, sup, convs);
+                renderInvoices();
+                renderUsers();
+                kpiUsers.setText(String.valueOf(users.size()));
+            });
+        }, "pulsedesk-admin-load-all").start();
+    }
+
+    private void reloadMonitorOnly() {
+        new Thread(() -> {
+            List<RegisteredUserDto> users = apiClient.fetchUsers();
+            PulseApiClient.SupportSnapshot sup = apiClient.fetchSupportState();
+            List<ConversationItem> convs = apiClient.fetchConversations();
+            Platform.runLater(() -> {
+                this.cachedUsers = users;
+                renderMonitor(users, sup, convs);
+                kpiUsers.setText(String.valueOf(users.size()));
+            });
+        }, "pulsedesk-admin-monitor").start();
+    }
+
+    private void reloadInvoicesOnly() {
+        new Thread(() -> {
+            List<InvoiceRequestDto> allInvoices = apiClient.fetchInvoices(null, "ALL");
+            long pendingCount = allInvoices.stream()
+                    .filter(i -> "PENDING_ADMIN".equalsIgnoreCase(i.status()))
+                    .count();
+            Platform.runLater(() -> {
+                this.cachedInvoices = allInvoices;
+                updateInvoicePendingBadge(pendingCount);
+                renderInvoices();
+            });
+        }, "pulsedesk-admin-invoices").start();
+    }
+
+    private void reloadUsersOnly() {
+        new Thread(() -> {
+            List<RegisteredUserDto> users = apiClient.fetchUsers();
+            Platform.runLater(() -> {
+                this.cachedUsers = users;
+                kpiUsers.setText(String.valueOf(users.size()));
+                renderUsers();
+            });
+        }, "pulsedesk-admin-users").start();
+    }
+
+    private void updateInvoicePendingBadge(long pendingCount) {
+        kpiPendingInv.setText(String.valueOf(pendingCount));
+        invoicesTab.setText(pendingCount > 0 ? "Duyệt Hóa đơn PDF (" + pendingCount + ")" : "Duyệt Hóa đơn PDF");
+        if (onPendingInvoiceCountChanged != null) {
+            onPendingInvoiceCountChanged.accept(pendingCount);
+        }
+    }
+
+    private void renderMonitor(List<RegisteredUserDto> users, PulseApiClient.SupportSnapshot sup, List<ConversationItem> convs) {
+        Map<String, PulseApiClient.AgentRow> agentByKey = new HashMap<>();
+        for (PulseApiClient.AgentRow a : sup.agents()) {
+            agentByKey.put(UserSession.normalizeAccountKey(a.userId()), a);
+        }
+        Map<String, SupportLockDto> lockMap = new HashMap<>();
+        for (SupportLockDto l : sup.locks()) {
+            lockMap.put(l.conversationId(), l);
+        }
+
+        Map<String, Integer> activeTicketsByAgent = new HashMap<>();
+        List<ConversationItem> supportConvs = new ArrayList<>();
+        int activeTicketTotal = 0;
+        for (ConversationItem c : convs) {
+            if (!ConversationItem.isSupportConversation(c.id())) continue;
+            SupportLockDto l = lockMap.getOrDefault(c.id(), c.lockRecord());
+            ConversationItem merged = l != null ? c.withLock(l) : c;
+            supportConvs.add(merged);
+            String st = l == null ? "WAITING" : l.lockState().toUpperCase();
+            if (!"RESOLVED".equals(st)) {
+                activeTicketTotal++;
+            }
+            if ("ASSIGNED".equals(st) && l != null && !l.assignedStaffId().isBlank()) {
+                String k = UserSession.normalizeAccountKey(l.assignedStaffId());
+                activeTicketsByAgent.merge(k, 1, Integer::sum);
+            }
+        }
+        kpiTickets.setText(String.valueOf(activeTicketTotal));
+
+        // Roster
+        rosterBox.getChildren().clear();
+        List<RegisteredUserDto> staffUsers = users.stream()
+                .filter(u -> "STAFF".equalsIgnoreCase(u.normalizedRole()) || "ADMIN".equalsIgnoreCase(u.normalizedRole()))
+                .toList();
+        long onDutyCount = 0;
+        if (staffUsers.isEmpty()) {
+            rosterBox.getChildren().add(muted("Chưa có tài khoản nhân viên hoặc quản trị viên."));
+        } else {
+            for (RegisteredUserDto u : staffUsers) {
+                PulseApiClient.AgentRow a = agentByKey.get(u.canonicalKey());
+                String shiftStatus = (a != null && a.online()) ? a.shiftStatus().toUpperCase() : "OFF_DUTY";
+                String shiftCode = a != null ? a.shiftCode() : "—";
+                if ("ON_DUTY".equals(shiftStatus)) onDutyCount++;
+                int heldCount = activeTicketsByAgent.getOrDefault(u.canonicalKey(), 0);
+
+                HBox row = new HBox(10);
+                row.getStyleClass().add("card");
+                row.setPadding(new Insets(10, 12, 10, 12));
+                row.setAlignment(Pos.CENTER_LEFT);
+
+                VBox info = new VBox(2);
+                Label name = new Label(u.bestDisplayName() + " (" + u.serverUserId() + ")");
+                name.setStyle("-fx-font-weight: bold;");
+                Label meta = new Label("Ca: " + shiftLabel(shiftCode) + " • Đang giữ: " + heldCount + " hội thoại");
+                meta.getStyleClass().add("caption");
+                info.getChildren().addAll(name, meta);
+
+                Region sp = new Region();
+                HBox.setHgrow(sp, Priority.ALWAYS);
+
+                Label roleChip = new Label("ADMIN".equalsIgnoreCase(u.normalizedRole()) ? "Quản trị" : "Nhân viên");
+                roleChip.getStyleClass().add("ADMIN".equalsIgnoreCase(u.normalizedRole()) ? "chip-blue" : "chip-slate");
+
+                Label pill = new Label(switch (shiftStatus) {
+                    case "ON_DUTY" -> "● Đang trực";
+                    case "BREAK" -> "● Giải lao";
+                    default -> "● Ngoại tuyến / Nghỉ ca";
+                });
+                pill.getStyleClass().add(switch (shiftStatus) {
+                    case "ON_DUTY" -> "shift-pill-on";
+                    case "BREAK" -> "shift-pill-break";
+                    default -> "shift-pill-off";
+                });
+
+                row.getChildren().addAll(info, sp, roleChip, pill);
+                rosterBox.getChildren().add(row);
+            }
+        }
+        kpiOnDuty.setText(String.valueOf(onDutyCount));
+
+        // Queue
+        queueBox.getChildren().clear();
+        if (supportConvs.isEmpty()) {
+            queueBox.getChildren().add(muted("Chưa có hội thoại khách hàng nào trong hàng đợi."));
+            return;
+        }
+        for (ConversationItem c : supportConvs) {
+            SupportLockDto l = c.lockRecord();
+            String state = l == null ? "WAITING" : l.lockState().toUpperCase();
+            String owner = (l != null && !l.assignedStaffName().isBlank()) ? l.assignedStaffName() : "Chưa ai nhận";
+
+            HBox row = new HBox(10);
+            row.getStyleClass().add("card");
+            row.setPadding(new Insets(10, 12, 10, 12));
+            row.setAlignment(Pos.CENTER_LEFT);
+
+            VBox info = new VBox(2);
+            HBox titleLine = new HBox(6);
+            titleLine.setAlignment(Pos.CENTER_LEFT);
+            Label t = new Label(c.title());
+            t.setStyle("-fx-font-weight: bold;");
+            titleLine.getChildren().add(t);
+            if (c.spam()) {
+                Label s = new Label("Spam");
+                s.getStyleClass().add("chip-red");
+                titleLine.getChildren().add(s);
+            }
+            Label topic = new Label(c.issueType() == null || c.issueType().isBlank() ? "Tư vấn chung" : c.issueType());
+            topic.getStyleClass().add("chip-blue");
+            titleLine.getChildren().add(topic);
+
+            Label meta = new Label("Phụ trách: " + owner + (c.lastMessage() == null || c.lastMessage().isBlank() ? "" : " • " + c.lastMessage()));
+            meta.getStyleClass().add("caption");
+            meta.setWrapText(true);
+            info.getChildren().addAll(titleLine, meta);
+            HBox.setHgrow(info, Priority.ALWAYS);
+
+            Label stateChip = new Label(l == null ? "Chờ tiếp nhận" : l.stateLabelVi());
+            stateChip.getStyleClass().add(switch (state) {
+                case "ASSIGNED" -> "chip-green";
+                case "RESOLVED" -> "chip-slate";
+                default -> "chip-amber";
+            });
+
+            Button openBtn = new Button("Mở chat");
+            openBtn.getStyleClass().add("btn-secondary");
+            openBtn.setOnAction(e -> {
+                if (onOpenConversation != null) onOpenConversation.accept(c.id());
+            });
+
+            row.getChildren().addAll(info, stateChip, openBtn);
+            if ("ASSIGNED".equals(state)) {
+                Button resolveBtn = new Button("Hoàn tất");
+                resolveBtn.getStyleClass().add("btn-success");
+                resolveBtn.setOnAction(e -> new Thread(() -> {
+                    var res = apiClient.resolveConversation(c.id(), session);
+                    Platform.runLater(() -> {
+                        showFeedback(res.message(), !res.success());
+                        reloadMonitorOnly();
+                    });
+                }, "pulsedesk-admin-resolve").start());
+                row.getChildren().add(resolveBtn);
+            }
+            queueBox.getChildren().add(row);
+        }
+    }
+
+    private void setInvoiceFilter(String status) {
+        this.activeInvoiceFilter = status;
+        syncInvoiceFilterButtons();
+        renderInvoices();
+    }
+
+    private void syncInvoiceFilterButtons() {
+        invPendingBtn.getStyleClass().setAll("button", "seg-btn", "PENDING_ADMIN".equals(activeInvoiceFilter) ? "seg-btn-active" : "");
+        invIssuedBtn.getStyleClass().setAll("button", "seg-btn", "ISSUED".equals(activeInvoiceFilter) ? "seg-btn-active" : "");
+        invRejectedBtn.getStyleClass().setAll("button", "seg-btn", "REJECTED".equals(activeInvoiceFilter) ? "seg-btn-active" : "");
+        invAllBtn.getStyleClass().setAll("button", "seg-btn", "ALL".equals(activeInvoiceFilter) ? "seg-btn-active" : "");
+    }
+
+    private void renderInvoices() {
+        invoicesListBox.getChildren().clear();
+        List<InvoiceRequestDto> filtered = cachedInvoices.stream()
+                .filter(i -> "ALL".equalsIgnoreCase(activeInvoiceFilter)
+                        || activeInvoiceFilter.equalsIgnoreCase(i.status()))
+                .toList();
+        if (filtered.isEmpty()) {
+            invoicesListBox.getChildren().add(muted("Không có yêu cầu hóa đơn nào ở trạng thái này."));
+            return;
+        }
+        NumberFormat nf = NumberFormat.getInstance(new Locale("vi", "VN"));
+        for (InvoiceRequestDto item : filtered) {
+            VBox card = new VBox(6);
+            card.getStyleClass().add("card");
+            card.setPadding(new Insets(12, 14, 12, 14));
+
+            HBox top = new HBox(8);
+            top.setAlignment(Pos.CENTER_LEFT);
+            Label code = new Label((item.orderCode().isBlank() ? item.id() : item.orderCode()) + " — " + item.buyerName());
+            code.setStyle("-fx-font-weight: bold; -fx-font-size: 13.5px;");
+            Region sp = new Region();
+            HBox.setHgrow(sp, Priority.ALWAYS);
+            String st = item.status() == null ? "" : item.status().toUpperCase();
+            Label badge = new Label(switch (st) {
+                case "ISSUED" -> "Đã phát hành PDF";
+                case "REJECTED" -> "Đã từ chối";
+                default -> "Chờ Admin duyệt";
+            });
+            badge.getStyleClass().add(switch (st) {
+                case "ISSUED" -> "chip-green";
+                case "REJECTED" -> "chip-red";
+                default -> "chip-amber";
+            });
+            top.getChildren().addAll(code, sp, badge);
+
+            Label meta = new Label("MST: " + (item.taxCode().isBlank() ? "—" : item.taxCode())
+                    + " • Email: " + (item.buyerEmail().isBlank() ? "—" : item.buyerEmail())
+                    + " • Tổng: " + nf.format(item.totalVnd()) + " đ (VAT " + item.vatPercent() + "%)");
+            meta.getStyleClass().add("caption");
+            meta.setWrapText(true);
+            Label detail = new Label(item.itemSummary());
+            detail.setWrapText(true);
+            Label requester = new Label("Người đề xuất: " + item.requestedByName()
+                    + (item.reviewedByName().isBlank() ? "" : " • Người duyệt: " + item.reviewedByName()));
+            requester.getStyleClass().add("caption");
+
+            card.getChildren().addAll(top, meta, detail, requester);
+
+            HBox actions = new HBox(8);
+            actions.setAlignment(Pos.CENTER_LEFT);
+            if (!item.conversationId().isBlank()) {
+                Button openChatBtn = new Button("Mở chat");
+                openChatBtn.getStyleClass().add("btn-ghost");
+                openChatBtn.setOnAction(e -> {
+                    if (onOpenConversation != null) onOpenConversation.accept(item.conversationId());
+                });
+                actions.getChildren().add(openChatBtn);
+            }
+
+            if ("PENDING_ADMIN".equals(st)) {
+                Button approveBtn = new Button("Duyệt & Xuất PDF");
+                approveBtn.getStyleClass().add("btn-success");
+                approveBtn.setOnAction(e -> {
+                    approveBtn.setDisable(true);
+                    new Thread(() -> {
+                        var res = apiClient.approveInvoice(item.id());
+                        Platform.runLater(() -> {
+                            showFeedback(res.message(), !res.success());
+                            reloadInvoicesOnly();
+                        });
+                    }, "pulsedesk-admin-inv-issue").start();
+                });
+
+                Button rejectBtn = new Button("Từ chối...");
+                rejectBtn.getStyleClass().add("btn-danger-soft");
+                rejectBtn.setOnAction(e -> {
+                    TextInputDialog dlg = new TextInputDialog("Chưa đủ thông tin đối soát");
+                    dlg.setTitle("Từ chối yêu cầu hóa đơn");
+                    dlg.setHeaderText("Nhập lý do từ chối cho đơn " + item.orderCode());
+                    dlg.setContentText("Lý do:");
+                    dlg.showAndWait().ifPresent(reason -> new Thread(() -> {
+                        var res = apiClient.rejectInvoice(item.id(), reason.trim());
+                        Platform.runLater(() -> {
+                            showFeedback(res.message(), !res.success());
+                            reloadInvoicesOnly();
+                        });
+                    }, "pulsedesk-admin-inv-reject").start());
+                });
+                actions.getChildren().addAll(approveBtn, rejectBtn);
+            } else if ("ISSUED".equals(st) && !item.pdfFileId().isBlank()) {
+                String fn = item.pdfFileName().isBlank() ? ("HoaDon_" + item.pdfFileId() + ".pdf") : item.pdfFileName();
+                Button dlBtn = new Button("Tải & Mở PDF (" + fn + ")");
+                dlBtn.getStyleClass().add("btn-secondary");
+                dlBtn.setOnAction(e -> downloadAndOpenPdf(item.pdfFileId(), fn, dlBtn));
+                actions.getChildren().add(dlBtn);
+            }
+            if ("REJECTED".equals(st) && !item.rejectReason().isBlank()) {
+                Label r = new Label("Lý do từ chối: " + item.rejectReason());
+                r.setStyle("-fx-text-fill: #B91C1C; -fx-font-size: 11.5px;");
+                card.getChildren().add(r);
+            }
+            card.getChildren().add(actions);
+            invoicesListBox.getChildren().add(card);
+        }
+    }
+
+    private void downloadAndOpenPdf(String fileId, String fileName, Button btn) {
+        File existing = new File(FileTransferClient.defaultDownloadDir(), FileTransferClient.sanitizeFileName(fileName));
+        if (existing.isFile()) {
+            FileTransferClient.openWithSystem(existing);
+            return;
+        }
+        btn.setDisable(true);
+        invProgressLabel.setText("Đang tải " + fileName + "...");
+        new Thread(() -> {
+            try {
+                File f = FileTransferClient.downloadFile(fileId, FileTransferClient.defaultDownloadDir(), p ->
+                        Platform.runLater(() -> invProgressLabel.setText("Đang tải " + p.fileName() + " (" + p.percent() + "%)")));
+                Platform.runLater(() -> {
+                    btn.setDisable(false);
+                    invProgressLabel.setText("Đã tải xong: " + f.getName());
+                    FileTransferClient.openWithSystem(f);
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    btn.setDisable(false);
+                    invProgressLabel.setText("");
+                    showFeedback("Không tải được PDF: " + ex.getMessage(), true);
+                });
+            }
+        }, "pulsedesk-admin-inv-dl").start();
+    }
+
+    private void renderUsers() {
+        usersListBox.getChildren().clear();
+        String q = userSearchField.getText() == null ? "" : userSearchField.getText().trim().toLowerCase();
+        String roleFilter = userRoleFilter.getValue();
+        List<RegisteredUserDto> filtered = cachedUsers.stream()
+                .filter(u -> roleFilter == null || roleFilter.startsWith("Tất cả") || roleFilter.equalsIgnoreCase(u.normalizedRole()))
+                .filter(u -> q.isEmpty()
+                        || u.bestDisplayName().toLowerCase().contains(q)
+                        || (u.email() != null && u.email().toLowerCase().contains(q))
+                        || (u.staffId() != null && u.staffId().toLowerCase().contains(q)))
+                .toList();
+        if (filtered.isEmpty()) {
+            usersListBox.getChildren().add(muted("Không tìm thấy tài khoản phù hợp."));
+            return;
+        }
+        for (RegisteredUserDto u : filtered) {
+            HBox row = new HBox(10);
+            row.getStyleClass().add("card");
+            row.setPadding(new Insets(10, 12, 10, 12));
+            row.setAlignment(Pos.CENTER_LEFT);
+
+            VBox info = new VBox(2);
+            Label name = new Label(u.bestDisplayName());
+            name.setStyle("-fx-font-weight: bold;");
+            String subText = "Email: " + (u.email().isBlank() ? "—" : u.email())
+                    + (u.staffId().isBlank() ? "" : " • Mã: " + u.staffId());
+            Label meta = new Label(subText);
+            meta.getStyleClass().add("caption");
+            info.getChildren().addAll(name, meta);
+            HBox.setHgrow(info, Priority.ALWAYS);
+
+            Label roleChip = new Label(u.normalizedRole());
+            roleChip.getStyleClass().add(switch (u.normalizedRole()) {
+                case "ADMIN" -> "chip-blue";
+                case "STAFF" -> "chip-green";
+                default -> "chip-slate";
+            });
+
+            row.getChildren().addAll(info, roleChip);
+
+            if (session.matchesUserId(u.serverUserId())) {
+                Label selfTag = new Label("Tài khoản đang đăng nhập");
+                selfTag.getStyleClass().add("chip-amber");
+                row.getChildren().add(selfTag);
+            } else {
+                ComboBox<String> roleBox = new ComboBox<>();
+                roleBox.getItems().addAll("CUSTOMER", "STAFF", "ADMIN");
+                roleBox.setValue(u.normalizedRole().isBlank() ? "CUSTOMER" : u.normalizedRole());
+                Button updateBtn = new Button("Cập nhật vai trò");
+                updateBtn.getStyleClass().add("btn-secondary");
+                updateBtn.setOnAction(e -> {
+                    String newRole = roleBox.getValue();
+                    if (newRole == null || newRole.equalsIgnoreCase(u.normalizedRole())) return;
+                    updateBtn.setDisable(true);
+                    new Thread(() -> {
+                        var res = apiClient.updateUserRole(u.serverUserId(), newRole);
+                        Platform.runLater(() -> {
+                            updateBtn.setDisable(false);
+                            showFeedback(res.message(), !res.success());
+                            if (res.success()) reloadUsersOnly();
+                        });
+                    }, "pulsedesk-admin-role").start();
+                });
+                row.getChildren().addAll(roleBox, updateBtn);
+            }
+            usersListBox.getChildren().add(row);
+        }
+    }
+
+    private void openCreateAccountDialog() {
+        Stage d = new Stage();
+        d.initOwner(ownerStage);
+        d.initModality(Modality.APPLICATION_MODAL);
+        d.setTitle("Tạo tài khoản Nhân viên / Quản trị");
+
+        TextField nameF = new TextField();
+        nameF.setPromptText("VD: Nguyễn Văn Bình");
+        TextField usernameF = new TextField();
+        usernameF.setPromptText("VD: staff_binh (để trống tự tạo)");
+        TextField emailF = new TextField();
+        emailF.setPromptText("VD: binhnv@pulsedesk.vn");
+        TextField staffIdF = new TextField();
+        staffIdF.setPromptText("Tùy chọn (VD: staff_binh)");
+        PasswordField pwdF = new PasswordField();
+        pwdF.setPromptText("Tối thiểu 4 ký tự");
+        ComboBox<String> roleBox = new ComboBox<>();
+        roleBox.getItems().addAll("STAFF", "ADMIN");
+        roleBox.setValue("STAFF");
+        Label status = new Label("");
+        status.setWrapText(true);
+
+        Button save = new Button("Tạo tài khoản");
+        save.getStyleClass().add("btn-primary");
+        save.setMaxWidth(Double.MAX_VALUE);
+        save.setOnAction(e -> {
+            save.setDisable(true);
+            new Thread(() -> {
+                var res = apiClient.register(nameF.getText(), emailF.getText(), staffIdF.getText(),
+                        usernameF.getText(), pwdF.getText(), roleBox.getValue(), false);
+                Platform.runLater(() -> {
+                    save.setDisable(false);
+                    if (res.success() && res.session() != null) {
+                        status.setStyle("-fx-text-fill: #059669; -fx-font-weight: bold;");
+                        String handle = res.session().displayHandle().isEmpty() ? "" : " (" + res.session().displayHandle() + ")";
+                        status.setText("Đã tạo thành công tài khoản " + res.session().email() + handle + " [" + res.session().role() + "]!");
+                        reloadUsersOnly();
+                    } else {
+                        status.setStyle("-fx-text-fill: #B91C1C; -fx-font-weight: bold;");
+                        status.setText(res.errorMessage());
+                    }
+                });
+            }, "pulsedesk-admin-create").start();
+        });
+
+        VBox root = new VBox(8,
+                new Label("Họ và tên"), nameF,
+                new Label("Username (tùy chọn)"), usernameF,
+                new Label("Email"), emailF,
+                new Label("Mã nhân viên / ID"), staffIdF,
+                new Label("Mật khẩu"), pwdF,
+                new Label("Vai trò"), roleBox,
+                save, status
+        );
+        root.setPadding(new Insets(16));
+        Scene sc = new Scene(root, 400, 500);
+        var css = getClass().getResource("/styles/pulsedesk.css");
+        if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        d.setScene(sc);
+        d.show();
+    }
+
+    private void showFeedback(String message, boolean isError) {
+        if (message == null || message.isBlank()) return;
+        feedbackLabel.setText(message);
+        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 12px; -fx-text-fill: " + (isError ? "#B91C1C" : "#059669") + ";");
+        feedbackLabel.setVisible(true);
+        feedbackLabel.setManaged(true);
+    }
+
+    private static String shiftLabel(String code) {
+        if (code == null) return "—";
+        return switch (code.toUpperCase()) {
+            case "CA_SANG" -> "Ca Sáng";
+            case "CA_CHIEU" -> "Ca Chiều";
+            case "CA_TOI" -> "Ca Tối";
+            default -> code;
+        };
+    }
+
+    private static Label muted(String text) {
+        Label l = new Label(text);
+        l.getStyleClass().add("muted");
+        return l;
+    }
+}

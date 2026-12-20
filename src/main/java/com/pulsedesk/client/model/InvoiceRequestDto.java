@@ -17,5 +17,9 @@ public record InvoiceRequestDto(
         String reviewedByName,
         String rejectReason,
         String invoiceNumber,
-        String pdfFileName
+        String pdfFileName,
+        String pdfFileId,
+        String pdfSha256,
+        long pdfSizeBytes,
+        long requestedAt
 ) {}

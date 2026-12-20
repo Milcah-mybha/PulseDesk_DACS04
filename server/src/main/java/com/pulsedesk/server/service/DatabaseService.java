@@ -153,15 +153,117 @@ public class DatabaseService {
         });
     }
 
+    public CompletableFuture<Optional<UserDocument>> updateUserProfileAsync(
+            String identifier,
+            String fullName,
+            String rawUsername
+    ) {
+        return supplyDbAsync(() -> {
+            Optional<UserDocument> userOpt = findUserByIdentifierOrId(identifier);
+            if (userOpt.isEmpty()) return Optional.empty();
+            UserDocument user = userOpt.get();
+
+            String trimmedName = fullName == null ? "" : fullName.trim();
+            if (trimmedName.isEmpty()) {
+                throw new IllegalArgumentException("Họ và tên không được để trống!");
+            }
+            if (trimmedName.length() > 100) {
+                throw new IllegalArgumentException("Họ và tên tối đa 100 ký tự.");
+            }
+
+            if (rawUsername != null && !rawUsername.isBlank()) {
+                String normalized = normalizeUsername(rawUsername);
+                if (normalized.length() < 2) {
+                    throw new IllegalArgumentException("Username cần tối thiểu 2 ký tự (chữ, số, ., _, -).");
+                }
+                Optional<UserDocument> existingOpt = userRepository.findByUsername(normalized);
+                if (existingOpt.isPresent() && !existingOpt.get().getId().equals(user.getId())) {
+                    throw new IllegalArgumentException("Username '@" + normalized + "' đã được sử dụng bởi tài khoản khác!");
+                }
+                user.setUsername(normalized);
+            }
+
+            user.setFullName(trimmedName);
+            user.setUpdatedAt(Instant.now());
+            return Optional.of(userRepository.save(user));
+        });
+    }
+
+    public CompletableFuture<Boolean> changeUserPasswordAsync(
+            String identifier,
+            String currentPassword,
+            String newPassword
+    ) {
+        return supplyDbAsync(() -> {
+            Optional<UserDocument> userOpt = findUserByIdentifierOrId(identifier);
+            if (userOpt.isEmpty()) {
+                throw new IllegalArgumentException("Không tìm thấy tài khoản hiện tại.");
+            }
+            UserDocument user = userOpt.get();
+            if (currentPassword == null || !passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+                throw new IllegalArgumentException("Mật khẩu hiện tại không chính xác.");
+            }
+            if (newPassword == null || newPassword.length() < 4) {
+                throw new IllegalArgumentException("Mật khẩu mới cần tối thiểu 4 ký tự.");
+            }
+            user.setPasswordHash(passwordEncoder.encode(newPassword));
+            user.setUpdatedAt(Instant.now());
+            userRepository.save(user);
+            return true;
+        });
+    }
+
+    private Optional<UserDocument> findUserByIdentifierOrId(String identifier) {
+        if (identifier == null || identifier.isBlank()) return Optional.empty();
+        String clean = identifier.trim();
+        Optional<UserDocument> byId = userRepository.findById(clean);
+        if (byId.isPresent()) return byId;
+        return findUserByIdentifier(clean);
+    }
+
+    public static String normalizeUsername(String raw) {
+        if (raw == null) return "";
+        String clean = raw.trim().replaceFirst("^@+", "").toLowerCase(Locale.ROOT);
+        clean = clean.replaceAll("[^a-z0-9._-]", "_")
+                .replaceAll("_+", "_")
+                .replaceAll("^[._-]+|[._-]+$", "");
+        return clean;
+    }
+
+    private String generateUniqueUsername(String preferred, String staffId, String email) {
+        String base = normalizeUsername(preferred);
+        if (base.isBlank() && staffId != null && !staffId.isBlank()) {
+            base = normalizeUsername(staffId);
+        }
+        if (base.isBlank() && email != null && !email.isBlank()) {
+            String local = email.contains("@") ? email.substring(0, email.indexOf('@')) : email;
+            base = normalizeUsername(local);
+        }
+        if (base.isBlank()) {
+            base = "user";
+        }
+        String candidate = base;
+        int suffix = 2;
+        while (userRepository.existsByUsername(candidate)) {
+            candidate = base + "_" + suffix;
+            suffix++;
+        }
+        return candidate;
+    }
+
     private Optional<UserDocument> findUserByIdentifier(String identifier) {
         if (identifier == null || identifier.isBlank()) return Optional.empty();
         String clean = identifier.trim();
+        String stripped = clean.replaceFirst("^@+", "");
         Optional<UserDocument> userOpt = userRepository.findByEmail(clean);
+        if (userOpt.isPresent()) return userOpt;
+        userOpt = userRepository.findByUsername(stripped);
         if (userOpt.isPresent()) return userOpt;
         userOpt = userRepository.findByStaffId(clean);
         if (userOpt.isPresent()) return userOpt;
         return userRepository.findAll().stream()
                 .filter(u -> (u.getEmail() != null && u.getEmail().equalsIgnoreCase(clean))
+                        || (u.getUsername() != null && u.getUsername().equalsIgnoreCase(stripped))
                         || (u.getStaffId() != null && u.getStaffId().equalsIgnoreCase(clean)))
                 .findFirst();
     }
@@ -203,6 +305,16 @@ public class DatabaseService {
             String staffId,
             String rawPassword,
             UserRole role) {
+        return registerUserAsync(fullName, email, staffId, null, rawPassword, role);
+    }
+
+    public CompletableFuture<UserDocument> registerUserAsync(
+            String fullName,
+            String email,
+            String staffId,
+            String rawUsername,
+            String rawPassword,
+            UserRole role) {
         return supplyDbAsync(() -> {
             if (userRepository.existsByEmail(email)) {
                 throw new IllegalArgumentException("Email '" + email + "' đã tồn tại trong hệ thống!");
@@ -210,10 +322,25 @@ public class DatabaseService {
             if (staffId != null && !staffId.isBlank() && userRepository.existsByStaffId(staffId)) {
                 throw new IllegalArgumentException("Mã nhân viên / ID '" + staffId + "' đã tồn tại!");
             }
+            String finalUsername;
+            if (rawUsername != null && !rawUsername.isBlank()) {
+                String normalized = normalizeUsername(rawUsername);
+                if (normalized.length() < 2) {
+                    throw new IllegalArgumentException("Username cần tối thiểu 2 ký tự (chữ, số, ., _, -).");
+                }
+                if (userRepository.existsByUsername(normalized)) {
+                    throw new IllegalArgumentException("Username '@" + normalized + "' đã tồn tại trong hệ thống!");
+                }
+                finalUsername = normalized;
+            } else {
+                finalUsername = generateUniqueUsername(null, staffId, email);
+            }
             String hashed = passwordEncoder.encode(rawPassword);
             UserDocument newUser = new UserDocument(email, staffId, fullName, hashed, role);
+            newUser.setUsername(finalUsername);
             UserDocument saved = userRepository.save(newUser);
-            log.info("🎉 Đã tạo và lưu người dùng mới vào SQLite Server: {} (Role: {})", saved.getEmail(), saved.getRole());
+            log.info("🎉 Đã tạo và lưu người dùng mới vào SQLite Server: {} (@{}, Role: {})",
+                    saved.getEmail(), saved.getUsername(), saved.getRole());
             return saved;
         });
     }
@@ -249,6 +376,23 @@ public class DatabaseService {
             SenderType senderType,
             String content,
             FileAttachmentInfo attachment) {
+        return saveIncomingMessageAsync(preferredMessageId, conversationId, senderId, senderName,
+                senderType, content, attachment, null, null, null, false, null);
+    }
+
+    public CompletableFuture<MessageDocument> saveIncomingMessageAsync(
+            String preferredMessageId,
+            String conversationId,
+            String senderId,
+            String senderName,
+            SenderType senderType,
+            String content,
+            FileAttachmentInfo attachment,
+            String replyToMessageId,
+            String replyToSenderName,
+            String replyToSnippet,
+            boolean forwarded,
+            String forwardedFromName) {
 
         return supplyDbAsync(() -> {
             String safeContent = content != null ? content : "";
@@ -283,6 +427,33 @@ public class DatabaseService {
                 if (!cleanId.isEmpty() && cleanId.length() <= 128) {
                     message.setId(cleanId);
                 }
+            }
+            if (replyToMessageId != null && !replyToMessageId.isBlank()) {
+                String rId = replyToMessageId.trim();
+                String rSender = replyToSenderName != null ? replyToSenderName.trim() : "";
+                String rSnippet = replyToSnippet != null ? replyToSnippet.trim() : "";
+                if (rSender.isBlank() || rSnippet.isBlank()) {
+                    messageRepository.findById(rId).ifPresent(orig -> {
+                        if (rSender.isBlank()) {
+                            message.setReplyToSenderName(orig.getSenderName() != null ? orig.getSenderName() : "Thành viên");
+                        }
+                        if (rSnippet.isBlank()) {
+                            String origText = orig.isRecalled()
+                                    ? "Tin nhắn đã được thu hồi"
+                                    : (orig.getContent() != null && !orig.getContent().isBlank()
+                                        ? orig.getContent().trim()
+                                        : (orig.getAttachment() != null ? "[Tệp: " + orig.getAttachment().getFileName() + "]" : ""));
+                            message.setReplyToSnippet(origText.length() > 100 ? origText.substring(0, 97) + "..." : origText);
+                        }
+                    });
+                }
+                message.setReplyToMessageId(rId);
+                if (!rSender.isBlank()) message.setReplyToSenderName(rSender);
+                if (!rSnippet.isBlank()) message.setReplyToSnippet(rSnippet.length() > 120 ? rSnippet.substring(0, 117) + "..." : rSnippet);
+            }
+            if (forwarded) {
+                message.setForwarded(true);
+                message.setForwardedFromName(forwardedFromName != null ? forwardedFromName.trim() : "");
             }
             return messageRepository.save(message);
         });

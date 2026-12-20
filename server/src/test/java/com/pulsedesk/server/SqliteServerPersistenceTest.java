@@ -19,9 +19,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -115,5 +118,69 @@ class SqliteServerPersistenceTest {
         assertEquals(InvoiceWorkflowService.STATUS_ISSUED, reloaded.get().status());
         assertEquals("HoaDon_DH2026.pdf", reloaded.get().pdfFileName());
         assertEquals(10_800_000L, reloaded.get().totalVnd());
+    }
+
+    @Test
+    void supportsUsernameRegistrationUniqueValidationAndLogin() throws Exception {
+        String dbFile = tempDir.resolve("username_test.db").toString();
+        SqliteDatabaseManager db = new SqliteDatabaseManager(dbFile);
+        UserRepository users = new UserRepository(db);
+        ConversationRepository convs = new ConversationRepository(db);
+        MessageRepository msgs = new MessageRepository(db);
+        KnowledgeBaseRepository kb = new KnowledgeBaseRepository(db);
+        DatabaseService svc = new DatabaseService(db, users, convs, msgs, kb, new BCryptPasswordEncoder(10));
+
+        // Explicit username (strips leading @ and lowercases)
+        UserDocument u1 = svc.registerUserAsync("Nguyễn Thị Lan", "lan@pulsedesk.vn", "staff_lan", "@Lan_CSKH", "123456", UserRole.STAFF).get();
+        assertEquals("lan_cskh", u1.getUsername());
+
+        // Blank username auto-derives unique username from staffId/email
+        UserDocument u2 = svc.registerUserAsync("Lê An", "an@gmail.com", null, "", "123456", UserRole.CUSTOMER).get();
+        assertEquals("an", u2.getUsername());
+
+        // Collision on auto-derived username gets numeric suffix
+        UserDocument u3 = svc.registerUserAsync("Trần An", "an@yahoo.com", null, null, "123456", UserRole.CUSTOMER).get();
+        assertEquals("an_2", u3.getUsername());
+
+        // Duplicate explicit username (case-insensitive / with @) must fail
+        ExecutionException dup = assertThrows(ExecutionException.class, () ->
+                svc.registerUserAsync("Lan 2", "lan2@pulsedesk.vn", null, "@LAN_CSKH", "123456", UserRole.CUSTOMER).get());
+        assertTrue(dup.getCause() instanceof IllegalArgumentException);
+
+        // Login succeeds with @username, bare username, email, and staffId
+        assertTrue(svc.authenticateAsync("@lan_cskh", "123456").get().isPresent());
+        assertTrue(svc.authenticateAsync("lan_cskh", "123456").get().isPresent());
+        assertTrue(svc.authenticateAsync("lan@pulsedesk.vn", "123456").get().isPresent());
+        assertTrue(svc.authenticateAsync("staff_lan", "123456").get().isPresent());
+        assertTrue(svc.authenticateAsync("@lan_cskh", "wrong").get().isEmpty());
+    }
+
+    @Test
+    void migratesLegacyUsersTableWithoutUsernameColumnAndBackfillsUniqueUsernames() throws Exception {
+        String dbFile = tempDir.resolve("legacy_users.db").toString();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+             Statement st = conn.createStatement()) {
+            st.execute("""
+                CREATE TABLE users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    staff_id TEXT,
+                    full_name TEXT,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    avatar_url TEXT,
+                    created_at INTEGER,
+                    updated_at INTEGER
+                );
+            """);
+            st.execute("INSERT INTO users (id, email, staff_id, full_name, password_hash, role, active, created_at, updated_at) VALUES ('u1', 'vux@gmail.com', NULL, 'Vux 1', 'hash', 'CUSTOMER', 1, 1000, 1000)");
+            st.execute("INSERT INTO users (id, email, staff_id, full_name, password_hash, role, active, created_at, updated_at) VALUES ('u2', 'vux@yahoo.com', NULL, 'Vux 2', 'hash', 'CUSTOMER', 1, 2000, 2000)");
+        }
+
+        SqliteDatabaseManager migratedDb = new SqliteDatabaseManager(dbFile);
+        UserRepository users = new UserRepository(migratedDb);
+        assertEquals("vux", users.findById("u1").orElseThrow().getUsername());
+        assertEquals("vux_2", users.findById("u2").orElseThrow().getUsername());
     }
 }

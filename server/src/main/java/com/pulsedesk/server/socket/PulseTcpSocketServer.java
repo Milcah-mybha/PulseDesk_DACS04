@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pulsedesk.server.ai.MlClassifierClient;
 import com.pulsedesk.server.ai.OrgKnowledgeInheritanceService;
 import com.pulsedesk.server.ai.SecureAiRagEngine;
+import com.pulsedesk.server.model.ConversationDocument;
 import com.pulsedesk.server.model.FileAttachmentInfo;
 import com.pulsedesk.server.model.MessageDocument;
 import com.pulsedesk.server.model.SenderType;
@@ -28,6 +29,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 
 /**
  * TCP Socket Server thời gian thực cho hệ thống PulseDesk (mặc định cổng 8888).
@@ -41,6 +43,16 @@ import java.util.concurrent.*;
 public class PulseTcpSocketServer {
 
     private static final Logger log = LoggerFactory.getLogger(PulseTcpSocketServer.class);
+    private static final Pattern AI_MENTION_PATTERN = Pattern.compile("(?i)(?:^|\\s)@ai(?=$|\\s|[,.:;!?])");
+
+    public static boolean containsAiMention(String text) {
+        return text != null && !text.isBlank() && AI_MENTION_PATTERN.matcher(text).find();
+    }
+
+    public static String extractAiMentionPrompt(String text) {
+        if (text == null || text.isBlank()) return "";
+        return AI_MENTION_PATTERN.matcher(text).replaceAll(" ").replaceAll("\\s+", " ").trim();
+    }
 
     @Value("${pulsedesk.tcp-server.port:8888}")
     private int port;
@@ -67,6 +79,13 @@ public class PulseTcpSocketServer {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private MlClassifierClient mlClassifierClient;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.pulsedesk.server.repository.ConversationRepository conversationRepository;
+
+    public void setConversationRepository(com.pulsedesk.server.repository.ConversationRepository conversationRepository) {
+        this.conversationRepository = conversationRepository;
+    }
 
     public void setMlClassifierClient(MlClassifierClient mlClassifierClient) {
         this.mlClassifierClient = mlClassifierClient;
@@ -201,12 +220,20 @@ public class PulseTcpSocketServer {
             String senderStr = switch (savedMsg.getSenderType()) {
                 case CUSTOMER -> "CUSTOMER";
                 case ADMIN -> "ADMIN";
+                case AI_ASSISTANT -> "AI_ASSISTANT";
+                case SYSTEM -> "SYSTEM";
                 default -> "AGENT";
             };
             String senderName = savedMsg.getSenderName() != null && !savedMsg.getSenderName().isBlank()
                     ? savedMsg.getSenderName()
-                    : (isCustomer ? "Khách hàng" : "Nhân viên CSKH");
-            String customerFacingName = (!isCustomer && SupportShiftAndLockService.isSupportConversation(convId))
+                    : (savedMsg.getSenderType() == SenderType.AI_ASSISTANT
+                    ? "Trợ lý AI"
+                    : (isCustomer ? "Khách hàng" : "Nhân viên CSKH"));
+            boolean maskSupportAgent = !isCustomer
+                    && savedMsg.getSenderType() != SenderType.AI_ASSISTANT
+                    && savedMsg.getSenderType() != SenderType.SYSTEM
+                    && SupportShiftAndLockService.isSupportConversation(convId);
+            String customerFacingName = maskSupportAgent
                     ? SupportShiftAndLockService.CUSTOMER_FACING_SUPPORT_NAME
                     : senderName;
             Map<String, Object> outbound = new HashMap<>();
@@ -220,6 +247,7 @@ public class PulseTcpSocketServer {
             outbound.put("internalSenderName", senderName);
             outbound.put("sender", senderStr);
             outbound.put("message", savedMsg.getContent() != null ? savedMsg.getContent() : "");
+            putRichMessageFields(outbound, savedMsg);
             outbound.put("timestamp", System.currentTimeMillis());
             if (savedMsg.getAttachment() != null) {
                 var att = savedMsg.getAttachment();
@@ -236,6 +264,114 @@ public class PulseTcpSocketServer {
         }
     }
 
+    /**
+     * Khi thành viên nhắc @AI trong đoạn chat (nhóm / DM / CSKH), tự động trả lời công khai
+     * bằng tin nhắn SenderType.AI_ASSISTANT để toàn bộ thành viên cùng thấy.
+     */
+    public void triggerSharedAiMentionIfNeeded(String conversationId, MessageDocument userMessage) {
+        if (conversationId == null || conversationId.isBlank()
+                || userMessage == null
+                || userMessage.getSenderType() == SenderType.AI_ASSISTANT
+                || userMessage.getSenderType() == SenderType.SYSTEM
+                || secureAiRagEngine == null
+                || databaseService == null
+                || !containsAiMention(userMessage.getContent())) {
+            return;
+        }
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                String extracted = extractAiMentionPrompt(userMessage.getContent());
+                String prompt = extracted.isBlank()
+                        ? "Hãy hỗ trợ trả lời và tóm tắt nhanh tình huống hiện tại cho mọi người trong đoạn chat."
+                        : extracted;
+
+                boolean isGroup = conversationId.startsWith("grp_") || conversationId.startsWith("group_");
+                String title = isGroup ? "Nhóm trao đổi" : "Đoạn chat";
+                Map<String, String> nicknames = Map.of();
+                if (conversationRepository != null) {
+                    try {
+                        Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
+                        if (convOpt != null && convOpt.isPresent()) {
+                            ConversationDocument conv = convOpt.get();
+                            if (conv.getCustomerName() != null && !conv.getCustomerName().isBlank()) {
+                                title = conv.getCustomerName().trim();
+                            }
+                            if (conv.getMemberNicknames() != null) {
+                                nicknames = conv.getMemberNicknames();
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                String askerId = userMessage.getSenderId() != null ? userMessage.getSenderId() : "";
+                String askerDisplay = resolveDisplayWithNickname(askerId, userMessage.getSenderName(), nicknames);
+
+                List<String> recentLines = new ArrayList<>();
+                boolean includesCurrent = false;
+                try {
+                    List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
+                            .get(3, TimeUnit.SECONDS);
+                    if (msgs != null && !msgs.isEmpty()) {
+                        int start = Math.max(0, msgs.size() - 16);
+                        for (int i = start; i < msgs.size(); i++) {
+                            MessageDocument m = msgs.get(i);
+                            if (m == null || m.getContent() == null || m.getContent().isBlank()) continue;
+                            if (userMessage.getId() != null && userMessage.getId().equals(m.getId())) {
+                                includesCurrent = true;
+                            }
+                            String label = resolveDisplayWithNickname(m.getSenderId(), m.getSenderName(), nicknames);
+                            recentLines.add("[" + label + "]: " + m.getContent().trim());
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                if (!includesCurrent) {
+                    recentLines.add("[" + askerDisplay + "]: " + userMessage.getContent().trim());
+                }
+
+                String sharedPrompt = "[" + askerDisplay + "] vừa gọi @AI công khai trong "
+                        + (isGroup ? "nhóm \"" + title + "\"" : "đoạn chat \"" + title + "\"")
+                        + " (tất cả thành viên đều thấy câu trả lời này). Yêu cầu: " + prompt;
+
+                var rag = secureAiRagEngine.processInChatAssistantQuery(
+                        sharedPrompt, title, recentLines, "STAFF", askerId, List.of()
+                );
+                if (rag == null || rag.answer() == null || rag.answer().isBlank()) {
+                    return;
+                }
+                String aiMsgId = "ai_" + UUID.randomUUID().toString().substring(0, 10);
+                databaseService.saveIncomingMessageAsync(
+                        aiMsgId,
+                        conversationId,
+                        "ai_pulsedesk",
+                        "Trợ lý AI",
+                        SenderType.AI_ASSISTANT,
+                        rag.answer().trim(),
+                        null
+                ).thenAccept(this::broadcastChatMessageFromHttp);
+            } catch (Exception ex) {
+                log.warn("Không thể xử lý @AI chung trong hội thoại {}: {}", conversationId, ex.getMessage());
+            }
+        });
+    }
+
+    private static String resolveDisplayWithNickname(String senderId, String senderName, Map<String, String> nicknames) {
+        if (nicknames != null && !nicknames.isEmpty() && senderId != null && !senderId.isBlank()) {
+            String key = ApiSessionManager.normalizeAccountKey(senderId);
+            for (Map.Entry<String, String> e : nicknames.entrySet()) {
+                if (key.equals(ApiSessionManager.normalizeAccountKey(e.getKey()))
+                        && e.getValue() != null && !e.getValue().isBlank()) {
+                    return e.getValue().trim();
+                }
+            }
+        }
+        if (senderName != null && !senderName.isBlank()) return senderName.trim();
+        if (senderId != null && !senderId.isBlank()) return senderId.trim();
+        return "Thành viên";
+    }
+
     private boolean canClientReceiveConversation(ClientHandler client, String conversationId) {
         if (client == null || conversationId == null || conversationId.isBlank()) {
             return false;
@@ -247,13 +383,29 @@ public class PulseTcpSocketServer {
         if (roleOpt.isEmpty()) {
             return false;
         }
-        return ApiSessionManager.canAccessConversation(
+        boolean baseAllowed = ApiSessionManager.canAccessConversation(
                 roleOpt.get(),
                 client.authenticatedEmail,
                 client.boundUserKey,
                 client.authenticatedUserId,
                 conversationId
         );
+        if (!baseAllowed) {
+            return false;
+        }
+        if ((conversationId.startsWith("grp_") || conversationId.startsWith("group_")) && conversationRepository != null) {
+            try {
+                Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
+                if (convOpt != null && convOpt.isPresent()) {
+                    List<String> members = convOpt.get().getMemberIds();
+                    if (members != null && !members.isEmpty()) {
+                        return clientMatchesAnyMember(client, members);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return true;
     }
 
     private boolean isStaffOrAdminClient(ClientHandler client) {
@@ -325,13 +477,147 @@ public class PulseTcpSocketServer {
             packet.put("timestamp", System.currentTimeMillis());
             String payload = objectMapper.writeValueAsString(packet);
             for (ClientHandler client : activeClients) {
-                if (isStaffOrAdminClient(client)) {
+                if (canClientReceiveConversation(client, record.conversationId())) {
                     client.sendRaw(payload);
                 }
             }
         } catch (Exception e) {
             log.warn("Lỗi broadcast SPAM_STATUS_UPDATE: {}", e.getMessage());
         }
+    }
+
+    public void broadcastGroupCreatedOrUpdated(ConversationDocument group, String actorName) {
+        if (group == null || group.getId() == null || group.getId().isBlank()) return;
+        try {
+            List<String> members = group.getMemberIds() != null ? group.getMemberIds() : List.of();
+            Map<String, Object> packet = new HashMap<>();
+            packet.put("type", "GROUP_SYNC");
+            packet.put("id", group.getId());
+            packet.put("customerName", group.getCustomerName() != null ? group.getCustomerName() : "Nhóm nội bộ");
+            packet.put("topic", group.getIssueType() != null ? group.getIssueType() : "Trao đổi nội bộ");
+            packet.put("groupCode", group.getGroupCode() != null ? group.getGroupCode() : "");
+            packet.put("memberCount", Math.max(1, members.size()));
+            packet.put("members", members);
+            packet.put("memberNicknames", group.getMemberNicknames() != null ? group.getMemberNicknames() : Map.of());
+            packet.put("ownerId", group.getOwnerId() != null ? group.getOwnerId() : "");
+            packet.put("memberRoles", group.getMemberRoles() != null ? group.getMemberRoles() : Map.of());
+            packet.put("mutedMemberIds", group.getMutedMemberIds() != null ? group.getMutedMemberIds() : List.of());
+            packet.put("onlyAdminsCanSend", group.isOnlyAdminsCanSend());
+            packet.put("onlyAdminsCanEditInfo", group.isOnlyAdminsCanEditInfo());
+            packet.put("onlyAdminsCanAddMembers", group.isOnlyAdminsCanAddMembers());
+            packet.put("pinnedMessageId", group.getPinnedMessageId() != null ? group.getPinnedMessageId() : "");
+            packet.put("senderName", actorName != null && !actorName.isBlank() ? actorName : "Đồng nghiệp");
+            packet.put("timestamp", System.currentTimeMillis());
+            String payload = objectMapper.writeValueAsString(packet);
+            for (ClientHandler client : activeClients) {
+                if (members.isEmpty() || clientMatchesAnyMember(client, members)) {
+                    client.sendRaw(payload);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast GROUP_SYNC: {}", e.getMessage());
+        }
+    }
+
+    public void broadcastMessageUpdated(MessageDocument savedMsg) {
+        if (savedMsg == null || savedMsg.getConversationId() == null) return;
+        try {
+            String convId = savedMsg.getConversationId();
+            boolean isCustomer = savedMsg.getSenderType() == SenderType.CUSTOMER;
+            String senderStr = switch (savedMsg.getSenderType() != null ? savedMsg.getSenderType() : SenderType.CUSTOMER) {
+                case CUSTOMER -> "CUSTOMER";
+                case ADMIN -> "ADMIN";
+                default -> "AGENT";
+            };
+            String senderName = savedMsg.getSenderName() != null ? savedMsg.getSenderName() : "Thành viên";
+            Map<String, Object> packet = new HashMap<>();
+            packet.put("type", "MESSAGE_UPDATED");
+            packet.put("id", savedMsg.getId());
+            packet.put("conversationId", convId);
+            packet.put("senderId", savedMsg.getSenderId() != null ? savedMsg.getSenderId() : "");
+            packet.put("senderName", senderName);
+            packet.put("customerFacingName", (!isCustomer && SupportShiftAndLockService.isSupportConversation(convId))
+                    ? SupportShiftAndLockService.CUSTOMER_FACING_SUPPORT_NAME : senderName);
+            packet.put("sender", senderStr);
+            packet.put("message", savedMsg.getContent() != null ? savedMsg.getContent() : "");
+            putRichMessageFields(packet, savedMsg);
+            packet.put("timestamp", savedMsg.getTimestamp() != null ? savedMsg.getTimestamp().toEpochMilli() : System.currentTimeMillis());
+            if (savedMsg.getAttachment() != null) {
+                var att = savedMsg.getAttachment();
+                Map<String, Object> attMap = new HashMap<>();
+                attMap.put("fileName", att.getFileName());
+                attMap.put("fileSizeBytes", att.getFileSizeBytes());
+                attMap.put("verificationHash", att.getSha256());
+                attMap.put("isVerified", true);
+                packet.put("attachment", attMap);
+            }
+            broadcastChatMessage(objectMapper.writeValueAsString(packet), convId, null);
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast MESSAGE_UPDATED: {}", e.getMessage());
+        }
+    }
+
+    public void broadcastMessageDeleted(String conversationId, String messageId) {
+        if (conversationId == null || conversationId.isBlank() || messageId == null || messageId.isBlank()) return;
+        try {
+            Map<String, Object> packet = new HashMap<>();
+            packet.put("type", "MESSAGE_DELETED");
+            packet.put("conversationId", conversationId);
+            packet.put("messageId", messageId);
+            packet.put("timestamp", System.currentTimeMillis());
+            broadcastChatMessage(objectMapper.writeValueAsString(packet), conversationId, null);
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast MESSAGE_DELETED: {}", e.getMessage());
+        }
+    }
+
+    public void broadcastGroupRemoved(String conversationId, List<String> targetMembers, String reason) {
+        if (conversationId == null || conversationId.isBlank() || targetMembers == null || targetMembers.isEmpty()) return;
+        try {
+            Map<String, Object> packet = new HashMap<>();
+            packet.put("type", "GROUP_REMOVED");
+            packet.put("conversationId", conversationId);
+            packet.put("reason", reason != null ? reason : "Bạn không còn trong nhóm này.");
+            packet.put("timestamp", System.currentTimeMillis());
+            String payload = objectMapper.writeValueAsString(packet);
+            for (ClientHandler client : activeClients) {
+                if (clientMatchesAnyMember(client, targetMembers)) {
+                    client.sendRaw(payload);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Lỗi broadcast GROUP_REMOVED: {}", e.getMessage());
+        }
+    }
+
+    private static void putRichMessageFields(Map<String, Object> map, MessageDocument msg) {
+        if (msg == null) return;
+        map.put("replyToMessageId", msg.getReplyToMessageId() != null ? msg.getReplyToMessageId() : "");
+        map.put("replyToSenderName", msg.getReplyToSenderName() != null ? msg.getReplyToSenderName() : "");
+        map.put("replyToSnippet", msg.getReplyToSnippet() != null ? msg.getReplyToSnippet() : "");
+        map.put("forwarded", msg.isForwarded());
+        map.put("forwardedFromName", msg.getForwardedFromName() != null ? msg.getForwardedFromName() : "");
+        map.put("edited", msg.isEdited());
+        map.put("recalled", msg.isRecalled());
+        map.put("recalledBy", msg.getRecalledBy() != null ? msg.getRecalledBy() : "");
+        map.put("pinned", msg.isPinned());
+    }
+
+    private boolean clientMatchesAnyMember(ClientHandler client, List<String> members) {
+        if (client == null || members == null || members.isEmpty()) return false;
+        Set<String> keys = ApiSessionManager.candidateAccountKeys(
+                client.authenticatedEmail,
+                client.boundUserKey,
+                client.authenticatedUserId
+        );
+        for (String m : members) {
+            if (m == null || m.isBlank()) continue;
+            if (client.authenticatedEmail != null && m.equalsIgnoreCase(client.authenticatedEmail)) return true;
+            if (client.boundUserKey != null && m.equalsIgnoreCase(client.boundUserKey)) return true;
+            if (client.authenticatedUserId != null && m.equalsIgnoreCase(client.authenticatedUserId)) return true;
+            if (keys.contains(ApiSessionManager.normalizeAccountKey(m))) return true;
+        }
+        return false;
     }
 
     /**
@@ -570,6 +856,12 @@ public class PulseTcpSocketServer {
             authenticatedEmail = session.email();
             authenticatedRole = session.role().name();
             bindSessionIdentity(session.preferredSenderId(), session.preferredDisplayName(), authenticatedRole);
+            if (isStaffOrAdminClient(this)) {
+                var restored = shiftAndLockService.recordHeartbeat(session.preferredSenderId());
+                if (restored != null) {
+                    broadcastShiftState(restored);
+                }
+            }
             sendJson(Map.of(
                     "type", "AUTH_TOKEN_OK",
                     "status", "SUCCESS",
@@ -696,7 +988,7 @@ public class PulseTcpSocketServer {
 
         // G. Đồng bộ nhóm chat mới tạo giữa các Client đang trực tuyến
         private void handleGroupSync(JsonNode root) {
-            if (!requireStaffSocketRole()) return;
+            if (!requireAuthenticatedSocket()) return;
             try {
                 String groupId = root.path("id").asText("grp_" + System.currentTimeMillis());
                 Map<String, Object> outbound = new HashMap<>();
@@ -837,25 +1129,89 @@ public class PulseTcpSocketServer {
         private void handleChatMessage(JsonNode root) {
             if (!requireAuthenticatedSocket()) return;
             String convId = root.path("conversationId").asText("");
+            String clientMessageId = root.path("id").asText("").trim();
             if (!canClientReceiveConversation(this, convId)) {
                 sendJson(Map.of(
                         "type", "SECURITY_ERROR",
                         "code", "FORBIDDEN",
                         "conversationId", convId,
+                        "messageId", clientMessageId,
                         "error", "Bạn không có quyền gửi tin nhắn vào cuộc hội thoại này."
                 ));
                 return;
             }
+            if ((convId.startsWith("grp_") || convId.startsWith("group_")) && conversationRepository != null) {
+                try {
+                    Optional<ConversationDocument> grpOpt = conversationRepository.findById(convId);
+                    if (grpOpt != null && grpOpt.isPresent() && grpOpt.get().isGroup()) {
+                        ConversationDocument grp = grpOpt.get();
+                        Set<String> cKeys = ApiSessionManager.candidateAccountKeys(
+                                this.authenticatedEmail, this.boundUserKey, this.authenticatedUserId);
+                        String ownerKey = (grp.getOwnerId() != null && !grp.getOwnerId().isBlank())
+                                ? ApiSessionManager.normalizeAccountKey(grp.getOwnerId())
+                                : ((grp.getCustomerId() != null && !grp.getCustomerId().isBlank())
+                                    ? ApiSessionManager.normalizeAccountKey(grp.getCustomerId()) : "");
+                        boolean isOwner = !ownerKey.isBlank() && cKeys.contains(ownerKey);
+                        boolean isAdmin = isOwner;
+                        if (!isAdmin && grp.getMemberRoles() != null) {
+                            for (Map.Entry<String, String> e : grp.getMemberRoles().entrySet()) {
+                                if (cKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey()))
+                                        && ("OWNER".equalsIgnoreCase(e.getValue()) || "ADMIN".equalsIgnoreCase(e.getValue()))) {
+                                    isAdmin = true;
+                                    break;
+                                }
+                            }
+                        }
+                        boolean isMuted = false;
+                        if (!isOwner && grp.getMutedMemberIds() != null) {
+                            for (String m : grp.getMutedMemberIds()) {
+                                if (cKeys.contains(ApiSessionManager.normalizeAccountKey(m))) {
+                                    isMuted = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (isMuted) {
+                            sendJson(Map.of(
+                                    "type", "SECURITY_ERROR",
+                                    "code", "MEMBER_MUTED",
+                                    "conversationId", convId,
+                                    "messageId", clientMessageId,
+                                    "error", "Bạn đang bị tạm cấm gửi tin nhắn trong nhóm này."
+                            ));
+                            return;
+                        }
+                        if (grp.isOnlyAdminsCanSend() && !isAdmin) {
+                            sendJson(Map.of(
+                                    "type", "SECURITY_ERROR",
+                                    "code", "GROUP_ADMINS_ONLY",
+                                    "conversationId", convId,
+                                    "messageId", clientMessageId,
+                                    "error", "Nhóm đang bật chế độ chỉ Trưởng nhóm hoặc Phó nhóm được gửi tin nhắn."
+                            ));
+                            return;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
 
-            String clientMessageId = root.path("id").asText("").trim();
             boolean isCustomerSender = "CUSTOMER".equalsIgnoreCase(authenticatedRole);
+            boolean isSupportChannel = SupportShiftAndLockService.isSupportConversation(convId);
             String senderId = resolvedSocketUserId();
             String requestedName = root.path("senderName").asText("").trim();
-            String senderName = (!isCustomerSender && !requestedName.isBlank())
-                    ? requestedName
-                    : ((boundUserName != null && !boundUserName.isBlank())
-                    ? boundUserName
-                    : (isCustomerSender ? "Khách hàng" : "Nhân viên CSKH"));
+            String senderName;
+            if (!isSupportChannel) {
+                senderName = (boundUserName != null && !boundUserName.isBlank())
+                        ? boundUserName
+                        : (!requestedName.isBlank() ? requestedName : "Thành viên");
+            } else {
+                senderName = (!isCustomerSender && !requestedName.isBlank())
+                        ? requestedName
+                        : ((boundUserName != null && !boundUserName.isBlank())
+                        ? boundUserName
+                        : (isCustomerSender ? "Khách hàng" : "Nhân viên CSKH"));
+            }
             String senderStr = isCustomerSender
                     ? "CUSTOMER"
                     : ("ADMIN".equalsIgnoreCase(authenticatedRole) ? "ADMIN" : "AGENT");
@@ -872,6 +1228,7 @@ public class PulseTcpSocketServer {
                 blocked.put("type", "MESSAGE_MODERATION_BLOCKED");
                 blocked.put("code", moderation.code());
                 blocked.put("conversationId", convId);
+                blocked.put("messageId", clientMessageId);
                 blocked.put("message", moderation.message());
                 blocked.put("matchedTerms", moderation.matchedTerms());
                 blocked.put("politeSuggestion", moderation.politeSuggestion());
@@ -887,6 +1244,7 @@ public class PulseTcpSocketServer {
                 spamBlocked.put("type", "SPAM_BLOCKED");
                 spamBlocked.put("code", spamCheck.code());
                 spamBlocked.put("conversationId", convId);
+                spamBlocked.put("messageId", clientMessageId);
                 spamBlocked.put("reason", spamCheck.reason());
                 spamBlocked.put("message", spamCheck.userMessage());
                 spamBlocked.put("retryAfterSeconds", spamCheck.retryAfterSeconds());
@@ -909,6 +1267,7 @@ public class PulseTcpSocketServer {
                 err.put("type", "CONVERSATION_LOCKED_BY_OTHER");
                 err.put("code", lockCheck.code());
                 err.put("conversationId", convId);
+                err.put("messageId", clientMessageId);
                 err.put("message", lockCheck.message());
                 if (lockCheck.lockRecord() != null) {
                     err.put("lock", shiftAndLockService.toLockMap(lockCheck.lockRecord()));
@@ -954,6 +1313,11 @@ public class PulseTcpSocketServer {
 
             final Map<String, Object> finalAttachmentMap = attachmentMap;
             final String finalText = text;
+            final String replyToId = root.path("replyToMessageId").asText("").trim();
+            final String replyToSender = root.path("replyToSenderName").asText("").trim();
+            final String replyToSnippet = root.path("replyToSnippet").asText("").trim();
+            final boolean isForwarded = root.path("forwarded").asBoolean(false);
+            final String forwardedFrom = root.path("forwardedFromName").asText("").trim();
             databaseService.saveIncomingMessageAsync(
                     clientMessageId,
                     convId,
@@ -961,7 +1325,12 @@ public class PulseTcpSocketServer {
                     senderName,
                     senderType,
                     finalText,
-                    attachmentInfo
+                    attachmentInfo,
+                    replyToId.isEmpty() ? null : replyToId,
+                    replyToSender.isEmpty() ? null : replyToSender,
+                    replyToSnippet.isEmpty() ? null : replyToSnippet,
+                    isForwarded,
+                    forwardedFrom.isEmpty() ? null : forwardedFrom
             ).thenAccept(savedMsg -> {
                 try {
                     Map<String, Object> outbound = new HashMap<>();
@@ -977,6 +1346,7 @@ public class PulseTcpSocketServer {
                     outbound.put("senderAvatar", senderAvatar);
                     outbound.put("sender", senderStr);
                     outbound.put("message", finalText);
+                    putRichMessageFields(outbound, savedMsg);
                     outbound.put("timestamp", System.currentTimeMillis());
                     if (finalAttachmentMap != null) {
                         outbound.put("attachment", finalAttachmentMap);
@@ -985,6 +1355,12 @@ public class PulseTcpSocketServer {
                 } catch (Exception e) {
                     log.error("Lỗi serialize broadcast: {}", e.getMessage());
                 }
+                if (orgKnowledgeService != null && finalText != null && finalText.trim().length() >= 6) {
+                    orgKnowledgeService.autoLearnFromConversationAsync(
+                            convId, senderId, senderName, senderType.name()
+                    );
+                }
+                triggerSharedAiMentionIfNeeded(convId, savedMsg);
                 if (isCustomerSender && SupportShiftAndLockService.isSupportConversation(convId) && !finalText.isBlank()) {
                     CompletableFuture.runAsync(() -> {
                         try {

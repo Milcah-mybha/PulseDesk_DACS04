@@ -51,6 +51,7 @@ public class GeminiAiService {
             .build();
 
     public record DistilledQa(String question, String answer, String category, List<String> tags) {}
+    public record ContextualSuggestionOption(String text, String sourceLabel, double confidence) {}
 
     public boolean isConfigured() {
         if (apiKey == null) {
@@ -191,6 +192,97 @@ public class GeminiAiService {
                 return isCopilotMode ? answer.trim().replaceAll("^\"|\"$", "") : answer;
             }
             return fallbackHybridSynthesis(userQuestion, officialDocs, inheritedMemories, isStaffOrAdmin, isCopilotMode);
+        });
+    }
+
+    /**
+     * Trợ lý AI tích hợp ngay trong từng đoạn chat:
+     * đọc ngữ cảnh gần nhất của cuộc hội thoại + Trí nhớ Tổ chức + Tài liệu Chính thức
+     * để tóm tắt, trích xuất đầu việc, soạn câu trả lời mẫu, viết lại lịch sự hoặc giải đáp câu hỏi.
+     */
+    public CompletableFuture<String> generateInChatAssistantResponseAsync(
+            String userInstruction,
+            String conversationTitle,
+            List<String> recentConversationLines,
+            List<Map<String, String>> assistantHistory,
+            List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs,
+            List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories
+    ) {
+        if (!isConfigured()) {
+            return CompletableFuture.completedFuture(
+                    fallbackInChatAssistant(userInstruction, conversationTitle, recentConversationLines, officialDocs, inheritedMemories)
+            );
+        }
+
+        return CompletableFuture.supplyAsync(() -> {
+            StringBuilder context = new StringBuilder();
+            context.append("=== CUỘC HỘI THOẠI: ")
+                    .append(conversationTitle != null && !conversationTitle.isBlank() ? conversationTitle.trim() : "Đoạn chat")
+                    .append(" ===\n");
+            if (recentConversationLines != null && !recentConversationLines.isEmpty()) {
+                int start = Math.max(0, recentConversationLines.size() - 16);
+                for (int i = start; i < recentConversationLines.size(); i++) {
+                    String line = recentConversationLines.get(i);
+                    if (line != null && !line.isBlank()) {
+                        context.append(line.trim()).append("\n");
+                    }
+                }
+            } else {
+                context.append("(Chưa có tin nhắn nào trong đoạn chat)\n");
+            }
+            context.append("\n");
+
+            if (officialDocs != null && !officialDocs.isEmpty()) {
+                context.append("=== TẦNG 1: TÀI LIỆU CHÍNH THỨC PULSEDESK ===\n");
+                for (int i = 0; i < officialDocs.size(); i++) {
+                    var item = officialDocs.get(i);
+                    KnowledgeBaseDocument doc = item.doc();
+                    context.append("[KB-").append(i + 1).append("] (Khớp ")
+                            .append(Math.round(item.score() * 100)).append("%) ")
+                            .append(doc.getTitle()).append(": ").append(doc.getContent()).append("\n\n");
+                }
+            }
+
+            if (inheritedMemories != null && !inheritedMemories.isEmpty()) {
+                context.append("=== TẦNG 2: TRÍ NHỚ AI TOÀN TỔ CHỨC ===\n");
+                for (int i = 0; i < inheritedMemories.size(); i++) {
+                    var item = inheritedMemories.get(i);
+                    var mem = item.memory();
+                    context.append("[MEM-").append(i + 1).append("] (Khớp ")
+                            .append(Math.round(item.score() * 100)).append("% | Nguồn: ")
+                            .append(mem.getContributorName()).append(" - ").append(mem.getDepartment()).append(")\n")
+                            .append("Hỏi: ").append(mem.getCanonicalQuestion()).append("\n")
+                            .append("Đáp: ").append(mem.getVerifiedAnswer()).append("\n\n");
+                }
+            }
+
+            String systemInstruction = "Bạn là Trợ lý AI tích hợp trực tiếp trong khung chat PulseDesk. "
+                    + "Bạn đọc được lịch sử tin nhắn gần nhất của đoạn chat hiện tại, Tài liệu Chính thức (Tầng 1) "
+                    + "và Trí nhớ AI Tổ chức (Tầng 2). Hãy thực hiện yêu cầu của người dùng bằng tiếng Việt rõ ràng, "
+                    + "ngắn gọn, thực dụng: tóm tắt, rút trích đầu việc cần làm, soạn tin nhắn sẵn sàng gửi vào chat, "
+                    + "viết lại lịch sự, dịch hoặc giải đáp chính sách dựa trên trí nhớ. Nếu soạn tin nhắn trả lời, "
+                    + "viết tự nhiên để người dùng bấm Chèn/Gửi ngay.";
+
+            List<Map<String, Object>> contents = new ArrayList<>();
+            if (assistantHistory != null && !assistantHistory.isEmpty()) {
+                int start = Math.max(0, assistantHistory.size() - 6);
+                for (int i = start; i < assistantHistory.size(); i++) {
+                    Map<String, String> turn = assistantHistory.get(i);
+                    String text = turn.getOrDefault("text", "").trim();
+                    if (text.isEmpty()) continue;
+                    String role = "model".equalsIgnoreCase(turn.get("role")) ? "model" : "user";
+                    contents.add(Map.of("role", role, "parts", List.of(Map.of("text", text))));
+                }
+            }
+
+            String userPrompt = context + "=== YÊU CẦU NGƯỜI DÙNG ===\n" + userInstruction;
+            contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", userPrompt))));
+
+            String answer = callGeminiText(systemInstruction, contents, 0.35, 900, 15);
+            if (answer != null && !answer.isBlank()) {
+                return answer.trim();
+            }
+            return fallbackInChatAssistant(userInstruction, conversationTitle, recentConversationLines, officialDocs, inheritedMemories);
         });
     }
 
@@ -408,5 +500,451 @@ public class GeminiAiService {
             }
         }
         return sb.toString().trim();
+    }
+
+    private String fallbackInChatAssistant(
+            String userInstruction,
+            String conversationTitle,
+            List<String> recentConversationLines,
+            List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs,
+            List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories
+    ) {
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(userInstruction != null ? userInstruction : "");
+        List<String> lines = recentConversationLines != null
+                ? recentConversationLines.stream().filter(l -> l != null && !l.isBlank()).toList()
+                : List.of();
+        String latestLine = lines.isEmpty() ? "" : lines.get(lines.size() - 1);
+
+        if (norm.contains("tom tat") || norm.contains("summary") || norm.contains("tong hop")) {
+            if (lines.isEmpty()) {
+                return "Đoạn chat hiện chưa có tin nhắn nào để tóm tắt.";
+            }
+            StringBuilder sb = new StringBuilder("Tóm tắt cuộc hội thoại");
+            if (conversationTitle != null && !conversationTitle.isBlank()) {
+                sb.append(" \"").append(conversationTitle.trim()).append("\"");
+            }
+            sb.append(" (").append(lines.size()).append(" tin nhắn gần nhất):\n");
+            int start = Math.max(0, lines.size() - 5);
+            for (int i = start; i < lines.size(); i++) {
+                String l = lines.get(i).trim();
+                sb.append("• ").append(l.length() > 140 ? l.substring(0, 137) + "..." : l).append("\n");
+            }
+            return sb.toString().trim();
+        }
+
+        if (norm.contains("dau viec") || norm.contains("todo") || norm.contains("action")
+                || norm.contains("nhiem vu") || norm.contains("viec can lam")) {
+            StringBuilder sb = new StringBuilder("Các đầu việc gợi ý từ đoạn chat:\n");
+            if (lines.isEmpty()) {
+                sb.append("• Chưa có tin nhắn gần đây — hãy bổ sung thêm ngữ cảnh để AI rút trích đầu việc.");
+                return sb.toString();
+            }
+            List<String> picked = new ArrayList<>();
+            for (int i = lines.size() - 1; i >= 0 && picked.size() < 3; i--) {
+                String l = lines.get(i).trim();
+                String ln = VietnameseSemanticScorer.normalizeVietnamese(l);
+                if (l.contains("?") || ln.contains("can ") || ln.contains("nho ")
+                        || ln.contains("gui ") || ln.contains("kiem tra") || ln.contains("xu ly")) {
+                    picked.add(l);
+                }
+            }
+            if (picked.isEmpty()) {
+                picked.add(latestLine);
+            }
+            for (String p : picked) {
+                sb.append("• Theo dõi / phản hồi: ").append(p.length() > 120 ? p.substring(0, 117) + "..." : p).append("\n");
+            }
+            sb.append("• Xác nhận lại kết quả xử lý với người trao đổi để lưu Trí nhớ AI chuẩn.");
+            return sb.toString().trim();
+        }
+
+        if (norm.contains("lich su") || norm.contains("viet lai") || norm.contains("chuan hoa") || norm.contains("rewrite")) {
+            String raw = userInstruction != null ? userInstruction.trim() : "";
+            String afterColon = raw.contains(":") ? raw.substring(raw.indexOf(':') + 1).trim() : "";
+            String base = !afterColon.isBlank() ? afterColon : (!latestLine.isBlank() ? latestLine.replaceFirst("^\\[[^\\]]+]:\\s*", "") : "");
+            if (base.isBlank()) {
+                return "Dạ em đã tiếp nhận thông tin của anh/chị và sẽ kiểm tra, phản hồi sớm nhất ạ.";
+            }
+            return "Dạ em cảm ơn anh/chị đã trao đổi. Về nội dung \"" + base
+                    + "\", em xin phép kiểm tra kỹ và phản hồi anh/chị ngay trong ít phút tới ạ.";
+        }
+
+        boolean hasInherited = inheritedMemories != null && !inheritedMemories.isEmpty();
+        boolean hasOfficial = officialDocs != null && !officialDocs.isEmpty();
+        if (hasInherited || hasOfficial) {
+            StringBuilder sb = new StringBuilder();
+            if (hasInherited && (!hasOfficial || inheritedMemories.get(0).score() >= officialDocs.get(0).score())) {
+                var top = inheritedMemories.get(0);
+                sb.append(top.memory().getVerifiedAnswer().trim())
+                        .append("\n\n(Nguồn: Trí nhớ AI - ")
+                        .append(top.memory().getContributorName())
+                        .append(", khớp ").append(Math.round(top.score() * 100)).append("%)");
+                if (hasOfficial) {
+                    sb.append("\n• Tài liệu liên quan: ").append(officialDocs.get(0).doc().getTitle());
+                }
+            } else {
+                var top = officialDocs.get(0);
+                sb.append(top.doc().getContent().trim())
+                        .append("\n\n(Nguồn: Tài liệu chính thức - ")
+                        .append(top.doc().getTitle())
+                        .append(", khớp ").append(Math.round(top.score() * 100)).append("%)");
+            }
+            return sb.toString().trim();
+        }
+
+        if (!latestLine.isBlank()) {
+            String cleanLatest = latestLine.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+            String preview = cleanLatest.length() > 90 ? cleanLatest.substring(0, 87) + "..." : cleanLatest;
+            return "Dạ em đã nhận được tin nhắn về \"" + preview + "\" và đang kiểm tra thông tin để phản hồi anh/chị sớm nhất ạ.";
+        }
+        return "Dạ em sẵn sàng hỗ trợ! Bạn có thể nhờ em tóm tắt đoạn chat, rút trích đầu việc hoặc soạn câu trả lời theo Trí nhớ AI.";
+    }
+
+    /**
+     * Sinh 2-3 gợi ý trả lời sát với vai trò thành viên, thói quen xưng hô/văn phong
+     * và đúng diễn biến hiện tại của đoạn chat (chỉ trích dẫn KB/Trí nhớ khi thực sự khớp >= 0.52).
+     */
+    public CompletableFuture<List<ContextualSuggestionOption>> generateContextualReplySuggestionsAsync(
+            String conversationType,
+            String conversationTitle,
+            String memberRole,
+            String memberDisplayName,
+            String memberNickname,
+            String habitSummary,
+            List<String> userSampleMessages,
+            List<String> recentConversationLines,
+            boolean lastSpeakerIsMe,
+            String latestSpeakerName,
+            String latestMessageText,
+            List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs,
+            List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories
+    ) {
+        if (!isConfigured()) {
+            return CompletableFuture.completedFuture(fallbackContextualSuggestions(
+                    conversationType, conversationTitle, memberRole, memberDisplayName, memberNickname,
+                    habitSummary, lastSpeakerIsMe, latestSpeakerName, latestMessageText, relevantDocs, relevantMemories
+            ));
+        }
+
+        return CompletableFuture.supplyAsync(() -> {
+            String convType = conversationType == null ? "DM" : conversationType.trim().toUpperCase(Locale.ROOT);
+            String role = memberRole == null ? "CUSTOMER" : memberRole.trim().toUpperCase(Locale.ROOT);
+            boolean isSupport = "SUPPORT".equals(convType);
+            boolean isGroup = "GROUP".equals(convType);
+            boolean isStaffOrAdmin = "STAFF".equals(role) || "ADMIN".equals(role);
+
+            String personaRule;
+            if (isSupport && isStaffOrAdmin) {
+                personaRule = "Bạn đang đóng vai NHÂN VIÊN CSKH PulseDesk phản hồi khách hàng một cách lịch sự, chuyên nghiệp, rõ ràng.";
+            } else if (isSupport) {
+                personaRule = "Bạn đang đóng vai KHÁCH HÀNG đang trao đổi với bộ phận CSKH. TUYỆT ĐỐI KHÔNG nói giọng nhân viên CSKH kiểu 'Dạ em đã tiếp nhận thông tin của anh/chị'.";
+            } else if (isGroup) {
+                String nickNote = (memberNickname != null && !memberNickname.isBlank())
+                        ? " (biệt danh nhóm: " + memberNickname.trim() + ")"
+                        : "";
+                personaRule = "Bạn đang đóng vai THÀNH VIÊN \"" + (memberDisplayName == null ? "Bạn" : memberDisplayName.trim())
+                        + "\"" + nickNote + " trong nhóm \"" + (conversationTitle == null ? "Nhóm" : conversationTitle.trim())
+                        + "\". Hãy nói chuyện tự nhiên như đồng đội làm việc chung, đúng vai trò/biệt danh, KHÔNG dùng mẫu câu CSKH cứng nhắc trừ khi tin nhắn mẫu của chính người dùng viết vậy.";
+            } else {
+                personaRule = "Bạn đang đóng vai người dùng \"" + (memberDisplayName == null ? "Bạn" : memberDisplayName.trim())
+                        + "\" trong đoạn chat 1-1. Hãy giữ đúng xưng hô, giọng điệu tự nhiên và sát diễn biến đang nói tới.";
+            }
+
+            StringBuilder prompt = new StringBuilder();
+            prompt.append("=== VAI TRÒ & QUY TẮC ===\n").append(personaRule).append("\n\n");
+            prompt.append("=== THÓI QUEN GIAO TIẾP CỦA BẠN ===\n")
+                    .append(habitSummary != null && !habitSummary.isBlank() ? habitSummary.trim() : "Chưa có nhiều dữ liệu mẫu — hãy dùng giọng điệu tự nhiên phù hợp ngữ cảnh.")
+                    .append("\n");
+            if (userSampleMessages != null && !userSampleMessages.isEmpty()) {
+                prompt.append("Các câu gần đây chính bạn từng viết:\n");
+                for (String s : userSampleMessages) {
+                    if (s != null && !s.isBlank()) {
+                        prompt.append("- \"").append(s.trim()).append("\"\n");
+                    }
+                }
+            }
+            prompt.append("\n=== DIỄN BIẾN ĐOẠN CHAT GẦN NHẤT ===\n");
+            if (recentConversationLines != null && !recentConversationLines.isEmpty()) {
+                int start = Math.max(0, recentConversationLines.size() - 14);
+                for (int i = start; i < recentConversationLines.size(); i++) {
+                    String line = recentConversationLines.get(i);
+                    if (line != null && !line.isBlank()) {
+                        prompt.append(line.trim()).append("\n");
+                    }
+                }
+            } else {
+                prompt.append("(Chưa có lịch sử dài)\n");
+            }
+            prompt.append("\nTrạng thái hiện tại: ")
+                    .append(lastSpeakerIsMe
+                            ? "Tin nhắn cuối cùng là DO BẠN gửi (gợi ý câu hỏi tiếp theo, bổ sung ý, hoặc nhắc nhẹ phù hợp)."
+                            : "Tin nhắn cuối cùng do [" + (latestSpeakerName == null || latestSpeakerName.isBlank() ? "Người khác" : latestSpeakerName.trim()) + "] gửi: \"" + (latestMessageText == null ? "" : latestMessageText.trim()) + "\".")
+                    .append("\n\n");
+
+            boolean hasMem = relevantMemories != null && !relevantMemories.isEmpty();
+            boolean hasDocs = relevantDocs != null && !relevantDocs.isEmpty();
+            if (hasMem || hasDocs) {
+                prompt.append("=== TRI THỨC LIÊN QUAN ĐÃ XÁC THỰC ===\n");
+                if (hasMem) {
+                    for (int i = 0; i < relevantMemories.size(); i++) {
+                        var sm = relevantMemories.get(i);
+                        prompt.append("[MEM-").append(i + 1).append("] (khớp ")
+                                .append(Math.round(sm.score() * 100)).append("% | ")
+                                .append(sm.memory().getContributorName()).append("): ")
+                                .append(sm.memory().getVerifiedAnswer()).append("\n");
+                    }
+                }
+                if (hasDocs) {
+                    for (int i = 0; i < relevantDocs.size(); i++) {
+                        var sd = relevantDocs.get(i);
+                        prompt.append("[KB-").append(i + 1).append("] (khớp ")
+                                .append(Math.round(sd.score() * 100)).append("% | ")
+                                .append(sd.doc().getTitle()).append("): ")
+                                .append(sd.doc().getContent()).append("\n");
+                    }
+                }
+                prompt.append("\n");
+            } else {
+                prompt.append("=== TRI THỨC LIÊN QUAN ===\nKhông có tài liệu/chính sách nào khớp trực tiếp với chủ đề này. TUYỆT ĐỐI không tự bịa nguồn tài liệu hoặc trích dẫn quy trình hoàn tiền/bảo hành không liên quan.\n\n");
+            }
+
+            prompt.append("Hãy tạo 3 phương án tin nhắn trả lời ngắn gọn, khác nhau (từ xác nhận nhanh -> hỏi rõ/trao đổi -> chủ động hành động) để người dùng bấm gửi ngay. ")
+                    .append("Chỉ trả về JSON array hợp lệ dạng: [{\"text\":\"...\",\"source\":\"...\"},{\"text\":\"...\",\"source\":\"...\"},{\"text\":\"...\",\"source\":\"...\"}]");
+
+            String systemInstruction = "Bạn là trợ lý gợi ý tin nhắn thông minh của PulseDesk. Luôn nhập vai ĐÚNG người dùng hiện tại, bắt chước tự nhiên thói quen xưng hô/độ dài của họ, bám sát diễn biến cuối cùng của đoạn chat và chỉ trả về JSON array hợp lệ.";
+            List<Map<String, Object>> contents = List.of(
+                    Map.of("role", "user", "parts", List.of(Map.of("text", prompt.toString())))
+            );
+            String raw = callGeminiText(systemInstruction, contents, 0.45, 420, 10);
+            List<ContextualSuggestionOption> parsed = parseContextualSuggestionsJson(raw, relevantDocs, relevantMemories);
+            if (!parsed.isEmpty()) {
+                return parsed;
+            }
+            return fallbackContextualSuggestions(
+                    conversationType, conversationTitle, memberRole, memberDisplayName, memberNickname,
+                    habitSummary, lastSpeakerIsMe, latestSpeakerName, latestMessageText, relevantDocs, relevantMemories
+            );
+        });
+    }
+
+    private List<ContextualSuggestionOption> parseContextualSuggestionsJson(
+            String raw,
+            List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs,
+            List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories
+    ) {
+        if (raw == null || raw.isBlank()) return List.of();
+        try {
+            String trimmed = raw.trim();
+            int start = trimmed.indexOf('[');
+            int end = trimmed.lastIndexOf(']');
+            if (start == -1 || end <= start) return List.of();
+            JsonNode arr = objectMapper.readTree(trimmed.substring(start, end + 1));
+            if (!arr.isArray()) return List.of();
+
+            String kbSource = "";
+            double kbScore = 0.0;
+            if (relevantMemories != null && !relevantMemories.isEmpty()) {
+                kbSource = "Trí nhớ AI • " + relevantMemories.get(0).memory().getContributorName();
+                kbScore = Math.round(relevantMemories.get(0).score() * 1000.0) / 1000.0;
+            } else if (relevantDocs != null && !relevantDocs.isEmpty()) {
+                kbSource = "Tài liệu • " + relevantDocs.get(0).doc().getTitle();
+                kbScore = Math.round(relevantDocs.get(0).score() * 1000.0) / 1000.0;
+            }
+
+            List<ContextualSuggestionOption> result = new ArrayList<>();
+            for (JsonNode n : arr) {
+                if (result.size() >= 3) break;
+                String text = n.path("text").asText("").trim();
+                if (text.isBlank()) continue;
+                boolean attachKb = result.isEmpty() && !kbSource.isBlank();
+                String src = attachKb ? kbSource : "Theo vai trò & thói quen của bạn";
+                double conf = attachKb ? kbScore : 0.0;
+                result.add(new ContextualSuggestionOption(text, src, conf));
+            }
+            return result;
+        } catch (Exception ex) {
+            log.debug("Không parse được JSON gợi ý theo ngữ cảnh: {}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<ContextualSuggestionOption> fallbackContextualSuggestions(
+            String conversationType,
+            String conversationTitle,
+            String memberRole,
+            String memberDisplayName,
+            String memberNickname,
+            String habitSummary,
+            boolean lastSpeakerIsMe,
+            String latestSpeakerName,
+            String latestMessageText,
+            List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs,
+            List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories
+    ) {
+        String convType = conversationType == null ? "DM" : conversationType.trim().toUpperCase(Locale.ROOT);
+        String role = memberRole == null ? "CUSTOMER" : memberRole.trim().toUpperCase(Locale.ROOT);
+        boolean isSupport = "SUPPORT".equals(convType);
+        boolean isGroup = "GROUP".equals(convType);
+        boolean isStaffOrAdmin = "STAFF".equals(role) || "ADMIN".equals(role);
+        String normHabit = VietnameseSemanticScorer.normalizeVietnamese(habitSummary != null ? habitSummary : "");
+
+        String pronoun = "mình";
+        if (normHabit.contains("xung ho: em")) {
+            pronoun = "em";
+        } else if (normHabit.contains("xung ho: toi")) {
+            pronoun = "tôi";
+        } else if (normHabit.contains("xung ho: to")) {
+            pronoun = "tớ";
+        } else if (isSupport && isStaffOrAdmin) {
+            pronoun = "em";
+        }
+
+        String tail = "";
+        if (isSupport && isStaffOrAdmin) {
+            tail = " ạ";
+        } else if (normHabit.contains("lich su") || normHabit.contains("da/a")) {
+            tail = " ạ";
+        } else if (normHabit.contains("than thien") || normHabit.contains("nhe/nha") || isGroup || !isSupport) {
+            tail = " nhé";
+        }
+
+        String capPronoun = pronoun.substring(0, 1).toUpperCase(Locale.ROOT) + pronoun.substring(1);
+        String otherRef = (latestSpeakerName != null && !latestSpeakerName.isBlank()) ? latestSpeakerName.trim() : "mọi người";
+        String latestClean = latestMessageText == null ? "" : latestMessageText.trim();
+        String normLatest = VietnameseSemanticScorer.normalizeVietnamese(latestClean);
+        String topicSnippet = buildTopicSnippet(latestClean);
+
+        List<ContextualSuggestionOption> out = new ArrayList<>();
+        boolean hasMem = relevantMemories != null && !relevantMemories.isEmpty();
+        boolean hasDoc = relevantDocs != null && !relevantDocs.isEmpty();
+        if (hasMem) {
+            var sm = relevantMemories.get(0);
+            String ans = sm.memory().getVerifiedAnswer() != null ? sm.memory().getVerifiedAnswer().trim() : "";
+            if (!ans.isBlank()) {
+                out.add(new ContextualSuggestionOption(
+                        ans,
+                        "Trí nhớ AI • " + sm.memory().getContributorName(),
+                        Math.round(sm.score() * 1000.0) / 1000.0
+                ));
+            }
+        } else if (hasDoc) {
+            var sd = relevantDocs.get(0);
+            String content = sd.doc().getContent() != null ? sd.doc().getContent().trim() : "";
+            if (content.length() > 220) {
+                content = content.substring(0, 217) + "...";
+            }
+            if (!content.isBlank()) {
+                out.add(new ContextualSuggestionOption(
+                        content,
+                        "Tài liệu • " + sd.doc().getTitle(),
+                        Math.round(sd.score() * 1000.0) / 1000.0
+                ));
+            }
+        }
+
+        String roleSrc = "Theo vai trò & thói quen";
+        String flowSrc = "Theo diễn biến đoạn chat";
+        if (lastSpeakerIsMe) {
+            if (isSupport && !isStaffOrAdmin) {
+                addDistinct(out, pronoun.equals("tôi") ? "Cho tôi hỏi thêm thông tin cập nhật về yêu cầu này với ạ." : capPronoun + " nhờ kiểm tra giúp tiến độ xử lý yêu cầu trên nhé!", roleSrc);
+                addDistinct(out, "Khi nào có phản hồi bên mình báo giúp " + pronoun + " nhé.", flowSrc);
+                addDistinct(out, "Nếu cần bổ sung thêm thông tin gì bên mình nhắn " + pronoun + " nha.", flowSrc);
+            } else if (isSupport) {
+                addDistinct(out, "Dạ anh/chị đã kiểm tra thông tin trên chưa ạ? Nếu cần hỗ trợ thêm em luôn sẵn sàng ạ.", roleSrc);
+                addDistinct(out, "Anh/chị cần em gửi thêm hướng dẫn chi tiết bước nào không ạ?", flowSrc);
+            } else if (isGroup) {
+                addDistinct(out, "Cả nhà xem giúp " + pronoun + " phần này ổn chưa" + tail + ".", roleSrc);
+                addDistinct(out, "Ai đang phụ trách mục này cập nhật tiến độ giúp " + pronoun + " với" + tail + ".", flowSrc);
+                addDistinct(out, "Nếu mọi người không còn góp ý nào khác thì " + pronoun + " chốt phương án này" + tail + "!", flowSrc);
+            } else {
+                addDistinct(out, otherRef + " xem giúp " + pronoun + " tin nhắn trên chưa" + tail + "?", roleSrc);
+                addDistinct(out, "Khi nào tiện nhắn lại " + pronoun + " trao đổi tiếp" + tail + ".", flowSrc);
+            }
+        } else if (normLatest.contains("chao") || normLatest.contains("hello") || normLatest.equals("hi")) {
+            if (isSupport && !isStaffOrAdmin) {
+                addDistinct(out, "Chào bên mình, " + pronoun + " cần hỗ trợ kiểm tra một vấn đề ạ.", roleSrc);
+                addDistinct(out, "Chào bạn, hiện " + pronoun + " đang có thắc mắc muốn nhờ tư vấn.", flowSrc);
+            } else if (isSupport) {
+                addDistinct(out, "Dạ chào anh/chị, " + pronoun + " có thể hỗ trợ gì cho anh/chị hôm nay ạ?", roleSrc);
+                addDistinct(out, "Dạ anh/chị gửi giúp " + pronoun + " nội dung cần hỗ trợ để " + pronoun + " kiểm tra ngay ạ.", flowSrc);
+            } else {
+                addDistinct(out, "Chào " + (isGroup ? "cả nhà" : otherRef) + "! " + capPronoun + " đây, có việc gì cần trao đổi thế?", roleSrc);
+                addDistinct(out, "Hi " + (isGroup ? "mọi người" : otherRef) + ", " + pronoun + " online rồi" + tail + "!", flowSrc);
+            }
+        } else if (normLatest.contains("cam on") || normLatest.contains("thanks") || normLatest.contains("thank you")) {
+            if (isSupport && isStaffOrAdmin) {
+                addDistinct(out, "Dạ không có gì ạ, cần hỗ trợ thêm anh/chị cứ nhắn " + pronoun + " bất cứ lúc nào ạ.", roleSrc);
+            } else {
+                addDistinct(out, "Không có gì đâu" + tail + ", cần gì cứ nhắn " + pronoun + "!", roleSrc);
+                addDistinct(out, "Okie nha, chúc mọi việc thuận lợi!", flowSrc);
+            }
+        } else if (normLatest.contains("cap nhat") || normLatest.contains("tai lieu") || normLatest.contains("thiet ke")
+                || normLatest.contains("deadline") || normLatest.contains("chot") || normLatest.contains("gui ")
+                || normLatest.contains("xem ") || normLatest.contains("duyet")) {
+            if (isSupport && !isStaffOrAdmin) {
+                addDistinct(out, capPronoun + " đã nắm thông tin về " + topicSnippet + ", cảm ơn bên mình ạ.", roleSrc);
+                addDistinct(out, capPronoun + " gửi bổ sung / kiểm tra phần " + topicSnippet + " rồi phản hồi lại nhé.", flowSrc);
+            } else if (isSupport) {
+                addDistinct(out, "Dạ " + pronoun + " đã ghi nhận thông tin về " + topicSnippet + " và sẽ cập nhật ngay khi có kết quả ạ.", roleSrc);
+                addDistinct(out, "Anh/chị kiểm tra giúp " + pronoun + " xem nội dung đã đúng chưa ạ.", flowSrc);
+            } else {
+                addDistinct(out, "Ok " + (isGroup ? "cả nhà" : otherRef) + ", " + pronoun + " xem phần " + topicSnippet + " rồi phản hồi lại" + tail + ".", roleSrc);
+                addDistinct(out, capPronoun + " nắm được tiến độ rồi, khi nào xong " + pronoun + " báo lên " + (isGroup ? "nhóm" : "đây") + " ngay" + tail + ".", flowSrc);
+                addDistinct(out, "Chốt vậy nha, nếu có chỉnh sửa gì thêm " + (isGroup ? "mọi người tag @" : otherRef + " nhắn ") + pronoun + " biết" + tail + ".", flowSrc);
+            }
+        } else if (normLatest.contains("loi") || normLatest.contains("hong") || normLatest.contains("khong duoc") || normLatest.contains("bug")) {
+            if (isSupport && !isStaffOrAdmin) {
+                addDistinct(out, "Bên mình kiểm tra giúp " + pronoun + " lỗi \"" + topicSnippet + "\" sớm với ạ.", roleSrc);
+                addDistinct(out, capPronoun + " có thể gửi thêm ảnh/thông tin chi tiết nếu bên mình cần.", flowSrc);
+            } else if (isSupport) {
+                addDistinct(out, "Dạ " + pronoun + " rất tiếc về sự cố " + topicSnippet + ". Anh/chị gửi giúp " + pronoun + " ảnh chụp màn hình để kiểm tra ngay ạ.", roleSrc);
+                addDistinct(out, "Em đã ghi nhận lỗi và đang kiểm tra lại ngay, sẽ phản hồi sớm nhất ạ.", flowSrc);
+            } else {
+                addDistinct(out, "Để " + pronoun + " check lại chỗ " + topicSnippet + " xem nguyên nhân ở đâu" + tail + ".", roleSrc);
+                addDistinct(out, "Bạn gửi giúp " + pronoun + " log hoặc bước tái hiện lỗi để xử lý nhanh hơn" + tail + ".", flowSrc);
+            }
+        } else if (latestClean.contains("?") || normLatest.contains("khong") || normLatest.contains("chua") || normLatest.contains("the nao") || normLatest.contains("bao gio")) {
+            if (isSupport && !isStaffOrAdmin) {
+                addDistinct(out, "Đúng rồi ạ, bên mình hỗ trợ giúp " + pronoun + " theo hướng đó nhé.", roleSrc);
+                addDistinct(out, capPronoun + " đang kiểm tra lại rồi sẽ xác nhận ngay với bên mình ạ.", flowSrc);
+            } else if (isSupport) {
+                addDistinct(out, "Dạ " + pronoun + " đang kiểm tra thông tin về " + topicSnippet + " và sẽ trả lời chính xác ngay ạ.", roleSrc);
+                addDistinct(out, "Anh/chị chờ " + pronoun + " ít phút để xác minh lại chi tiết nhé ạ.", flowSrc);
+            } else {
+                addDistinct(out, "Để " + pronoun + " xem lại rồi chốt câu trả lời cho " + (isGroup ? "cả nhà" : otherRef) + " ngay" + tail + ".", roleSrc);
+                addDistinct(out, "Phần " + topicSnippet + " này " + pronoun + " thấy ổn rồi, mọi người có ý kiến khác không?", flowSrc);
+                addDistinct(out, "Theo " + pronoun + " thì ưu tiên xử lý gọn trước rồi báo lại" + tail + ".", flowSrc);
+            }
+        } else {
+            if (isSupport && !isStaffOrAdmin) {
+                addDistinct(out, capPronoun + " đã rõ thông tin ạ, cảm ơn bên mình đã phản hồi!", roleSrc);
+                addDistinct(out, "Nhờ bên mình tiếp tục theo dõi giúp " + pronoun + " nhé ạ.", flowSrc);
+            } else if (isSupport) {
+                addDistinct(out, "Dạ " + pronoun + " đã tiếp nhận thông tin về " + topicSnippet + " và sẽ hỗ trợ xử lý sớm nhất ạ.", roleSrc);
+                addDistinct(out, "Anh/chị cần " + pronoun + " hỗ trợ thêm phần nào nữa không ạ?", flowSrc);
+            } else {
+                addDistinct(out, "Ok " + (isGroup ? "mọi người" : otherRef) + ", " + pronoun + " nắm được thông tin rồi" + tail + ".", roleSrc);
+                addDistinct(out, "Nghe ổn đó, cứ triển khai theo hướng này rồi có gì cập nhật tiếp" + tail + ".", flowSrc);
+                addDistinct(out, "Để " + pronoun + " xem kỹ hơn phần " + topicSnippet + " rồi phản hồi lại nha.", flowSrc);
+            }
+        }
+
+        return out.size() > 3 ? out.subList(0, 3) : out;
+    }
+
+    private static void addDistinct(List<ContextualSuggestionOption> list, String text, String sourceLabel) {
+        if (text == null || text.isBlank() || list.size() >= 3) return;
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(text);
+        for (ContextualSuggestionOption existing : list) {
+            if (VietnameseSemanticScorer.normalizeVietnamese(existing.text()).equals(norm)) return;
+        }
+        list.add(new ContextualSuggestionOption(text.trim(), sourceLabel, 0.0));
+    }
+
+    private static String buildTopicSnippet(String latestClean) {
+        if (latestClean == null || latestClean.isBlank()) return "nội dung vừa rồi";
+        String compact = latestClean.replaceAll("\\s+", " ").trim();
+        if (compact.length() <= 46) return compact;
+        return compact.substring(0, 43).trim() + "...";
     }
 }

@@ -62,7 +62,7 @@ public class InvoiceWorkflowDialog {
 
         BorderPane root = new BorderPane();
         root.setPadding(new Insets(16));
-        root.setStyle("-fx-background-color: #F4F7FB;");
+        root.getStyleClass().add("ambient-backdrop");
 
         VBox top = new VBox(4);
         Label heading = new Label("Quy trình xuất Hóa đơn bản mềm PDF");

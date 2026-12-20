@@ -3,6 +3,7 @@ package com.pulsedesk.server.service;
 import com.pulsedesk.server.model.ConversationDocument;
 import com.pulsedesk.server.model.ConversationStatus;
 import com.pulsedesk.server.repository.ConversationRepository;
+import com.pulsedesk.server.security.ApiSessionManager;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -464,6 +465,20 @@ public class SupportShiftAndLockService {
         );
     }
 
+    private AgentShiftSession findAgentSession(String userId) {
+        String key = normalizeKey(userId);
+        if (key.isEmpty()) return null;
+        AgentShiftSession direct = agentSessions.get(key);
+        if (direct != null) return direct;
+        String canonical = ApiSessionManager.normalizeAccountKey(userId);
+        for (AgentShiftSession s : agentSessions.values()) {
+            if (ApiSessionManager.normalizeAccountKey(s.userId()).equals(canonical)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
     /**
      * Chuyển giao hội thoại cho một nhân viên/admin khác đang ON_DUTY.
      */
@@ -472,7 +487,7 @@ public class SupportShiftAndLockService {
             return new LockOperationResult(false, "INVALID_REQUEST", "Thiếu thông tin chuyển giao hội thoại.", null, List.of());
         }
 
-        AgentShiftSession targetSession = agentSessions.get(normalizeKey(targetUserId));
+        AgentShiftSession targetSession = findAgentSession(targetUserId);
         if (targetSession == null || !targetSession.online() || targetSession.shiftStatus() != ShiftStatus.ON_DUTY) {
             return new LockOperationResult(
                     false,

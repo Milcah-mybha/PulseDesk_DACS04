@@ -12,10 +12,14 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * REST API Client (java.net.http.HttpClient) kết nối tới PulseDesk Spring Boot Server.
@@ -24,11 +28,19 @@ public class PulseApiClient {
 
     public record AuthResponse(boolean success, UserSession session, String errorMessage) {}
     public record ActionResponse(boolean success, String code, String message, SupportLockDto lock) {}
+    public record GroupResponse(boolean success, ConversationItem group, boolean alreadyMember, String errorMessage) {}
     public record SupportSnapshot(List<AgentRow> agents, List<SupportLockDto> locks) {}
     public record AgentRow(String userId, String internalName, String role, String shiftCode, String shiftStatus, boolean online) {}
     public record SpamEntry(String conversationId, boolean spam, String reason, int spamScore) {}
     public record PolishResult(String question, String answer, String category, String department, List<String> tags, String suggestedScope, int piiRedactedCount) {}
     public record SimulationResult(String answer, double confidence, String routingDecision, int matchedMemoryCount, int matchedDocCount) {}
+
+    public static String defaultShiftCodeByHour() {
+        int hour = LocalTime.now().getHour();
+        if (hour >= 6 && hour < 12) return "CA_SANG";
+        if (hour >= 12 && hour < 18) return "CA_CHIEU";
+        return "CA_TOI";
+    }
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault());
 
@@ -98,8 +110,9 @@ public class PulseApiClient {
                         json.optString("role", expectedRole),
                         json.optString("roleTitle", ""),
                         token,
-                        "ON_DUTY",
-                        "CA_SANG"
+                        "OFF_DUTY",
+                        defaultShiftCodeByHour(),
+                        json.optString("username", "")
                 );
                 return new AuthResponse(true, session, "");
             }
@@ -110,6 +123,10 @@ public class PulseApiClient {
     }
 
     public AuthResponse register(String fullName, String email, String staffId, String password, String role, boolean adoptSession) {
+        return register(fullName, email, staffId, "", password, role, adoptSession);
+    }
+
+    public AuthResponse register(String fullName, String email, String staffId, String username, String password, String role, boolean adoptSession) {
         try {
             JSONObject body = new JSONObject()
                     .put("fullName", fullName.trim())
@@ -117,6 +134,9 @@ public class PulseApiClient {
                     .put("staffId", staffId.trim())
                     .put("password", password)
                     .put("role", role.trim().toUpperCase());
+            if (username != null && !username.isBlank()) {
+                body.put("username", username.trim());
+            }
             HttpResponse<String> resp = http.send(req("/auth/register", 10)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
@@ -135,14 +155,26 @@ public class PulseApiClient {
                         json.optString("role", role),
                         json.optString("roleTitle", ""),
                         adoptSession ? token : this.authToken,
-                        "ON_DUTY",
-                        "CA_SANG"
+                        "OFF_DUTY",
+                        defaultShiftCodeByHour(),
+                        json.optString("username", username == null ? "" : username.trim())
                 );
                 return new AuthResponse(true, session, "");
             }
             return new AuthResponse(false, null, json.optString("error", "Đăng ký tài khoản thất bại."));
         } catch (Exception ex) {
             return new AuthResponse(false, null, "Không thể kết nối máy chủ: " + ex.getMessage());
+        }
+    }
+
+    public boolean fetchAllowAdminBootstrap() {
+        try {
+            HttpResponse<String> resp = http.send(req("/auth/bootstrap-status", 4).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return false;
+            return parseJsonObj(resp.body()).optBoolean("allowAdminBootstrap", false);
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -159,9 +191,14 @@ public class PulseApiClient {
     // ================= USERS & CONVERSATIONS =================
 
     public List<RegisteredUserDto> fetchUsers() {
+        return searchUsers("");
+    }
+
+    public List<RegisteredUserDto> searchUsers(String query) {
         List<RegisteredUserDto> list = new ArrayList<>();
         try {
-            HttpResponse<String> resp = http.send(req("/users", 6).GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            String path = (query == null || query.isBlank()) ? "/users" : "/users?q=" + enc(query.trim());
+            HttpResponse<String> resp = http.send(req(path, 6).GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (resp.statusCode() != 200) return list;
             JSONArray arr = parseJsonArray(resp.body());
             for (int i = 0; i < arr.length(); i++) {
@@ -171,6 +208,7 @@ public class PulseApiClient {
                         o.optString("id", ""),
                         o.optString("email", ""),
                         o.optString("staffId", ""),
+                        o.optString("username", ""),
                         o.optString("fullName", ""),
                         o.optString("role", "CUSTOMER"),
                         o.optString("roleTitle", "")
@@ -181,6 +219,81 @@ public class PulseApiClient {
         return list;
     }
 
+    public ActionResponse updateUserRole(String identifier, String newRole) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("identifier", identifier == null ? "" : identifier.trim())
+                    .put("role", newRole == null ? "" : newRole.trim().toUpperCase());
+            HttpResponse<String> resp = http.send(req("/users/role", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "UPDATED" : "ERROR",
+                    ok ? "Đã cập nhật vai trò thành " + json.optString("role", newRole) + "."
+                            : json.optString("error", "Không thể cập nhật vai trò."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    public AuthResponse updateMyProfile(String fullName, String username, UserSession currentSession) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("fullName", fullName == null ? "" : fullName.trim());
+            if (username != null) {
+                body.put("username", username.trim());
+            }
+            HttpResponse<String> resp = http.send(req("/users/me/profile", 8)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                String updatedName = json.optString("fullName", fullName == null ? "" : fullName.trim());
+                String updatedUsername = json.optString("username", currentSession != null ? currentSession.username() : "");
+                UserSession updatedSession = currentSession != null
+                        ? currentSession.withProfile(updatedName, updatedUsername)
+                        : new UserSession(
+                                json.optString("id", ""),
+                                json.optString("email", ""),
+                                json.optString("staffId", ""),
+                                updatedName,
+                                json.optString("role", "CUSTOMER"),
+                                json.optString("roleTitle", ""),
+                                this.authToken,
+                                "OFF_DUTY",
+                                defaultShiftCodeByHour(),
+                                updatedUsername
+                        );
+                return new AuthResponse(true, updatedSession, "");
+            }
+            return new AuthResponse(false, null, json.optString("error", "Không thể cập nhật hồ sơ."));
+        } catch (Exception ex) {
+            return new AuthResponse(false, null, "Lỗi kết nối máy chủ: " + ex.getMessage());
+        }
+    }
+
+    public ActionResponse changeMyPassword(String currentPassword, String newPassword) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("currentPassword", currentPassword == null ? "" : currentPassword)
+                    .put("newPassword", newPassword == null ? "" : newPassword);
+            HttpResponse<String> resp = http.send(req("/users/me/password", 8)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "UPDATED" : "ERROR",
+                    json.optString(ok ? "message" : "error",
+                            ok ? "Đã đổi mật khẩu thành công!" : "Không thể đổi mật khẩu."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
     public List<ConversationItem> fetchConversations() {
         List<ConversationItem> list = new ArrayList<>();
         try {
@@ -189,51 +302,303 @@ public class PulseApiClient {
             JSONArray arr = new JSONArray(resp.body());
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                String id = o.optString("id", "");
-                if (id.isBlank()) continue;
-                List<String> members = new ArrayList<>();
-                JSONArray mArr = o.optJSONArray("memberIds");
-                if (mArr != null) {
-                    for (int j = 0; j < mArr.length(); j++) members.add(mArr.optString(j));
-                }
-                boolean isGroup = o.optBoolean("group", o.optBoolean("isGroup", false));
-                String custName = o.optString("customerName", id);
-                String issueType = o.optString("issueType", isGroup ? "Nhóm nội bộ" : "Tư vấn chung");
-                String lastMsg = o.optString("lastMessageSnippet", "");
-                String lastTs = formatTime(o.optString("lastMessageAt", ""));
-                SupportLockDto lock = new SupportLockDto(
-                        id,
-                        o.optString("lockState", "WAITING"),
-                        o.optString("assignedStaffId", ""),
-                        o.optString("assignedStaffName", ""),
-                        o.optString("assignedRole", ""),
-                        o.optString("assignedShiftCode", ""),
-                        o.optLong("lockVersion", 0L),
-                        0L
-                );
-                list.add(new ConversationItem(
-                        id,
-                        custName,
-                        issueType,
-                        o.optString("customerId", ""),
-                        custName,
-                        isGroup,
-                        o.optString("groupCode", ""),
-                        members,
-                        issueType,
-                        o.optBoolean("spam", false),
-                        o.optString("spamReason", ""),
-                        o.optInt("spamScore", 0),
-                        o.optInt("unreadCount", 0),
-                        lastMsg,
-                        lastTs,
-                        lock
-                ));
+                ConversationItem item = parseConversationItem(o);
+                if (item != null) list.add(item);
             }
         } catch (Exception ignored) {
         }
         return list;
+    }
+
+    public GroupResponse createGroup(String name, String topic) {
+        return createGroup(name, topic, List.of());
+    }
+
+    public GroupResponse createGroup(String name, String topic, List<String> memberIds) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("name", name == null ? "" : name.trim())
+                    .put("topic", topic == null ? "" : topic.trim());
+            if (memberIds != null && !memberIds.isEmpty()) {
+                JSONArray membersArr = new JSONArray();
+                for (String m : memberIds) {
+                    if (m != null && !m.isBlank()) membersArr.put(m.trim());
+                }
+                body.put("memberIds", membersArr);
+            }
+            HttpResponse<String> resp = http.send(req("/groups", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                ConversationItem group = parseConversationItem(json.optJSONObject("group"));
+                return new GroupResponse(group != null, group, false, group != null ? "" : "Dữ liệu nhóm không hợp lệ.");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể tạo nhóm mới."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối máy chủ: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse joinGroup(String groupCode) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("groupCode", groupCode == null ? "" : groupCode.trim());
+            HttpResponse<String> resp = http.send(req("/groups/join", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                ConversationItem group = parseConversationItem(json.optJSONObject("group"));
+                return new GroupResponse(group != null, group, json.optBoolean("alreadyMember", false), "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không tìm thấy nhóm với mã phòng này."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối máy chủ: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse addGroupMembers(String groupId, List<String> memberIds) {
+        if (groupId == null || groupId.isBlank()) {
+            return new GroupResponse(false, null, false, "Thiếu mã nhóm.");
+        }
+        try {
+            JSONArray membersArr = new JSONArray();
+            if (memberIds != null) {
+                for (String m : memberIds) {
+                    if (m != null && !m.isBlank()) membersArr.put(m.trim());
+                }
+            }
+            JSONObject body = new JSONObject().put("memberIds", membersArr);
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId) + "/members", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                ConversationItem group = parseConversationItem(json.optJSONObject("group"));
+                int added = json.optInt("addedCount", 0);
+                return new GroupResponse(group != null, group, added == 0, "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể thêm thành viên vào nhóm."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối máy chủ: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse updateGroupNickname(String groupId, String memberId, String nickname) {
+        if (memberId == null || memberId.isBlank()) {
+            return new GroupResponse(false, null, false, "Thiếu thông tin thành viên.");
+        }
+        Map<String, String> map = new LinkedHashMap<>();
+        map.put(memberId.trim(), nickname == null ? "" : nickname.trim());
+        return updateGroupNicknames(groupId, map);
+    }
+
+    public GroupResponse updateGroupNicknames(String groupId, Map<String, String> nicknames) {
+        if (groupId == null || groupId.isBlank()) {
+            return new GroupResponse(false, null, false, "Thiếu mã nhóm.");
+        }
+        if (nicknames == null || nicknames.isEmpty()) {
+            return new GroupResponse(false, null, false, "Không có thay đổi biệt danh nào.");
+        }
+        try {
+            JSONObject nickObj = new JSONObject();
+            for (Map.Entry<String, String> e : nicknames.entrySet()) {
+                if (e.getKey() != null && !e.getKey().isBlank()) {
+                    nickObj.put(e.getKey().trim(), e.getValue() == null ? "" : e.getValue().trim());
+                }
+            }
+            JSONObject body = new JSONObject().put("nicknames", nickObj);
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId) + "/nicknames", 6)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                ConversationItem group = parseConversationItem(json.optJSONObject("group"));
+                return new GroupResponse(group != null, group, false, group != null ? "" : "Dữ liệu nhóm không hợp lệ.");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể cập nhật biệt danh nhóm."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối máy chủ: " + ex.getMessage());
+        }
+    }
+
+    public boolean markConversationRead(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) return false;
+        try {
+            HttpResponse<Void> resp = http.send(req("/conversations/" + enc(conversationId) + "/read", 4)
+                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .build(), HttpResponse.BodyHandlers.discarding());
+            return resp.statusCode() == 200;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public GroupResponse updateGroupInfo(String conversationId, String name, String topic) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return new GroupResponse(false, null, false, "Thiếu mã nhóm.");
+        }
+        try {
+            JSONObject body = new JSONObject()
+                    .put("name", name == null ? "" : name.trim())
+                    .put("topic", topic == null ? "" : topic.trim());
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(conversationId), 6)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                ConversationItem group = parseConversationItem(json.optJSONObject("group"));
+                return new GroupResponse(group != null, group, false, group != null ? "" : "Dữ liệu nhóm không hợp lệ.");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể cập nhật thông tin nhóm."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối máy chủ: " + ex.getMessage());
+        }
+    }
+
+    public ActionResponse leaveGroup(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return new ActionResponse(false, "INVALID", "Thiếu mã nhóm.", null);
+        }
+        try {
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(conversationId) + "/leave", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? (json.optBoolean("deletedGroup", false) ? "DELETED" : "LEFT") : "ERROR",
+                    json.optString(ok ? "message" : "error",
+                            ok ? "Đã rời khỏi nhóm thành công." : "Không thể rời khỏi nhóm."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    public ActionResponse clearConversationMessages(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return new ActionResponse(false, "INVALID", "Thiếu mã hội thoại.", null);
+        }
+        try {
+            HttpResponse<String> resp = http.send(req("/conversations/" + enc(conversationId) + "/messages", 8)
+                    .DELETE()
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "CLEARED" : "ERROR",
+                    json.optString(ok ? "message" : "error",
+                            ok ? "Đã xóa lịch sử tin nhắn." : "Không thể xóa lịch sử tin nhắn."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    public ActionResponse distillConversation(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return new ActionResponse(false, "INVALID", "Thiếu mã hội thoại.", null);
+        }
+        try {
+            HttpResponse<String> resp = http.send(req("/org-knowledge/distill/" + enc(conversationId), 15)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                boolean distilled = json.optBoolean("distilled", false);
+                return new ActionResponse(true, distilled ? "DISTILLED" : "NO_NEW_KNOWLEDGE",
+                        distilled ? "Đã lưu kinh nghiệm từ hội thoại này vào Trí nhớ AI chung!"
+                                : "Chưa trích xuất được nội dung mới đủ dài từ hội thoại này.", null);
+            }
+            return new ActionResponse(false, "ERROR", json.optString("error", "Không thể chắt lọc tri thức từ hội thoại."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    private ConversationItem parseConversationItem(JSONObject o) {
+        if (o == null) return null;
+        String id = o.optString("id", "");
+        if (id.isBlank()) return null;
+        List<String> members = new ArrayList<>();
+        JSONArray mArr = o.optJSONArray("memberIds");
+        if (mArr != null) {
+            for (int j = 0; j < mArr.length(); j++) members.add(mArr.optString(j));
+        }
+        Map<String, String> nicknames = new LinkedHashMap<>();
+        JSONObject nickObj = o.optJSONObject("memberNicknames");
+        if (nickObj != null) {
+            for (String key : nickObj.keySet()) {
+                String val = nickObj.optString(key, "").trim();
+                if (!key.isBlank() && !val.isEmpty()) {
+                    nicknames.put(key, val);
+                }
+            }
+        }
+        Map<String, String> memberRoles = new LinkedHashMap<>();
+        JSONObject roleObj = o.optJSONObject("memberRoles");
+        if (roleObj != null) {
+            for (String key : roleObj.keySet()) {
+                String val = roleObj.optString(key, "").trim().toUpperCase();
+                if (!key.isBlank() && !val.isEmpty()) {
+                    memberRoles.put(key, val);
+                }
+            }
+        }
+        List<String> mutedMembers = new ArrayList<>();
+        JSONArray mutedArr = o.optJSONArray("mutedMemberIds");
+        if (mutedArr != null) {
+            for (int j = 0; j < mutedArr.length(); j++) {
+                String m = mutedArr.optString(j, "").trim();
+                if (!m.isEmpty()) mutedMembers.add(m);
+            }
+        }
+        boolean isGroup = o.optBoolean("group", o.optBoolean("isGroup", false));
+        String custName = o.optString("customerName", id);
+        String issueType = o.optString("issueType", isGroup ? "Nhóm nội bộ" : "Tư vấn chung");
+        String lastMsg = o.optString("lastMessageSnippet", "");
+        String lastTs = formatTime(o.optString("lastMessageAt", ""));
+        SupportLockDto lock = new SupportLockDto(
+                id,
+                o.optString("lockState", "WAITING"),
+                o.optString("assignedStaffId", ""),
+                o.optString("assignedStaffName", ""),
+                o.optString("assignedRole", ""),
+                o.optString("assignedShiftCode", ""),
+                o.optLong("lockVersion", 0L),
+                0L
+        );
+        return new ConversationItem(
+                id,
+                custName,
+                issueType,
+                o.optString("customerId", ""),
+                custName,
+                isGroup,
+                o.optString("groupCode", ""),
+                members,
+                issueType,
+                o.optBoolean("spam", false),
+                o.optString("spamReason", ""),
+                o.optInt("spamScore", 0),
+                o.optInt("unreadCount", 0),
+                lastMsg,
+                lastTs,
+                lock,
+                nicknames,
+                o.optString("ownerId", ""),
+                memberRoles,
+                mutedMembers,
+                o.optBoolean("onlyAdminsCanSend", false),
+                o.optBoolean("onlyAdminsCanEditInfo", false),
+                o.optBoolean("onlyAdminsCanAddMembers", false),
+                o.optString("pinnedMessageId", "")
+        );
     }
 
     public List<ChatMessageItem> fetchMessages(String conversationId) {
@@ -265,27 +630,62 @@ public class PulseApiClient {
                 }
                 String senderName = o.optString("senderName", "");
                 String senderType = o.optString("senderType", "CUSTOMER");
-                String customerFacing = (!"CUSTOMER".equalsIgnoreCase(senderType) && ConversationItem.isSupportConversation(conversationId))
+                boolean maskSupportAgent = ("STAFF".equalsIgnoreCase(senderType) || "ADMIN".equalsIgnoreCase(senderType))
+                        && ConversationItem.isSupportConversation(conversationId);
+                String customerFacing = maskSupportAgent
                         ? "Nhân viên tư vấn khách hàng"
                         : senderName;
-                list.add(new ChatMessageItem(
-                        o.optString("id", ""),
-                        conversationId,
-                        o.optString("senderId", ""),
-                        senderName,
-                        customerFacing,
-                        senderType,
-                        o.optString("content", ""),
-                        formatTime(o.optString("timestamp", "")),
-                        att
-                ));
+                list.add(parseMessageJson(conversationId, o, att, senderName, customerFacing, senderType));
             }
         } catch (Exception ignored) {
         }
         return list;
     }
 
+    private ChatMessageItem parseMessageJson(
+            String conversationId,
+            JSONObject o,
+            ChatMessageItem.AttachmentItem att,
+            String senderName,
+            String customerFacing,
+            String senderType
+    ) {
+        return new ChatMessageItem(
+                o.optString("id", ""),
+                conversationId,
+                o.optString("senderId", ""),
+                senderName,
+                customerFacing,
+                senderType,
+                o.optString("content", o.optString("message", "")),
+                formatTime(o.optString("timestamp", "")),
+                att,
+                o.optString("replyToMessageId", ""),
+                o.optString("replyToSenderName", ""),
+                o.optString("replyToSnippet", ""),
+                o.optBoolean("forwarded", false),
+                o.optString("forwardedFromName", ""),
+                o.optBoolean("edited", false),
+                o.optBoolean("recalled", false),
+                o.optString("recalledBy", ""),
+                o.optBoolean("pinned", false)
+        );
+    }
+
     public ActionResponse sendMessageHttp(String conversationId, String messageId, UserSession sender, String content, ChatMessageItem.AttachmentItem att) {
+        return sendMessageHttp(conversationId, messageId, sender, content, att, null, null, null);
+    }
+
+    public ActionResponse sendMessageHttp(
+            String conversationId,
+            String messageId,
+            UserSession sender,
+            String content,
+            ChatMessageItem.AttachmentItem att,
+            String replyToMessageId,
+            String replyToSenderName,
+            String replyToSnippet
+    ) {
         try {
             JSONObject body = new JSONObject()
                     .put("id", messageId)
@@ -293,6 +693,11 @@ public class PulseApiClient {
                     .put("senderType", sender.isCustomer() ? "CUSTOMER" : (sender.isAdmin() ? "ADMIN" : "STAFF"))
                     .put("content", content == null ? "" : content)
                     .put("shiftCode", sender.shiftCode() == null ? "CA_SANG" : sender.shiftCode());
+            if (replyToMessageId != null && !replyToMessageId.isBlank()) {
+                body.put("replyToMessageId", replyToMessageId.trim());
+                body.put("replyToSenderName", replyToSenderName == null ? "" : replyToSenderName.trim());
+                body.put("replyToSnippet", replyToSnippet == null ? "" : replyToSnippet.trim());
+            }
             if (att != null) {
                 body.put("attachment", new JSONObject()
                         .put("fileName", att.fileName())
@@ -314,6 +719,203 @@ public class PulseApiClient {
                     json.optJSONObject("lock") != null ? SupportLockDto.fromJson(json.optJSONObject("lock")) : null);
         } catch (Exception ex) {
             return new ActionResponse(false, "NETWORK_ERROR", "Lỗi gửi tin nhắn: " + ex.getMessage(), null);
+        }
+    }
+
+    // ================= MESSAGE OPTIONS & GROUP ADMIN =================
+
+    public ActionResponse forwardMessage(String sourceConvId, String messageId, List<String> targetConvIds, String note) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("targetConversationIds", new JSONArray(targetConvIds != null ? targetConvIds : List.of()))
+                    .put("note", note == null ? "" : note.trim());
+            HttpResponse<String> resp = http.send(
+                    req("/conversations/" + enc(sourceConvId) + "/messages/" + enc(messageId) + "/forward", 10)
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            int count = json.optInt("forwardedCount", 0);
+            return new ActionResponse(ok, ok ? "FORWARDED" : "ERROR",
+                    ok ? ("Đã chuyển tiếp tới " + count + " hội thoại.")
+                            : json.optString("error", "Không thể chuyển tiếp tin nhắn."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi chuyển tiếp: " + ex.getMessage(), null);
+        }
+    }
+
+    public ActionResponse editMessage(String convId, String messageId, String newContent) {
+        try {
+            JSONObject body = new JSONObject().put("content", newContent == null ? "" : newContent.trim());
+            HttpResponse<String> resp = http.send(
+                    req("/conversations/" + enc(convId) + "/messages/" + enc(messageId), 8)
+                            .header("Content-Type", "application/json")
+                            .PUT(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "EDITED" : json.optString("code", "ERROR"),
+                    ok ? "Đã chỉnh sửa tin nhắn." : json.optString("error", "Không thể chỉnh sửa tin nhắn."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi chỉnh sửa: " + ex.getMessage(), null);
+        }
+    }
+
+    public ActionResponse recallMessage(String convId, String messageId) {
+        try {
+            HttpResponse<String> resp = http.send(
+                    req("/conversations/" + enc(convId) + "/messages/" + enc(messageId) + "/recall", 8)
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "RECALLED" : "ERROR",
+                    ok ? "Đã thu hồi tin nhắn." : json.optString("error", "Không thể thu hồi tin nhắn."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi thu hồi: " + ex.getMessage(), null);
+        }
+    }
+
+    public ActionResponse deleteMessage(String convId, String messageId) {
+        try {
+            HttpResponse<String> resp = http.send(
+                    req("/conversations/" + enc(convId) + "/messages/" + enc(messageId), 8)
+                            .DELETE()
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "DELETED" : "ERROR",
+                    ok ? "Đã xóa tin nhắn." : json.optString("error", "Không thể xóa tin nhắn."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi xóa tin nhắn: " + ex.getMessage(), null);
+        }
+    }
+
+    public GroupResponse pinMessage(String convId, String messageId, boolean pinned) {
+        try {
+            JSONObject body = new JSONObject().put("pinned", pinned);
+            HttpResponse<String> resp = http.send(
+                    req("/conversations/" + enc(convId) + "/messages/" + enc(messageId) + "/pin", 6)
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                ConversationItem grp = parseConversationItem(json.optJSONObject("group"));
+                return new GroupResponse(true, grp, false, "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể ghim/bỏ ghim tin nhắn."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi ghim tin nhắn: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse updateGroupMemberRole(String groupId, String memberId, String role) {
+        try {
+            JSONObject body = new JSONObject().put("memberId", memberId).put("role", role);
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId) + "/members/role", 6)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new GroupResponse(true, parseConversationItem(json.optJSONObject("group")), false, "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể cập nhật vai trò."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse transferGroupOwner(String groupId, String targetMemberId) {
+        try {
+            JSONObject body = new JSONObject().put("targetMemberId", targetMemberId);
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId) + "/transfer-owner", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new GroupResponse(true, parseConversationItem(json.optJSONObject("group")), false, "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể chuyển quyền Trưởng nhóm."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse removeGroupMember(String groupId, String memberId) {
+        try {
+            JSONObject body = new JSONObject().put("memberId", memberId);
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId) + "/members/remove", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new GroupResponse(true, parseConversationItem(json.optJSONObject("group")), false, "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể xóa thành viên."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse setGroupMemberMuted(String groupId, String memberId, boolean muted) {
+        try {
+            JSONObject body = new JSONObject().put("memberId", memberId).put("muted", muted);
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId) + "/members/mute", 6)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new GroupResponse(true, parseConversationItem(json.optJSONObject("group")), false, "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể cập nhật quyền nhắn tin."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối: " + ex.getMessage());
+        }
+    }
+
+    public GroupResponse updateGroupSettings(String groupId, boolean onlyAdminsCanSend, boolean onlyAdminsCanEditInfo, boolean onlyAdminsCanAddMembers) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("onlyAdminsCanSend", onlyAdminsCanSend)
+                    .put("onlyAdminsCanEditInfo", onlyAdminsCanEditInfo)
+                    .put("onlyAdminsCanAddMembers", onlyAdminsCanAddMembers);
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId) + "/settings", 6)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new GroupResponse(true, parseConversationItem(json.optJSONObject("group")), false, "");
+            }
+            return new GroupResponse(false, null, false, json.optString("error", "Không thể cập nhật cài đặt nhóm."));
+        } catch (Exception ex) {
+            return new GroupResponse(false, null, false, "Lỗi kết nối: " + ex.getMessage());
+        }
+    }
+
+    public ActionResponse disbandGroup(String groupId) {
+        try {
+            HttpResponse<String> resp = http.send(req("/groups/" + enc(groupId), 8).DELETE().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "DISBANDED" : "ERROR",
+                    json.optString(ok ? "message" : "error",
+                            ok ? "Đã giải tán nhóm." : "Không thể giải tán nhóm."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "NETWORK_ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
         }
     }
 
@@ -350,7 +952,7 @@ public class PulseApiClient {
 
     public ActionResponse updateShift(UserSession user, String shiftStatus, String shiftCode) {
         return postSupport("/support/shift", new JSONObject()
-                .put("userId", user.canonicalKey())
+                .put("userId", user.serverUserId())
                 .put("internalName", user.bestDisplayName())
                 .put("role", user.role())
                 .put("shiftCode", shiftCode)
@@ -360,7 +962,7 @@ public class PulseApiClient {
     public ActionResponse claimConversation(String convId, UserSession user) {
         return postSupport("/support/claim", new JSONObject()
                 .put("conversationId", convId)
-                .put("userId", user.canonicalKey())
+                .put("userId", user.serverUserId())
                 .put("internalName", user.bestDisplayName())
                 .put("role", user.role())
                 .put("shiftCode", user.shiftCode()));
@@ -369,20 +971,20 @@ public class PulseApiClient {
     public ActionResponse releaseConversation(String convId, UserSession user) {
         return postSupport("/support/release", new JSONObject()
                 .put("conversationId", convId)
-                .put("userId", user.canonicalKey()));
+                .put("userId", user.serverUserId()));
     }
 
     public ActionResponse transferConversation(String convId, UserSession fromUser, String targetUserId) {
         return postSupport("/support/transfer", new JSONObject()
                 .put("conversationId", convId)
-                .put("fromUserId", fromUser.canonicalKey())
+                .put("fromUserId", fromUser.serverUserId())
                 .put("targetUserId", targetUserId));
     }
 
     public ActionResponse resolveConversation(String convId, UserSession user) {
         return postSupport("/support/resolve", new JSONObject()
                 .put("conversationId", convId)
-                .put("userId", user.canonicalKey())
+                .put("userId", user.serverUserId())
                 .put("role", user.role()));
     }
 
@@ -461,7 +1063,7 @@ public class PulseApiClient {
             JSONObject body = new JSONObject()
                     .put("question", question)
                     .put("role", user.role())
-                    .put("userId", user.canonicalKey())
+                    .put("userId", user.serverUserId())
                     .put("mode", "CHATBOT")
                     .put("history", hArr);
             HttpResponse<String> resp = http.send(req("/ai/query", 15)
@@ -489,13 +1091,38 @@ public class PulseApiClient {
     }
 
     public CopilotSuggestionDto copilotSuggest(String convId, String customerMsg, String topic, UserSession user) {
+        return copilotSuggest(convId, "", "", "", customerMsg, topic, List.of(), user);
+    }
+
+    public CopilotSuggestionDto copilotSuggest(
+            String convId,
+            String convTitle,
+            String convType,
+            String memberNickname,
+            String customerMsg,
+            String topic,
+            List<String> recentMessages,
+            UserSession user
+    ) {
         try {
+            JSONArray recentArr = new JSONArray();
+            if (recentMessages != null) {
+                int start = Math.max(0, recentMessages.size() - 14);
+                for (int i = start; i < recentMessages.size(); i++) {
+                    String line = recentMessages.get(i);
+                    if (line != null && !line.isBlank()) recentArr.put(line.trim());
+                }
+            }
             JSONObject body = new JSONObject()
-                    .put("conversationId", convId)
-                    .put("customerMessage", customerMsg)
+                    .put("conversationId", convId == null ? "" : convId)
+                    .put("conversationTitle", convTitle == null ? "" : convTitle)
+                    .put("conversationType", convType == null ? "" : convType)
+                    .put("memberNickname", memberNickname == null ? "" : memberNickname)
+                    .put("customerMessage", customerMsg == null ? "" : customerMsg)
                     .put("ticketTopic", topic == null ? "CSKH" : topic)
+                    .put("recentMessages", recentArr)
                     .put("role", user.role())
-                    .put("userId", user.canonicalKey());
+                    .put("userId", user.serverUserId());
             HttpResponse<String> resp = http.send(req("/ai/copilot-suggest", 10)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
@@ -503,18 +1130,230 @@ public class PulseApiClient {
             if (resp.statusCode() == 200) {
                 JSONObject json = parseJsonObj(resp.body());
                 List<AiAnswerDto.Citation> cits = parseCitations(json.optJSONArray("citations"));
-                String label = cits.isEmpty() ? "Gợi ý tự động" : "Nguồn: " + cits.get(0).title();
+                String label = cits.isEmpty() ? "Theo vai trò & thói quen" : "Nguồn: " + cits.get(0).title();
+                String primary = json.optString("suggestion", "");
+                double conf = json.optDouble("confidenceScore", 0.0);
+
+                List<CopilotSuggestionDto.SuggestionItem> items = new ArrayList<>();
+                JSONArray sugArr = json.optJSONArray("suggestions");
+                if (sugArr != null) {
+                    for (int i = 0; i < sugArr.length(); i++) {
+                        JSONObject sObj = sugArr.optJSONObject(i);
+                        if (sObj == null) continue;
+                        String sText = sObj.optString("text", "").trim();
+                        if (!sText.isEmpty()) {
+                            items.add(new CopilotSuggestionDto.SuggestionItem(
+                                    sText,
+                                    sObj.optString("sourceLabel", label),
+                                    sObj.optDouble("confidence", conf)
+                            ));
+                        }
+                    }
+                }
+                if (items.isEmpty() && !primary.isBlank()) {
+                    items.add(new CopilotSuggestionDto.SuggestionItem(primary, label, conf));
+                }
                 return new CopilotSuggestionDto(
-                        json.optString("suggestion", ""),
-                        json.optDouble("confidenceScore", 0.0),
+                        primary,
+                        conf,
                         json.optString("routingDecision", ""),
                         label,
-                        cits
+                        cits,
+                        items
                 );
             }
         } catch (Exception ignored) {
         }
-        return new CopilotSuggestionDto("Dạ em đã tiếp nhận thông tin và đang kiểm tra ngay cho anh/chị ạ!", 0.0, "", "", List.of());
+        boolean isSupportStaff = "SUPPORT".equalsIgnoreCase(convType) && user != null && user.isStaffOrAdmin();
+        String fallback = isSupportStaff
+                ? "Dạ em đã tiếp nhận thông tin và đang kiểm tra ngay cho anh/chị ạ!"
+                : "Ok mình nắm được thông tin rồi, để mình xem lại và phản hồi sớm nhé.";
+        return new CopilotSuggestionDto(
+                fallback, 0.0, "", "Gợi ý mặc định", List.of(),
+                List.of(new CopilotSuggestionDto.SuggestionItem(fallback, "Gợi ý mặc định", 0.0))
+        );
+    }
+
+    public AiAnswerDto queryInChatAssistant(String conversationId, String conversationTitle, String prompt, List<String[]> history) {
+        return queryInChatAssistant(conversationId, conversationTitle, prompt, history, List.of());
+    }
+
+    public AiAnswerDto queryInChatAssistant(
+            String conversationId,
+            String conversationTitle,
+            String prompt,
+            List<String[]> history,
+            List<String> recentMessages
+    ) {
+        try {
+            JSONArray hArr = new JSONArray();
+            if (history != null) {
+                int start = Math.max(0, history.size() - 6);
+                for (int i = start; i < history.size(); i++) {
+                    String[] pair = history.get(i);
+                    hArr.put(new JSONObject().put("role", pair[0]).put("text", pair[1]));
+                }
+            }
+            JSONArray recentArr = new JSONArray();
+            if (recentMessages != null) {
+                int start = Math.max(0, recentMessages.size() - 16);
+                for (int i = start; i < recentMessages.size(); i++) {
+                    String line = recentMessages.get(i);
+                    if (line != null && !line.isBlank()) recentArr.put(line.trim());
+                }
+            }
+            JSONObject body = new JSONObject()
+                    .put("conversationId", conversationId == null ? "" : conversationId)
+                    .put("conversationTitle", conversationTitle == null ? "" : conversationTitle)
+                    .put("prompt", prompt == null ? "" : prompt)
+                    .put("history", hArr)
+                    .put("recentMessages", recentArr);
+            HttpResponse<String> resp = http.send(req("/ai/chat-assist", 15)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 404) {
+                return fallbackInChatAssistantOn404(conversationTitle, prompt, history, recentMessages);
+            }
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200) {
+                return new AiAnswerDto(
+                        true,
+                        json.optString("answer", ""),
+                        parseCitations(json.optJSONArray("citations")),
+                        json.optDouble("confidenceScore", 0.0),
+                        json.optString("queryLogId", ""),
+                        json.optString("routingDecision", "IN_CHAT_ASSISTANT"),
+                        json.optBoolean("isSecurityBlocked", false),
+                        false,
+                        json.optInt("inheritedSourceCount", 0)
+                );
+            }
+            return new AiAnswerDto(false, json.optString("error", "Trợ lý AI tạm thời bận."), List.of(), 0.0, "", "ERROR", false, false, 0);
+        } catch (Exception ex) {
+            return new AiAnswerDto(false, "Không thể kết nối Trợ lý AI: " + ex.getMessage(), List.of(), 0.0, "", "ERROR", false, false, 0);
+        }
+    }
+
+    private AiAnswerDto fallbackInChatAssistantOn404(
+            String conversationTitle,
+            String prompt,
+            List<String[]> history,
+            List<String> recentMessages
+    ) {
+        String p = prompt == null ? "" : prompt.trim();
+        String lower = p.toLowerCase(Locale.ROOT);
+        boolean isLocalTask = lower.contains("tóm tắt") || lower.contains("tom tat") || lower.contains("summary")
+                || lower.contains("đầu việc") || lower.contains("dau viec") || lower.contains("todo")
+                || lower.contains("viết lại lịch sự") || lower.contains("viet lai lich su") || lower.contains("soạn lịch sự");
+
+        List<String> lines = new ArrayList<>();
+        if (recentMessages != null) {
+            for (String l : recentMessages) {
+                if (l != null && !l.isBlank()) lines.add(l.trim());
+            }
+        }
+
+        if (!isLocalTask) {
+            try {
+                JSONArray hArr = new JSONArray();
+                if (history != null) {
+                    int start = Math.max(0, history.size() - 6);
+                    for (int i = start; i < history.size(); i++) {
+                        String[] pair = history.get(i);
+                        hArr.put(new JSONObject().put("role", pair[0]).put("text", pair[1]));
+                    }
+                }
+                StringBuilder packed = new StringBuilder();
+                if (conversationTitle != null && !conversationTitle.isBlank()) {
+                    packed.append("Ngữ cảnh đoạn chat \"").append(conversationTitle.trim()).append("\":\n");
+                }
+                int rStart = Math.max(0, lines.size() - 8);
+                for (int i = rStart; i < lines.size(); i++) {
+                    packed.append(lines.get(i)).append("\n");
+                }
+                packed.append("\nYêu cầu: ").append(p);
+                JSONObject qBody = new JSONObject()
+                        .put("question", packed.toString())
+                        .put("mode", "CHATBOT")
+                        .put("history", hArr);
+                HttpResponse<String> qResp = http.send(req("/ai/query", 15)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(qBody.toString(), StandardCharsets.UTF_8))
+                        .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (qResp.statusCode() == 200) {
+                    JSONObject qJson = parseJsonObj(qResp.body());
+                    String ans = qJson.optString("answer", "").trim();
+                    boolean handoff = qJson.optBoolean("shouldHandoffToHuman", false);
+                    if (!ans.isBlank() && !handoff) {
+                        return new AiAnswerDto(
+                                true,
+                                ans + "\n\n(Lưu ý: Máy chủ đang chạy bản cũ — hãy khởi động lại Server để bật đầy đủ Trợ lý AI trong đoạn chat.)",
+                                parseCitations(qJson.optJSONArray("citations")),
+                                qJson.optDouble("confidenceScore", 0.0),
+                                qJson.optString("queryLogId", ""),
+                                "FALLBACK_AI_QUERY",
+                                qJson.optBoolean("isSecurityBlocked", false),
+                                false,
+                                qJson.optInt("inheritedSourceCount", 0)
+                        );
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        String synthesized = synthesizeLocalAssistantFallback(conversationTitle, p, lines);
+        return new AiAnswerDto(true, synthesized, List.of(), 0.0, "", "LOCAL_FALLBACK", false, false, 0);
+    }
+
+    private static String synthesizeLocalAssistantFallback(String convTitle, String prompt, List<String> lines) {
+        String lower = prompt.toLowerCase(Locale.ROOT);
+        String note = "\n\n(Chế độ tương thích — khởi động lại Backend Server để kích hoạt đầy đủ /api/ai/chat-assist & @AI chung.)";
+        if (lower.contains("tóm tắt") || lower.contains("tom tat") || lower.contains("summary")) {
+            if (lines.isEmpty()) {
+                return "Chưa có đủ tin nhắn gần đây để tóm tắt đoạn chat này." + note;
+            }
+            StringBuilder sb = new StringBuilder("Tóm tắt nhanh");
+            if (convTitle != null && !convTitle.isBlank()) {
+                sb.append(" \"").append(convTitle.trim()).append("\"");
+            }
+            sb.append(" (").append(lines.size()).append(" tin nhắn gần nhất):\n");
+            int start = Math.max(0, lines.size() - 5);
+            for (int i = start; i < lines.size(); i++) {
+                String l = lines.get(i);
+                sb.append("• ").append(l.length() > 130 ? l.substring(0, 127) + "..." : l).append("\n");
+            }
+            return sb.toString().trim() + note;
+        }
+        if (lower.contains("đầu việc") || lower.contains("dau viec") || lower.contains("todo")) {
+            if (lines.isEmpty()) {
+                return "Chưa có tin nhắn gần đây để rút trích đầu việc." + note;
+            }
+            StringBuilder sb = new StringBuilder("Đầu việc gợi ý từ đoạn chat:\n");
+            int start = Math.max(0, lines.size() - 4);
+            for (int i = start; i < lines.size(); i++) {
+                String l = lines.get(i);
+                sb.append("• Theo dõi: ").append(l.length() > 110 ? l.substring(0, 107) + "..." : l).append("\n");
+            }
+            return sb.toString().trim() + note;
+        }
+        if (lower.contains("viết lại lịch sự") || lower.contains("viet lai lich su") || lower.contains("soạn lịch sự")) {
+            String afterColon = prompt.contains(":") ? prompt.substring(prompt.indexOf(':') + 1).trim() : "";
+            String base = !afterColon.isBlank()
+                    ? afterColon
+                    : (lines.isEmpty() ? "" : lines.get(lines.size() - 1).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim());
+            if (base.isBlank()) {
+                return "Mình đã nắm thông tin và sẽ kiểm tra, phản hồi sớm nhé." + note;
+            }
+            return "Cảm ơn bạn đã trao đổi. Về nội dung \"" + base + "\", mình xin phép kiểm tra kỹ và phản hồi lại sớm nhất nhé." + note;
+        }
+        if (!lines.isEmpty()) {
+            String latest = lines.get(lines.size() - 1).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+            return "Mình đã đọc tin nhắn gần nhất (\"" + (latest.length() > 90 ? latest.substring(0, 87) + "..." : latest)
+                    + "\"). Bạn có thể nhờ mình tóm tắt hoặc liệt kê đầu việc trong đoạn chat này nhé." + note;
+        }
+        return "Mình sẵn sàng hỗ trợ trong đoạn chat này! Bạn hãy gửi thêm nội dung hoặc nhờ tóm tắt, rút trích đầu việc." + note;
     }
 
     public boolean submitAiFeedback(String queryLogId, boolean helpful) {
@@ -588,7 +1427,7 @@ public class PulseApiClient {
                     .put("category", category)
                     .put("department", "Bộ phận CSKH")
                     .put("scope", scope)
-                    .put("contributorId", user.canonicalKey())
+                    .put("contributorId", user.serverUserId())
                     .put("contributorName", user.bestDisplayName())
                     .put("contributorRole", user.role());
             HttpResponse<String> resp = http.send(req("/org-knowledge/capture", 8)
@@ -776,20 +1615,54 @@ public class PulseApiClient {
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    list.add(new InvoiceRequestDto(
-                            o.optString("id", ""), o.optString("conversationId", ""), o.optString("orderCode", ""),
-                            o.optString("buyerName", ""), o.optString("taxCode", ""), o.optString("buyerEmail", ""),
-                            o.optString("itemSummary", ""), o.optLong("subtotalVnd", 0L), o.optInt("vatPercent", 10),
-                            o.optLong("vatAmountVnd", 0L), o.optLong("totalVnd", 0L), o.optString("status", ""),
-                            o.optString("requestedByName", ""), o.optString("reviewedByName", ""),
-                            o.optString("rejectReason", ""), o.optString("invoiceNumber", ""), o.optString("pdfFileName", "")
-                    ));
+                    if (o != null) list.add(parseInvoiceItem(o));
                 }
             }
         } catch (Exception ignored) {
         }
         return list;
+    }
+
+    public List<InvoiceRequestDto> fetchMyInvoices() {
+        List<InvoiceRequestDto> list = new ArrayList<>();
+        try {
+            HttpResponse<String> resp = http.send(req("/invoices/my", 5).GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return list;
+            JSONArray arr = parseJsonObj(resp.body()).optJSONArray("items");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o != null) list.add(parseInvoiceItem(o));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return list;
+    }
+
+    public long fetchPendingInvoiceCount() {
+        try {
+            HttpResponse<String> resp = http.send(req("/invoices?status=PENDING_ADMIN", 5).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return 0L;
+            JSONObject obj = parseJsonObj(resp.body());
+            return obj.optLong("pendingCount", obj.optLong("count", 0L));
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    private static InvoiceRequestDto parseInvoiceItem(JSONObject o) {
+        return new InvoiceRequestDto(
+                o.optString("id", ""), o.optString("conversationId", ""), o.optString("orderCode", ""),
+                o.optString("buyerName", ""), o.optString("taxCode", ""), o.optString("buyerEmail", ""),
+                o.optString("itemSummary", ""), o.optLong("subtotalVnd", 0L), o.optInt("vatPercent", 10),
+                o.optLong("vatAmountVnd", 0L), o.optLong("totalVnd", 0L), o.optString("status", ""),
+                o.optString("requestedByName", ""), o.optString("reviewedByName", ""),
+                o.optString("rejectReason", ""), o.optString("invoiceNumber", ""), o.optString("pdfFileName", ""),
+                o.optString("pdfFileId", ""), o.optString("pdfSha256", ""), o.optLong("pdfSizeBytes", 0L),
+                o.optLong("requestedAt", 0L)
+        );
     }
 
     public ActionResponse createInvoiceRequest(String convId, String orderCode, String buyerName, String taxCode,

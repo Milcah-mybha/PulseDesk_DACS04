@@ -26,6 +26,10 @@ if ! is_java17 "${JAVA_HOME:-}"; then
 fi
 
 export PULSEDESK_CLIENT_ONLY=true
+export GTK_IM_MODULE="${GTK_IM_MODULE:-ibus}"
+export QT_IM_MODULE="${QT_IM_MODULE:-ibus}"
+export XMODIFIERS="${XMODIFIERS:-@im=ibus}"
+export LC_ALL="${LC_ALL:-en_US.UTF-8}"
 
 if [[ $# -ge 1 && -n "$1" ]]; then
     export PULSEDESK_SERVER_HOST="$1"

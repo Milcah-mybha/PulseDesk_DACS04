@@ -26,10 +26,10 @@ public class CustomerPoliciesView extends BorderPane {
 
     public CustomerPoliciesView(PulseApiClient apiClient) {
         this.apiClient = apiClient;
-        setStyle("-fx-background-color: #F4F7FB;");
+        setStyle("-fx-background-color: transparent;");
 
         VBox header = new VBox(8);
-        header.getStyleClass().add("topbar");
+        header.getStyleClass().add("glass-header");
         header.setPadding(new Insets(14, 18, 12, 18));
         Label title = new Label("Chính sách & Hướng dẫn");
         title.getStyleClass().add("title-md");

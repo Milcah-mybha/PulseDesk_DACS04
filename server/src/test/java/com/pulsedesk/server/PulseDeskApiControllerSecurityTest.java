@@ -38,6 +38,7 @@ class PulseDeskApiControllerSecurityTest {
     private SupportShiftAndLockService shiftAndLockService;
     private PulseTcpSocketServer tcpSocketServer;
     private OrgKnowledgeInheritanceService orgKnowledgeService;
+    private SecureAiRagEngine secureAiRagEngine;
     private PulseDeskApiController controller;
     private MockMvc mockMvc;
 
@@ -51,13 +52,14 @@ class PulseDeskApiControllerSecurityTest {
         shiftAndLockService = new SupportShiftAndLockService();
         tcpSocketServer = mock(PulseTcpSocketServer.class);
         orgKnowledgeService = mock(OrgKnowledgeInheritanceService.class);
+        secureAiRagEngine = mock(SecureAiRagEngine.class);
 
         controller = new PulseDeskApiController(
                 databaseService,
                 mock(ConversationRepository.class),
                 mock(MessageRepository.class),
                 mock(KnowledgeBaseRepository.class),
-                mock(SecureAiRagEngine.class),
+                secureAiRagEngine,
                 shiftAndLockService,
                 tcpSocketServer
         );
@@ -164,6 +166,7 @@ class PulseDeskApiControllerSecurityTest {
     @Test
     void enforcesRoleBoundariesForStaffAndCustomer() throws Exception {
         // STAFF cannot change roles or review org knowledge
+        // Staff still cannot change user roles -> 403
         MvcResult staffRoleChange = mockMvc.perform(post("/api/users/role")
                         .header("Authorization", "Bearer " + staffToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -173,13 +176,16 @@ class PulseDeskApiControllerSecurityTest {
         mockMvc.perform(asyncDispatch(staffRoleChange))
                 .andExpect(status().isForbidden());
 
+        // Equal Zalo knowledge rights: authenticated users can review knowledge & use Copilot
+        when(orgKnowledgeService.reviewMemory(eq("mem_1"), eq("APPROVE"), anyString(), any(), any(), any(), any()))
+                .thenReturn(java.util.Optional.of(new com.pulsedesk.server.model.ConsultationMemoryDocument()));
         mockMvc.perform(post("/api/org-knowledge/mem_1/review")
                         .header("Authorization", "Bearer " + staffToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"action\":\"APPROVE\"}"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk());
 
-        // CUSTOMER cannot read another customer's ticket, internal DM, or staff Copilot
+        // Privacy isolation still enforced: CUSTOMER cannot read another customer's ticket or third-party DM
         MvcResult otherSupport = mockMvc.perform(get("/api/conversations/support_other_gmail_com/messages")
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(request().asyncStarted())
@@ -194,6 +200,12 @@ class PulseDeskApiControllerSecurityTest {
         mockMvc.perform(asyncDispatch(internalDm))
                 .andExpect(status().isForbidden());
 
+        // Equal Zalo AI rights: authenticated customer CAN use AI Copilot
+        var ragResp = new SecureAiRagEngine.RagResponse(
+                "Gợi ý trả lời", List.of(), false, "", "sha", "sig", 0.9, "AUTO", false, "", "log1", 1
+        );
+        when(secureAiRagEngine.processSecureRagQuery(anyString(), eq("STAFF"), anyString(), any(), eq("COPILOT")))
+                .thenReturn(ragResp);
         MvcResult customerCopilot = mockMvc.perform(post("/api/ai/copilot-suggest")
                         .header("Authorization", "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -201,7 +213,8 @@ class PulseDeskApiControllerSecurityTest {
                 .andExpect(request().asyncStarted())
                 .andReturn();
         mockMvc.perform(asyncDispatch(customerCopilot))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suggestion").value("Gợi ý trả lời"));
 
         // CUSTOMER CAN access own support channel
         when(databaseService.getConversationMessagesAsync("support_cust1_gmail_com"))
@@ -262,12 +275,25 @@ class PulseDeskApiControllerSecurityTest {
     }
 
     @Test
-    void enforcesRbacOnPolishSimulateAndOfficialDocsDelete() throws Exception {
+    void allowsAllUsersOnPolishSimulateAndOfficialDocsDelete() throws Exception {
+        when(orgKnowledgeService.polishKnowledgeDraft(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new OrgKnowledgeInheritanceService.PolishDraftResult(
+                        "Quy trình hoàn tiền?", "Hoàn tiền 24h", "Thanh toán & Hoàn tiền",
+                        "Tổ Đối soát & Kế toán", List.of("hoan-tien"), "PUBLIC_CUSTOMER",
+                        0, false, "", 0.0, "", ""
+                ));
+        when(orgKnowledgeService.simulateQuery(anyString(), anyBoolean()))
+                .thenReturn(new OrgKnowledgeInheritanceService.SimulationResult(
+                        "Hoàn tiền 24h", 0.9, "AUTO", false, false, List.of(), List.of()
+                ));
+        when(orgKnowledgeService.deleteOfficialDoc("kb_1")).thenReturn(true);
+
         mockMvc.perform(post("/api/org-knowledge/polish")
                         .header("Authorization", "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"question\":\"\",\"answer\":\"Hoàn tiền 24h\"}"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.question").value("Quy trình hoàn tiền?"));
 
         MvcResult custSim = mockMvc.perform(post("/api/org-knowledge/simulate")
                         .header("Authorization", "Bearer " + customerToken)
@@ -276,18 +302,13 @@ class PulseDeskApiControllerSecurityTest {
                 .andExpect(request().asyncStarted())
                 .andReturn();
         mockMvc.perform(asyncDispatch(custSim))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk());
 
         mockMvc.perform(delete("/api/org-knowledge/docs/kb_1")
                         .header("Authorization", "Bearer " + staffToken))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deletedId").value("kb_1"));
 
-        when(orgKnowledgeService.polishKnowledgeDraft(anyString(), anyString(), anyString(), anyString()))
-                .thenReturn(new OrgKnowledgeInheritanceService.PolishDraftResult(
-                        "Quy trình hoàn tiền?", "Hoàn tiền 24h", "Thanh toán & Hoàn tiền",
-                        "Tổ Đối soát & Kế toán", List.of("hoan-tien"), "PUBLIC_CUSTOMER",
-                        0, false, "", 0.0, "", ""
-                ));
         mockMvc.perform(post("/api/org-knowledge/polish")
                         .header("Authorization", "Bearer " + staffToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -295,7 +316,6 @@ class PulseDeskApiControllerSecurityTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.question").value("Quy trình hoàn tiền?"));
 
-        when(orgKnowledgeService.deleteOfficialDoc("kb_1")).thenReturn(true);
         mockMvc.perform(delete("/api/org-knowledge/docs/kb_1")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
@@ -303,7 +323,7 @@ class PulseDeskApiControllerSecurityTest {
     }
 
     @Test
-    void blocksStaffProfanityInSendMessageAndEnforcesRewritePoliteRbac() throws Exception {
+    void blocksStaffProfanityInSendMessageAndAllowsRewritePoliteForAllUsers() throws Exception {
         String convId = "support_cust1_gmail_com";
 
         MvcResult blocked = mockMvc.perform(post("/api/conversations/" + convId + "/messages")
@@ -326,7 +346,9 @@ class PulseDeskApiControllerSecurityTest {
                 .andExpect(request().asyncStarted())
                 .andReturn();
         mockMvc.perform(asyncDispatch(custRewrite))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUCCESS"))
+                .andExpect(jsonPath("$.rewritten").isNotEmpty());
 
         MvcResult staffRewrite = mockMvc.perform(post("/api/ai/rewrite-polite")
                         .header("Authorization", "Bearer " + staffToken)
@@ -341,7 +363,7 @@ class PulseDeskApiControllerSecurityTest {
     }
 
     @Test
-    void blocksCustomerPromoSpamMovesToSpamAndEnforcesSpamEndpointsRbac() throws Exception {
+    void blocksCustomerPromoSpamMovesToSpamAndScopesSpamFolderToAccessibleConversations() throws Exception {
         String convId = "support_cust1_gmail_com";
 
         // Customer sends promotional spam -> 429 SPAM_BLOCKED + moved to Spam folder
@@ -358,11 +380,12 @@ class PulseDeskApiControllerSecurityTest {
 
         verify(databaseService, never()).saveIncomingMessageAsync(any(), any(), any(), any(), any(), any());
 
-        // Customer cannot view or modify Spam folder
+        // Customer sees own conversation in Spam folder (and cannot unspam another user's chat)
         mockMvc.perform(get("/api/spam/conversations")
                         .header("Authorization", "Bearer " + customerToken))
-                .andExpect(status().isForbidden());
-        mockMvc.perform(post("/api/conversations/" + convId + "/unspam")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").value(1));
+        mockMvc.perform(post("/api/conversations/support_other_gmail_com/unspam")
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isForbidden());
 

@@ -198,15 +198,62 @@ public class OrgKnowledgeInheritanceService {
                             .filter(m -> m != null && m.getSenderType() != SenderType.SYSTEM && m.getContent() != null && m.getContent().trim().length() >= 8)
                             .toList();
                     if (nonSystem.size() >= 2) {
-                        MessageDocument lastAns = nonSystem.get(nonSystem.size() - 1);
-                        MessageDocument prevQ = nonSystem.get(nonSystem.size() - 2);
-                        questionTurns.add(prevQ.getContent().trim());
-                        answerTurns.add(lastAns.getContent().trim());
-                        if (lastAns.getSenderId() != null && !lastAns.getSenderId().isBlank()) {
-                            latestContributorId = lastAns.getSenderId();
+                        MessageDocument pickedQ = null;
+                        List<MessageDocument> pickedAnswers = new ArrayList<>();
+                        if (nonSystem.size() > 2) {
+                            for (int i = nonSystem.size() - 2; i >= 0; i--) {
+                                MessageDocument candidateQ = nonSystem.get(i);
+                                if (!looksLikeSubstantiveQuestion(candidateQ.getContent())) {
+                                    continue;
+                                }
+                                String qSender = candidateQ.getSenderId() != null ? candidateQ.getSenderId() : "";
+                                List<MessageDocument> replies = new ArrayList<>();
+                                List<MessageDocument> sameSenderReplies = new ArrayList<>();
+                                for (int j = i + 1; j < nonSystem.size() && replies.size() < 3; j++) {
+                                    MessageDocument r = nonSystem.get(j);
+                                    String rContent = r.getContent().trim();
+                                    if (rContent.length() < 20) continue;
+                                    String rSender = r.getSenderId() != null ? r.getSenderId() : "";
+                                    if (!qSender.isBlank() && !rSender.equalsIgnoreCase(qSender)) {
+                                        replies.add(r);
+                                    } else {
+                                        sameSenderReplies.add(r);
+                                    }
+                                }
+                                if (replies.isEmpty() && !sameSenderReplies.isEmpty()) {
+                                    replies.addAll(sameSenderReplies.subList(0, Math.min(3, sameSenderReplies.size())));
+                                }
+                                if (!replies.isEmpty()) {
+                                    pickedQ = candidateQ;
+                                    pickedAnswers.addAll(replies);
+                                    break;
+                                }
+                            }
                         }
-                        if (lastAns.getSenderName() != null && !lastAns.getSenderName().isBlank()) {
-                            latestContributorName = lastAns.getSenderName();
+                        if (pickedQ == null || pickedAnswers.isEmpty()) {
+                            pickedQ = nonSystem.get(nonSystem.size() - 2);
+                            pickedAnswers.add(nonSystem.get(nonSystem.size() - 1));
+                        }
+                        questionTurns.add(pickedQ.getContent().trim());
+                        MessageDocument primaryAns = pickedAnswers.get(0);
+                        for (MessageDocument ans : pickedAnswers) {
+                            answerTurns.add(ans.getContent().trim());
+                            if (ans.getContent().trim().length() > primaryAns.getContent().trim().length()) {
+                                primaryAns = ans;
+                            }
+                        }
+                        if (primaryAns.getSenderId() != null && !primaryAns.getSenderId().isBlank()) {
+                            latestContributorId = primaryAns.getSenderId();
+                        }
+                        if (primaryAns.getSenderName() != null && !primaryAns.getSenderName().isBlank()) {
+                            latestContributorName = primaryAns.getSenderName();
+                        }
+                        if (primaryAns.getSenderType() != null) {
+                            latestContributorRole = switch (primaryAns.getSenderType()) {
+                                case ADMIN -> "ADMIN";
+                                case STAFF -> "STAFF";
+                                default -> "CUSTOMER";
+                            };
                         }
                     }
                 }
@@ -289,6 +336,171 @@ public class OrgKnowledgeInheritanceService {
         }, distillationExecutor);
     }
 
+    private static boolean looksLikeSubstantiveQuestion(String content) {
+        if (content == null) return false;
+        String trimmed = content.trim();
+        if (trimmed.length() < 12) return false;
+        if (trimmed.contains("?")) return true;
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(trimmed);
+        return norm.contains("quy trinh")
+                || norm.contains("cach ")
+                || norm.contains("xu ly")
+                || norm.contains("lam sao")
+                || norm.contains("nhu the nao")
+                || norm.contains("tai sao")
+                || norm.contains("bao lau")
+                || norm.contains("cau hinh")
+                || norm.contains("thu tu nao");
+    }
+
+    /**
+     * Tự động học trí nhớ AI từ mọi cuộc hội thoại 2 chiều (DM, nhóm nội bộ, CSKH).
+     * Chỉ ghi nhận khi có trao đổi từ ít nhất 2 người khác nhau, ẩn danh PII,
+     * chống trùng lặp và tự duyệt APPROVED nếu không xung đột với tri thức cũ.
+     */
+    public CompletableFuture<Optional<ConsultationMemoryDocument>> autoLearnFromConversationAsync(
+            String conversationId,
+            String actorUserId,
+            String actorName,
+            String actorRole
+    ) {
+        return CompletableFuture.supplyAsync(() -> {
+            if (conversationId == null || conversationId.isBlank()) {
+                return Optional.empty();
+            }
+            try {
+                List<MessageDocument> messages = databaseService.getConversationMessagesAsync(conversationId)
+                        .get(4, TimeUnit.SECONDS);
+                if (messages == null || messages.size() < 2) {
+                    return Optional.empty();
+                }
+
+                List<MessageDocument> nonSystem = messages.stream()
+                        .filter(m -> m != null
+                                && m.getSenderType() != SenderType.SYSTEM
+                                && m.getSenderType() != SenderType.AI_ASSISTANT
+                                && m.getContent() != null
+                                && m.getContent().trim().length() >= 6)
+                        .toList();
+                if (nonSystem.size() < 2) {
+                    return Optional.empty();
+                }
+
+                MessageDocument lastMsg = nonSystem.get(nonSystem.size() - 1);
+                String lastSenderKey = normalizeSenderKey(lastMsg);
+                MessageDocument prevOtherMsg = null;
+                for (int i = nonSystem.size() - 2; i >= 0; i--) {
+                    MessageDocument candidate = nonSystem.get(i);
+                    String candidateKey = normalizeSenderKey(candidate);
+                    if (!lastSenderKey.isBlank() && !candidateKey.isBlank() && !lastSenderKey.equals(candidateKey)) {
+                        prevOtherMsg = candidate;
+                        break;
+                    }
+                }
+                if (prevOtherMsg == null) {
+                    return Optional.empty();
+                }
+
+                String cleanQ = PiiRedactor.redact(prevOtherMsg.getContent().trim(), null).redactedText().trim();
+                String cleanA = PiiRedactor.redact(lastMsg.getContent().trim(), null).redactedText().trim();
+                if (cleanQ.length() < 6 || cleanA.length() < 6) {
+                    return Optional.empty();
+                }
+
+                Optional<ConsultationMemoryDocument> dup = touchDuplicateMemory(conversationId, cleanQ, cleanA);
+                if (dup.isPresent()) {
+                    return dup;
+                }
+
+                String category = inferCategory(cleanQ + " " + cleanA);
+                if (geminiAiService != null && geminiAiService.isConfigured()) {
+                    try {
+                        var distilledOpt = geminiAiService.distillConsultationQaAsync(cleanQ, cleanA)
+                                .get(4, TimeUnit.SECONDS);
+                        if (distilledOpt != null && distilledOpt.isPresent()) {
+                            var distilled = distilledOpt.get();
+                            if (distilled.question() != null && distilled.question().trim().length() >= 6) {
+                                cleanQ = PiiRedactor.redact(distilled.question(), null).redactedText().trim();
+                            }
+                            if (distilled.answer() != null && distilled.answer().trim().length() >= 6) {
+                                cleanA = PiiRedactor.redact(distilled.answer(), null).redactedText().trim();
+                            }
+                            if (distilled.category() != null && !distilled.category().isBlank()) {
+                                category = distilled.category().trim();
+                            }
+                        }
+                    } catch (Exception ex) {
+                        log.debug("Fallback tự học nội bộ cho {}: {}", conversationId, ex.getMessage());
+                    }
+                }
+
+                dup = touchDuplicateMemory(conversationId, cleanQ, cleanA);
+                if (dup.isPresent()) {
+                    return dup;
+                }
+
+                String scope = conversationId.startsWith("support_") ? "PUBLIC_CUSTOMER" : "INTERNAL_ONLY";
+                String contributorId = (lastMsg.getSenderId() != null && !lastMsg.getSenderId().isBlank())
+                        ? lastMsg.getSenderId()
+                        : actorUserId;
+                String contributorName = (lastMsg.getSenderName() != null && !lastMsg.getSenderName().isBlank())
+                        ? lastMsg.getSenderName()
+                        : actorName;
+                String contributorRole = lastMsg.getSenderType() != null
+                        ? switch (lastMsg.getSenderType()) {
+                    case ADMIN -> "ADMIN";
+                    case STAFF -> "STAFF";
+                    default -> "CUSTOMER";
+                }
+                        : actorRole;
+                String department = inferDepartment(category, contributorRole);
+
+                ConsultationMemoryDocument saved = captureManualKnowledge(
+                        cleanQ,
+                        cleanA,
+                        category,
+                        department,
+                        scope,
+                        contributorId,
+                        contributorName,
+                        contributorRole,
+                        conversationId,
+                        "auto_" + System.currentTimeMillis(),
+                        false,
+                        true
+                );
+                log.debug("Tự học trí nhớ AI từ [{}] -> trạng thái [{}]", conversationId, saved.getApprovalStatus());
+                return Optional.of(saved);
+            } catch (Exception ex) {
+                log.warn("Không thể tự học trí nhớ AI từ hội thoại {}: {}", conversationId, ex.getMessage());
+                return Optional.empty();
+            }
+        }, distillationExecutor);
+    }
+
+    private static String normalizeSenderKey(MessageDocument msg) {
+        if (msg == null) return "";
+        String raw = (msg.getSenderId() != null && !msg.getSenderId().isBlank())
+                ? msg.getSenderId()
+                : (msg.getSenderName() != null ? msg.getSenderName() : "");
+        return raw.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private Optional<ConsultationMemoryDocument> touchDuplicateMemory(String conversationId, String cleanQ, String cleanA) {
+        String normQ = VietnameseSemanticScorer.normalizeVietnamese(cleanQ);
+        String normA = VietnameseSemanticScorer.normalizeVietnamese(cleanA);
+        for (ConsultationMemoryDocument existing : loadAllMemories()) {
+            if (conversationId.equals(existing.getSourceConversationId())
+                    && !"REJECTED".equalsIgnoreCase(existing.getApprovalStatus())
+                    && normQ.equals(VietnameseSemanticScorer.normalizeVietnamese(existing.getCanonicalQuestion()))
+                    && normA.equals(VietnameseSemanticScorer.normalizeVietnamese(existing.getVerifiedAnswer()))) {
+                existing.setUpdatedAt(Instant.now());
+                return Optional.of(saveMemory(existing));
+            }
+        }
+        return Optional.empty();
+    }
+
     /**
      * Lưu tri thức mới (từ nút "Lưu làm tri thức chung" trong khung chat hoặc form Quản trị/Knowledge Gap).
      */
@@ -304,6 +516,36 @@ public class OrgKnowledgeInheritanceService {
             String sourceConversationId,
             String sourceMessageId,
             boolean autoApproveIfAdmin
+    ) {
+        return captureManualKnowledge(
+                question,
+                answer,
+                category,
+                department,
+                scope,
+                contributorId,
+                contributorName,
+                contributorRole,
+                sourceConversationId,
+                sourceMessageId,
+                autoApproveIfAdmin,
+                false
+        );
+    }
+
+    public ConsultationMemoryDocument captureManualKnowledge(
+            String question,
+            String answer,
+            String category,
+            String department,
+            String scope,
+            String contributorId,
+            String contributorName,
+            String contributorRole,
+            String sourceConversationId,
+            String sourceMessageId,
+            boolean autoApproveIfAdmin,
+            boolean forceApproveIfNoConflict
     ) {
         String safeA = PiiRedactor.redact(answer, null).redactedText().trim();
         String rawQuestionInput = question != null ? question : "";
@@ -379,8 +621,11 @@ public class OrgKnowledgeInheritanceService {
             doc.setConflictSimilarity(conflict.similarity);
         }
 
-        boolean approveNow = autoApproveIfAdmin && isAdminRole(resolvedRole) && conflict == null;
-        if (approveNow) {
+        if (forceApproveIfNoConflict && conflict == null) {
+            doc.setApprovalStatus("APPROVED");
+            doc.setReviewedBy("Tự động học từ hội thoại");
+            doc.setReviewedAt(Instant.now());
+        } else if (autoApproveIfAdmin && isAdminRole(resolvedRole) && conflict == null) {
             doc.setApprovalStatus("APPROVED");
             doc.setReviewedBy(doc.getContributorName());
             doc.setReviewedAt(Instant.now());

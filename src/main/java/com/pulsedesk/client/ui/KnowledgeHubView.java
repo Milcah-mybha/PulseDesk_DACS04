@@ -5,6 +5,7 @@ import com.pulsedesk.client.model.OfficialDocDto;
 import com.pulsedesk.client.model.OrgMemoryDto;
 import com.pulsedesk.client.model.UserSession;
 import com.pulsedesk.client.service.PulseApiClient;
+import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -43,10 +44,10 @@ public class KnowledgeHubView extends BorderPane {
         this.session = session;
         this.apiClient = apiClient;
         this.onInsertToChat = onInsertToChat;
-        setStyle("-fx-background-color: #F4F7FB;");
+        setStyle("-fx-background-color: transparent;");
 
         HBox header = new HBox(10);
-        header.getStyleClass().add("topbar");
+        header.getStyleClass().add("glass-header");
         header.setAlignment(Pos.CENTER_LEFT);
         header.setPadding(new Insets(14, 18, 12, 18));
         VBox titles = new VBox(2);
@@ -60,10 +61,12 @@ public class KnowledgeHubView extends BorderPane {
 
         Button refreshBtn = new Button("Làm mới");
         refreshBtn.getStyleClass().add("btn-ghost");
+        UiKit.installTooltip(refreshBtn, "Tải lại danh sách tri thức và thống kê");
         refreshBtn.setOnAction(e -> reloadAll());
 
         Button teachBtn = new Button("+ Dạy AI mới");
         teachBtn.getStyleClass().add("btn-primary");
+        UiKit.installTooltip(teachBtn, "Thêm cặp hỏi đáp chuẩn vào Trí nhớ AI chung");
         teachBtn.setOnAction(e -> openTeachDialog());
         header.getChildren().addAll(titles, sp, refreshBtn, teachBtn);
         setTop(header);
@@ -85,6 +88,7 @@ public class KnowledgeHubView extends BorderPane {
         content.setPadding(new Insets(14));
         ScrollPane sp = new ScrollPane(content);
         sp.setFitToWidth(true);
+        sp.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         return new Tab(title, sp);
     }
 
@@ -143,7 +147,7 @@ public class KnowledgeHubView extends BorderPane {
             });
             actions.getChildren().add(insertBtn);
 
-            if (isPending && session.isAdmin()) {
+            if (isPending) {
                 Button approveBtn = new Button("Duyệt");
                 approveBtn.getStyleClass().add("btn-success");
                 approveBtn.setOnAction(e -> reviewItem(m.id(), "APPROVE"));
@@ -159,12 +163,10 @@ public class KnowledgeHubView extends BorderPane {
 
     private void renderDocs(List<OfficialDocDto> docs) {
         docsBox.getChildren().clear();
-        if (session.isStaffOrAdmin()) {
-            Button importBtn = new Button("+ Nạp tài liệu chuẩn mới");
-            importBtn.getStyleClass().add("btn-primary");
-            importBtn.setOnAction(e -> openImportDocDialog());
-            docsBox.getChildren().add(importBtn);
-        }
+        Button importBtn = new Button("+ Nạp tài liệu chuẩn mới");
+        importBtn.getStyleClass().add("btn-primary");
+        importBtn.setOnAction(e -> openImportDocDialog());
+        docsBox.getChildren().add(importBtn);
         if (docs.isEmpty()) {
             Label empty = new Label("Chưa có tài liệu quy chuẩn nào.");
             empty.getStyleClass().add("muted");
@@ -197,15 +199,13 @@ public class KnowledgeHubView extends BorderPane {
             });
             actions.getChildren().add(insertBtn);
 
-            if (session.isAdmin()) {
-                Button delBtn = new Button("Xóa");
-                delBtn.getStyleClass().add("btn-danger-soft");
-                delBtn.setOnAction(e -> new Thread(() -> {
-                    apiClient.deleteOfficialDoc(doc.id());
-                    Platform.runLater(this::reloadAll);
-                }, "pulsedesk-doc-del").start());
-                actions.getChildren().add(delBtn);
-            }
+            Button delBtn = new Button("Xóa");
+            delBtn.getStyleClass().add("btn-danger-soft");
+            delBtn.setOnAction(e -> new Thread(() -> {
+                apiClient.deleteOfficialDoc(doc.id());
+                Platform.runLater(this::reloadAll);
+            }, "pulsedesk-doc-del").start());
+            actions.getChildren().add(delBtn);
             card.getChildren().addAll(top, content, actions);
             docsBox.getChildren().add(card);
         }
@@ -217,13 +217,12 @@ public class KnowledgeHubView extends BorderPane {
             analyticsBox.getChildren().add(new Label("Chưa tải được dữ liệu thống kê.") {{ getStyleClass().add("muted"); }});
             return;
         }
-        GridPane grid = new GridPane();
-        grid.setHgap(10);
-        grid.setVgap(10);
-        grid.add(kpiCard("Tri thức đang dùng", String.valueOf(s.approvedMemories()), "Chờ duyệt: " + s.pendingReviewCount()), 0, 0);
-        grid.add(kpiCard("Tổng lượt hỏi AI", String.valueOf(s.totalQueries()), "Tự trả lời: " + s.autoAnsweredCount()), 1, 0);
-        grid.add(kpiCard("Tỷ lệ tự phục vụ", String.format("%.1f%%", s.deflectionRatePercent()), "Chuyển nhân viên: " + s.escalatedCount()), 2, 0);
-        grid.add(kpiCard("Độ hài lòng", String.format("%.1f%%", s.satisfactionRatePercent()), "Hữu ích: " + s.helpfulFeedbackCount()), 3, 0);
+        FlowPane grid = new FlowPane(10, 10,
+                kpiCard("Tri thức đang dùng", String.valueOf(s.approvedMemories()), "Chờ duyệt: " + s.pendingReviewCount()),
+                kpiCard("Tổng lượt hỏi AI", String.valueOf(s.totalQueries()), "Tự trả lời: " + s.autoAnsweredCount()),
+                kpiCard("Tỷ lệ tự phục vụ", String.format("%.1f%%", s.deflectionRatePercent()), "Chuyển nhân viên: " + s.escalatedCount()),
+                kpiCard("Độ hài lòng", String.format("%.1f%%", s.satisfactionRatePercent()), "Hữu ích: " + s.helpfulFeedbackCount())
+        );
         analyticsBox.getChildren().add(grid);
 
         VBox gapsCard = new VBox(6);
@@ -274,10 +273,13 @@ public class KnowledgeHubView extends BorderPane {
 
         TextField qField = new TextField();
         qField.setPromptText("Câu hỏi chuẩn (hệ thống sẽ tự ẩn danh SĐT/email/mã đơn)");
+        VietnameseTelexIme.install(qField);
         TextArea aField = new TextArea();
         aField.setPrefRowCount(4);
         aField.setPromptText("Nội dung câu trả lời chuẩn...");
+        VietnameseTelexIme.install(aField);
         TextField catField = new TextField("Tư vấn CSKH");
+        VietnameseTelexIme.install(catField);
         ComboBox<String> scopeBox = new ComboBox<>();
         scopeBox.getItems().addAll("PUBLIC_CUSTOMER", "INTERNAL_ONLY");
         scopeBox.setValue("PUBLIC_CUSTOMER");
@@ -324,14 +326,16 @@ public class KnowledgeHubView extends BorderPane {
         }, "pulsedesk-capture").start());
 
         VBox box = new VBox(9,
-                new Label("Câu hỏi thường gặp"), qField,
-                new Label("Câu trả lời chuẩn"), aField,
+                new Label("Câu hỏi thường gặp") {{ getStyleClass().add("field-label"); }}, qField,
+                new Label("Câu trả lời chuẩn") {{ getStyleClass().add("field-label"); }}, aField,
                 new HBox(8, new Label("Danh mục:"), catField, new Label("Phạm vi:"), scopeBox),
                 new HBox(8, polishBtn, simBtn, saveBtn),
                 info
         );
-        box.setPadding(new Insets(16));
-        Scene sc = new Scene(box, 560, 400);
+        box.getStyleClass().add("dialog-card");
+        box.setPadding(new Insets(18));
+        StackPane root = UiKit.wrapAmbientBackdrop(new VBox(box) {{ setPadding(new Insets(12)); }});
+        Scene sc = new Scene(root, 580, 440);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
         d.setScene(sc);
@@ -345,9 +349,12 @@ public class KnowledgeHubView extends BorderPane {
         d.setTitle("Nạp tài liệu quy chuẩn mới");
 
         TextField titleF = new TextField();
+        VietnameseTelexIme.install(titleF);
         TextField catF = new TextField("Chính sách CSKH");
+        VietnameseTelexIme.install(catF);
         TextArea bodyF = new TextArea();
         bodyF.setPrefRowCount(5);
+        VietnameseTelexIme.install(bodyF);
         CheckBox internalChk = new CheckBox("Chỉ dành cho nội bộ nhân viên");
         Button save = new Button("Lưu tài liệu");
         save.getStyleClass().add("btn-primary");
@@ -363,13 +370,15 @@ public class KnowledgeHubView extends BorderPane {
         }, "pulsedesk-import-doc").start());
 
         VBox box = new VBox(9,
-                new Label("Tiêu đề tài liệu"), titleF,
-                new Label("Danh mục"), catF,
-                new Label("Nội dung"), bodyF,
+                new Label("Tiêu đề tài liệu") {{ getStyleClass().add("field-label"); }}, titleF,
+                new Label("Danh mục") {{ getStyleClass().add("field-label"); }}, catF,
+                new Label("Nội dung") {{ getStyleClass().add("field-label"); }}, bodyF,
                 internalChk, save
         );
-        box.setPadding(new Insets(16));
-        Scene sc = new Scene(box, 520, 380);
+        box.getStyleClass().add("dialog-card");
+        box.setPadding(new Insets(18));
+        StackPane root = UiKit.wrapAmbientBackdrop(new VBox(box) {{ setPadding(new Insets(12)); }});
+        Scene sc = new Scene(root, 540, 420);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
         d.setScene(sc);

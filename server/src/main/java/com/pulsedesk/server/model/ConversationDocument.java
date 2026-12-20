@@ -2,7 +2,9 @@ package com.pulsedesk.server.model;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Model quản lý thông tin phiên hội thoại / ticket tư vấn CSKH lưu trong bảng SQLite 'conversations'.
@@ -36,6 +38,22 @@ public class ConversationDocument {
     private String groupCode;
 
     private List<String> memberIds = new ArrayList<>();
+
+    private Map<String, String> memberNicknames = new LinkedHashMap<>();
+
+    private String ownerId;
+
+    private Map<String, String> memberRoles = new LinkedHashMap<>();
+
+    private List<String> mutedMemberIds = new ArrayList<>();
+
+    private boolean onlyAdminsCanSend = false;
+
+    private boolean onlyAdminsCanEditInfo = false;
+
+    private boolean onlyAdminsCanAddMembers = false;
+
+    private String pinnedMessageId;
 
     private String lockState;
 
@@ -117,6 +135,54 @@ public class ConversationDocument {
 
     public List<String> getMemberIds() { return memberIds; }
     public void setMemberIds(List<String> memberIds) { this.memberIds = memberIds != null ? memberIds : new ArrayList<>(); }
+
+    public Map<String, String> getMemberNicknames() {
+        if (memberNicknames == null) {
+            memberNicknames = new LinkedHashMap<>();
+        }
+        return memberNicknames;
+    }
+
+    public void setMemberNicknames(Map<String, String> memberNicknames) {
+        this.memberNicknames = memberNicknames != null ? new LinkedHashMap<>(memberNicknames) : new LinkedHashMap<>();
+    }
+
+    public String getOwnerId() { return ownerId; }
+    public void setOwnerId(String ownerId) { this.ownerId = ownerId; }
+
+    public Map<String, String> getMemberRoles() {
+        if (memberRoles == null) {
+            memberRoles = new LinkedHashMap<>();
+        }
+        return memberRoles;
+    }
+
+    public void setMemberRoles(Map<String, String> memberRoles) {
+        this.memberRoles = memberRoles != null ? new LinkedHashMap<>(memberRoles) : new LinkedHashMap<>();
+    }
+
+    public List<String> getMutedMemberIds() {
+        if (mutedMemberIds == null) {
+            mutedMemberIds = new ArrayList<>();
+        }
+        return mutedMemberIds;
+    }
+
+    public void setMutedMemberIds(List<String> mutedMemberIds) {
+        this.mutedMemberIds = mutedMemberIds != null ? new ArrayList<>(mutedMemberIds) : new ArrayList<>();
+    }
+
+    public boolean isOnlyAdminsCanSend() { return onlyAdminsCanSend; }
+    public void setOnlyAdminsCanSend(boolean onlyAdminsCanSend) { this.onlyAdminsCanSend = onlyAdminsCanSend; }
+
+    public boolean isOnlyAdminsCanEditInfo() { return onlyAdminsCanEditInfo; }
+    public void setOnlyAdminsCanEditInfo(boolean onlyAdminsCanEditInfo) { this.onlyAdminsCanEditInfo = onlyAdminsCanEditInfo; }
+
+    public boolean isOnlyAdminsCanAddMembers() { return onlyAdminsCanAddMembers; }
+    public void setOnlyAdminsCanAddMembers(boolean onlyAdminsCanAddMembers) { this.onlyAdminsCanAddMembers = onlyAdminsCanAddMembers; }
+
+    public String getPinnedMessageId() { return pinnedMessageId; }
+    public void setPinnedMessageId(String pinnedMessageId) { this.pinnedMessageId = pinnedMessageId; }
 
     public String getLockState() { return lockState; }
     public void setLockState(String lockState) { this.lockState = lockState; }

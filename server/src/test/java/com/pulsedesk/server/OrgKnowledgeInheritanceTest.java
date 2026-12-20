@@ -64,6 +64,9 @@ class OrgKnowledgeInheritanceTest {
 
         when(geminiAiService.isConfigured()).thenReturn(false);
         when(geminiAiService.generateEmbeddingAsync(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
+        when(geminiAiService.generateContextualReplySuggestionsAsync(
+                any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any()
+        )).thenCallRealMethod();
         when(geminiAiService.generateHybridRagResponseAsync(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     List<OrgKnowledgeInheritanceService.ScoredMemory> mems = inv.getArgument(3);
@@ -304,13 +307,13 @@ class OrgKnowledgeInheritanceTest {
         String memId = String.valueOf(item.get("id"));
         assertEquals("PENDING_REVIEW", item.get("approvalStatus"));
 
-        // STAFF không được duyệt thay Admin
-        ResponseEntity<Map<String, Object>> forbiddenReview = controller.reviewOrgKnowledge(staffToken, memId, Map.of(
+        // Mọi người dùng đã đăng nhập đều có quyền ngang nhau để duyệt tri thức dùng chung
+        ResponseEntity<Map<String, Object>> staffReview = controller.reviewOrgKnowledge(staffToken, memId, Map.of(
                 "action", "APPROVE"
         ));
-        assertEquals(HttpStatus.FORBIDDEN, forbiddenReview.getStatusCode());
+        assertEquals(HttpStatus.OK, staffReview.getStatusCode());
 
-        // ADMIN duyệt thành công
+        // ADMIN cũng duyệt thành công
         ResponseEntity<Map<String, Object>> adminReview = controller.reviewOrgKnowledge(adminToken, memId, Map.of(
                 "action", "APPROVE"
         ));
@@ -472,5 +475,148 @@ class OrgKnowledgeInheritanceTest {
         assertTrue(orgService.deleteOfficialDoc(idToDelete));
         verify(kbRepo).deleteById(idToDelete);
         assertEquals(1, orgService.listOfficialDocs(true).size());
+    }
+
+    @Test
+    void distillsMultiTurnGroupChatTechnicalQaAndRedactsPii() throws Exception {
+        List<MessageDocument> groupChat = List.of(
+                new MessageDocument("grp_999111", "admin.minh@pulsedesk.vn", "Trần Minh Quân",
+                        SenderType.ADMIN, "Chào cả nhà, sáng nay họp nhanh về lỗi SQLITE_BUSY trên staging nhé.", null),
+                new MessageDocument("grp_999111", "linh.tv@pulsedesk.vn", "Phạm Thùy Linh",
+                        SenderType.STAFF, "QA tái hiện được lỗi khi 40 luồng cùng ghi vào DB lúc 9h sáng.", null),
+                new MessageDocument("grp_999111", "lan.cskh@pulsedesk.vn", "Nguyễn Thị Lan",
+                        SenderType.STAFF, "Vậy quy trình xử lý lỗi SQLITE_BUSY và backup trước khi deploy bản mới cho ticket #INC-2026-09 thực hiện thế nào? Nếu lỗi liên hệ 0905123456 hay ops.alert@pulsedesk.vn nhé.", null),
+                new MessageDocument("grp_999111", "hung.kt@pulsedesk.vn", "Lê Quốc Hùng",
+                        SenderType.STAFF, "Các bước chuẩn: 1) Bật PRAGMA journal_mode=WAL và busy_timeout=5000ms. 2) Bọc luồng ghi trong synchronized writeLock. 3) Chạy backup file .db trước khi restart service.", null),
+                new MessageDocument("grp_999111", "khach.an@gmail.com", "Nguyễn Hoàng An",
+                        SenderType.CUSTOMER, "DevOps đã bật script snapshot SQLite mỗi 2h sáng và kiểm tra checksum SHA-256 đầy đủ.", null),
+                new MessageDocument("grp_999111", "lan.cskh@pulsedesk.vn", "Nguyễn Thị Lan",
+                        SenderType.STAFF, "Ok chốt nhé!", null),
+                new MessageDocument("grp_999111", "khach.mai@gmail.com", "Võ Ngọc Mai",
+                        SenderType.CUSTOMER, "Cảm ơn cả nhà nhiều ạ.", null)
+        );
+        when(databaseService.getConversationMessagesAsync("grp_999111"))
+                .thenReturn(CompletableFuture.completedFuture(groupChat));
+
+        var distilledOpt = orgService.distillFromConversationAsync(
+                "grp_999111", "lan.cskh@pulsedesk.vn", "Nguyễn Thị Lan", "STAFF"
+        ).get();
+
+        assertTrue(distilledOpt.isPresent());
+        ConsultationMemoryDocument mem = distilledOpt.get();
+        assertEquals("PENDING_REVIEW", mem.getApprovalStatus());
+        assertEquals("INTERNAL_ONLY", mem.getScope());
+        assertTrue(mem.getCanonicalQuestion().contains("SQLITE_BUSY"), "Phải chọn đúng câu hỏi kỹ thuật thay vì 'Ok chốt nhé!'");
+        assertTrue(mem.getVerifiedAnswer().contains("WAL"), "Phải trích xuất câu trả lời kỹ thuật");
+        assertFalse(mem.getCanonicalQuestion().contains("0905123456"), "Phải ẩn danh SĐT");
+        assertFalse(mem.getCanonicalQuestion().contains("ops.alert@pulsedesk.vn"), "Phải ẩn danh email");
+        assertTrue(mem.getCanonicalQuestion().contains("<SĐT>"));
+        assertTrue(mem.getCanonicalQuestion().contains("<EMAIL>"));
+    }
+
+    @Test
+    void autoLearnFromConversationApprovesTwoPartyExchangeAndDeduplicates() throws Exception {
+        // Hội thoại chỉ có 1 người gửi -> không tự lưu
+        List<MessageDocument> monologue = List.of(
+                new MessageDocument("dm_solo", "an@gmail.com", "An", SenderType.CUSTOMER,
+                        "Tin nhắn đầu tiên từ một phía", null),
+                new MessageDocument("dm_solo", "an@gmail.com", "An", SenderType.CUSTOMER,
+                        "Tin nhắn thứ hai vẫn từ cùng một người", null)
+        );
+        when(databaseService.getConversationMessagesAsync("dm_solo"))
+                .thenReturn(CompletableFuture.completedFuture(monologue));
+        assertTrue(orgService.autoLearnFromConversationAsync("dm_solo", "an@gmail.com", "An", "CUSTOMER").get().isEmpty());
+
+        // Hội thoại 2 chiều -> tự duyệt APPROVED, ẩn danh PII và lưu INTERNAL_ONLY
+        List<MessageDocument> twoParty = List.of(
+                new MessageDocument("dm_an_mai", "an@gmail.com", "An", SenderType.CUSTOMER,
+                        "Làm sao đổi mật khẩu tài khoản? Liên hệ 0912345678 nhé", null),
+                new MessageDocument("dm_an_mai", "mai@pulsedesk.vn", "Mai", SenderType.STAFF,
+                        "Vào mục Cài đặt rồi chọn Tài khoản & Bảo mật để đổi mật khẩu ngay ạ.", null)
+        );
+        when(databaseService.getConversationMessagesAsync("dm_an_mai"))
+                .thenReturn(CompletableFuture.completedFuture(twoParty));
+
+        var first = orgService.autoLearnFromConversationAsync("dm_an_mai", "mai@pulsedesk.vn", "Mai", "STAFF").get();
+        assertTrue(first.isPresent());
+        ConsultationMemoryDocument m1 = first.get();
+        assertEquals("APPROVED", m1.getApprovalStatus());
+        assertEquals("Tự động học từ hội thoại", m1.getReviewedBy());
+        assertEquals("INTERNAL_ONLY", m1.getScope());
+        assertFalse(m1.getCanonicalQuestion().contains("0912345678"));
+        assertTrue(m1.getCanonicalQuestion().contains("<SĐT>"));
+
+        int countAfterFirst = orgService.listMemories("ALL", true).size();
+
+        // Gọi lại lần 2 với cùng tin nhắn -> không tạo bản trùng
+        var second = orgService.autoLearnFromConversationAsync("dm_an_mai", "mai@pulsedesk.vn", "Mai", "STAFF").get();
+        assertTrue(second.isPresent());
+        assertEquals(m1.getId(), second.get().getId());
+        assertEquals(countAfterFirst, orgService.listMemories("ALL", true).size());
+    }
+
+    @Test
+    void contextualSuggestionsRespectMemberRoleHabitsAndConversationState() {
+        // Nạp tài liệu hoàn tiền không liên quan để đảm bảo bộ lọc >= 0.52 loại bỏ trích dẫn lạc đề
+        orgService.ingestOfficialDocument(
+                "Quy trình đối soát hoàn tiền & xử lý lỗi thanh toán trùng",
+                "Thanh toán",
+                "Hoàn tiền giao dịch trùng qua cổng thanh toán trong 3-5 ngày làm việc.",
+                List.of("hoan-tien", "thanh-toan"),
+                false,
+                "Admin"
+        );
+
+        var groupResult = ragEngine.generateContextualSuggestions(
+                "grp_design_01",
+                "Nhóm Thiết Kế Sản Phẩm",
+                "GROUP",
+                "CUSTOMER",
+                "An Nguyễn",
+                "An • UI",
+                "an@gmail.com",
+                List.of(
+                        "[Mai • PM]: Mọi người cập nhật tài liệu thiết kế trang chủ xong chưa?",
+                        "[BẠN - An • UI]: Mình đang hoàn thiện phần wireframe rồi nhé."
+                ),
+                List.of(
+                        "Ok mình nắm rồi nhé.",
+                        "Để mình cập nhật lại rồi gửi nhóm xem nhé."
+                ),
+                false,
+                "Mai • PM",
+                "Mọi người cập nhật tài liệu thiết kế trang chủ xong chưa?"
+        );
+
+        assertNotNull(groupResult);
+        assertTrue(groupResult.suggestions().size() >= 2, "Phải có ít nhất 2 gợi ý đa dạng");
+        assertTrue(groupResult.citations().isEmpty(), "Không được trích dẫn tài liệu hoàn tiền lạc đề");
+        for (var opt : groupResult.suggestions()) {
+            assertFalse(opt.text().contains("Dạ em đã tiếp nhận thông tin của anh/chị"),
+                    "Thành viên nhóm không được dùng giọng CSKH cứng nhắc: " + opt.text());
+            assertFalse(opt.sourceLabel().toLowerCase(java.util.Locale.ROOT).contains("hoàn tiền"),
+                    "Nguồn gợi ý không được lạc đề: " + opt.sourceLabel());
+        }
+
+        // Khách hàng trong kênh CSKH cũng không được giả giọng nhân viên CSKH
+        var customerSupportResult = ragEngine.generateContextualSuggestions(
+                "support_an_gmail_com",
+                "Hỗ trợ CSKH",
+                "SUPPORT",
+                "CUSTOMER",
+                "An Nguyễn",
+                "",
+                "an@gmail.com",
+                List.of("[Nhân viên CSKH]: Bên mình đang kiểm tra đơn hàng giúp anh/chị rồi ạ."),
+                List.of("Cho mình hỏi tiến độ đơn hàng với nhé."),
+                false,
+                "Nhân viên CSKH",
+                "Bên mình đang kiểm tra đơn hàng giúp anh/chị rồi ạ."
+        );
+        assertFalse(customerSupportResult.suggestions().isEmpty());
+        for (var opt : customerSupportResult.suggestions()) {
+            assertFalse(opt.text().contains("Dạ em đã tiếp nhận thông tin của anh/chị"),
+                    "Khách hàng không được đóng vai nhân viên CSKH: " + opt.text());
+        }
     }
 }

@@ -16,6 +16,8 @@ public class UserDocument {
 
     private String staffId; // Ví dụ: "staff_01", "admin_01" (null đối với khách hàng)
 
+    private String username; // Tên người dùng duy nhất để tìm kiếm @username
+
     private String fullName;
 
     // Không bao giờ serialize ra JSON trả về client
@@ -55,6 +57,9 @@ public class UserDocument {
 
     public String getStaffId() { return staffId; }
     public void setStaffId(String staffId) { this.staffId = staffId; }
+
+    public String getUsername() { return username; }
+    public void setUsername(String username) { this.username = username; }
 
     public String getFullName() { return fullName; }
     public void setFullName(String fullName) { this.fullName = fullName; }

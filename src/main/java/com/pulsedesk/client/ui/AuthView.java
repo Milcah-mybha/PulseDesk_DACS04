@@ -6,6 +6,7 @@ import com.pulsedesk.client.model.UserSession;
 import com.pulsedesk.client.service.PulseApiClient;
 import com.pulsedesk.client.service.ServerBootstrapManager;
 import com.pulsedesk.client.service.ServerEndpointConfig;
+import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -32,6 +33,9 @@ public class AuthView extends StackPane {
     private String selectedRole = "CUSTOMER";
     private boolean registerMode = false;
     private boolean submitting = false;
+    private volatile boolean allowAdminBootstrap = false;
+    private boolean bootstrapChecked = false;
+    private String lastBootstrapEndpoint = "";
 
     private String loginEmailDraft = "";
     private String registerEmailDraft = "";
@@ -41,25 +45,27 @@ public class AuthView extends StackPane {
     private final Button toggleServerBtn = new Button("Đổi máy chủ / Tìm LAN");
 
     private final Label formTitle = new Label("Chào mừng trở lại");
-    private final Label formSubtitle = new Label("Chọn vai trò để tiếp tục truy cập PulseDesk");
+    private final Label formSubtitle = new Label("Đăng nhập bằng email hoặc mã tài khoản — hệ thống tự nhận diện đúng vai trò.");
 
     private final Button loginTab = new Button("Đăng nhập");
     private final Button regTab = new Button("Đăng ký tài khoản");
     private final Button custBtn = new Button("Khách hàng");
-    private final Button staffBtn = new Button("Nhân viên CSKH");
-    private final Button adminBtn = new Button("Quản trị viên");
+    private final Button adminBtn = new Button("Khởi tạo Admin đầu tiên");
 
     private final Label roleNoticeLabel = new Label("");
     private final VBox roleNoticeBox = new VBox(roleNoticeLabel);
 
     private final TextField fullNameField = new TextField();
+    private final TextField usernameField = new TextField();
     private final TextField staffIdField = new TextField();
-    private final Label emailLabel = new Label("Email hoặc tài khoản");
+    private final Label emailLabel = new Label("Email, @username hoặc mã tài khoản");
     private final TextField emailField = new TextField();
     private final PasswordInput passwordInput = new PasswordInput("Nhập mật khẩu");
     private final PasswordInput confirmPasswordInput = new PasswordInput("Nhập lại mật khẩu");
 
+    private VBox roleGroup;
     private VBox fullNameGroup;
+    private VBox usernameGroup;
     private VBox staffIdGroup;
     private VBox confirmPasswordGroup;
 
@@ -100,7 +106,7 @@ public class AuthView extends StackPane {
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
 
-        getChildren().add(scrollPane);
+        getChildren().addAll(UiKit.createOrbLayer(this), scrollPane);
 
         this.healthListener = snap -> Platform.runLater(() -> updateHealthBadge(snap));
         ServerBootstrapManager.getInstance().addListener(healthListener);
@@ -286,14 +292,13 @@ public class AuthView extends StackPane {
         configureSegButton(regTab);
         modeBar.getChildren().addAll(loginTab, regTab);
 
-        // Role selector
+        // Role selector (chỉ hiện ở chế độ Đăng ký khi DB chưa có Admin nào)
         HBox roleBar = new HBox(4);
         roleBar.getStyleClass().add("seg-group");
         configureSegButton(custBtn);
-        configureSegButton(staffBtn);
         configureSegButton(adminBtn);
-        roleBar.getChildren().addAll(custBtn, staffBtn, adminBtn);
-        VBox roleGroup = fieldGroup(new Label("Vai trò"), roleBar);
+        roleBar.getChildren().addAll(custBtn, adminBtn);
+        roleGroup = fieldGroup(new Label("Loại tài khoản"), roleBar);
 
         roleNoticeLabel.getStyleClass().add("auth-info-text");
         roleNoticeLabel.setWrapText(true);
@@ -306,7 +311,12 @@ public class AuthView extends StackPane {
 
         fullNameField.setPromptText("VD: Nguyễn Văn An");
         fullNameField.setPrefHeight(36);
+        VietnameseTelexIme.install(fullNameField);
         fullNameGroup = fieldGroup(new Label("Họ và tên"), fullNameField);
+
+        usernameField.setPromptText("VD: nguyen_an — để trống sẽ tự tạo");
+        usernameField.setPrefHeight(36);
+        usernameGroup = fieldGroup(new Label("Username (tùy chọn)"), usernameField);
 
         staffIdField.setPromptText("VD: staff_an hoặc để trống nếu chưa có");
         staffIdField.setPrefHeight(36);
@@ -339,10 +349,10 @@ public class AuthView extends StackPane {
         loginTab.setOnAction(e -> switchMode(false));
         regTab.setOnAction(e -> switchMode(true));
         custBtn.setOnAction(e -> switchRole("CUSTOMER"));
-        staffBtn.setOnAction(e -> switchRole("STAFF"));
         adminBtn.setOnAction(e -> switchRole("ADMIN"));
 
         fullNameField.textProperty().addListener((o, ov, nv) -> clearValidationState());
+        usernameField.textProperty().addListener((o, ov, nv) -> clearValidationState());
         staffIdField.textProperty().addListener((o, ov, nv) -> clearValidationState());
         emailField.textProperty().addListener((o, ov, nv) -> clearValidationState());
         passwordInput.masked.textProperty().addListener((o, ov, nv) -> clearValidationState());
@@ -356,6 +366,7 @@ public class AuthView extends StackPane {
                 roleGroup,
                 roleNoticeBox,
                 fullNameGroup,
+                usernameGroup,
                 staffIdGroup,
                 emailGroup,
                 passwordGroup,
@@ -395,67 +406,56 @@ public class AuthView extends StackPane {
     private void syncUiState() {
         applySegStyle(loginTab, !registerMode);
         applySegStyle(regTab, registerMode);
+        if (!allowAdminBootstrap) {
+            selectedRole = "CUSTOMER";
+        }
         applySegStyle(custBtn, "CUSTOMER".equals(selectedRole));
-        applySegStyle(staffBtn, "STAFF".equals(selectedRole));
         applySegStyle(adminBtn, "ADMIN".equals(selectedRole));
 
-        formTitle.setText(registerMode ? "Tạo tài khoản mới" : "Chào mừng trở lại");
-        formSubtitle.setText(registerMode
-                ? "Điền thông tin bên dưới để đăng ký tài khoản PulseDesk"
-                : "Chọn vai trò và đăng nhập để tiếp tục làm việc");
-
-        setVisibleManaged(fullNameGroup, registerMode);
-        boolean showStaffId = registerMode && !"CUSTOMER".equals(selectedRole);
-        setVisibleManaged(staffIdGroup, showStaffId);
-        setVisibleManaged(confirmPasswordGroup, registerMode);
-
-        if (registerMode && "STAFF".equals(selectedRole)) {
-            roleNoticeLabel.setText("Lưu ý: Đăng ký tài khoản Nhân viên CSKH yêu cầu Quản trị viên đang đăng nhập phê duyệt hoặc cấp từ trang Quản trị.");
-            setVisibleManaged(roleNoticeBox, true);
-        } else if (registerMode && "ADMIN".equals(selectedRole)) {
-            roleNoticeLabel.setText("Lưu ý: Hệ thống chỉ cho phép tự đăng ký Quản trị viên đầu tiên khi chưa có Admin; các tài khoản Admin tiếp theo do Admin hiện tại cấp.");
-            setVisibleManaged(roleNoticeBox, true);
-        } else {
+        if (!registerMode) {
+            formTitle.setText("Chào mừng trở lại");
+            formSubtitle.setText("Đăng nhập bằng email hoặc @username để nhắn tin và sử dụng Trợ lý AI.");
+            setVisibleManaged(roleGroup, false);
             setVisibleManaged(roleNoticeBox, false);
-        }
-
-        if (registerMode) {
-            passwordInput.setPrompt("Tạo mật khẩu (tối thiểu 4 ký tự)");
-            switch (selectedRole) {
-                case "STAFF" -> {
-                    emailLabel.setText("Email nhân viên");
-                    emailField.setPromptText("VD: nhanvien@pulsedesk.vn");
-                }
-                case "ADMIN" -> {
-                    emailLabel.setText("Email quản trị viên");
-                    emailField.setPromptText("VD: admin@pulsedesk.vn");
-                }
-                default -> {
-                    emailLabel.setText("Email đăng ký");
-                    emailField.setPromptText("VD: nguyenvanan@gmail.com");
-                }
-            }
-        } else {
+            setVisibleManaged(fullNameGroup, false);
+            setVisibleManaged(usernameGroup, false);
+            setVisibleManaged(staffIdGroup, false);
+            setVisibleManaged(confirmPasswordGroup, false);
+            emailLabel.setText("Email hoặc @username");
+            emailField.setPromptText("VD: @lan_cskh hoặc ten@gmail.com");
             passwordInput.setPrompt("Nhập mật khẩu");
-            switch (selectedRole) {
-                case "STAFF" -> {
-                    emailLabel.setText("Email hoặc mã nhân viên");
-                    emailField.setPromptText("VD: staff_01@pulsedesk.vn hoặc staff_01");
-                }
-                case "ADMIN" -> {
-                    emailLabel.setText("Email hoặc mã quản trị");
-                    emailField.setPromptText("VD: admin@pulsedesk.vn hoặc admin_01");
-                }
-                default -> {
-                    emailLabel.setText("Email hoặc tài khoản");
-                    emailField.setPromptText("VD: khachhang@gmail.com");
-                }
-            }
+        } else {
+            formTitle.setText("Tạo tài khoản mới");
+            formSubtitle.setText("Đăng ký nhanh để nhắn tin 1-1, tạo nhóm và dùng Trợ lý AI.");
+            setVisibleManaged(fullNameGroup, true);
+            setVisibleManaged(usernameGroup, true);
+            setVisibleManaged(confirmPasswordGroup, true);
+            setVisibleManaged(roleGroup, false);
+            setVisibleManaged(staffIdGroup, false);
+            setVisibleManaged(roleNoticeBox, false);
+            selectedRole = "CUSTOMER";
+            passwordInput.setPrompt("Tạo mật khẩu (tối thiểu 4 ký tự)");
+            emailLabel.setText("Email đăng ký");
+            emailField.setPromptText("VD: nguyenvanan@gmail.com");
         }
 
         if (!submitting) {
             submitBtn.setText(registerMode ? "Tạo tài khoản & Vào hệ thống" : "Đăng nhập");
         }
+    }
+
+    private void refreshBootstrapStatus() {
+        new Thread(() -> {
+            boolean allow = apiClient.fetchAllowAdminBootstrap();
+            Platform.runLater(() -> {
+                this.allowAdminBootstrap = allow;
+                this.bootstrapChecked = true;
+                if (!allow) {
+                    this.selectedRole = "CUSTOMER";
+                }
+                syncUiState();
+            });
+        }, "pulsedesk-bootstrap-status").start();
     }
 
     private void handleSubmit() {
@@ -468,6 +468,7 @@ public class AuthView extends StackPane {
         String pwd = passwordInput.getText();
         String confirmPwd = confirmPasswordInput.getText();
         String fullName = fullNameField.getText().trim();
+        String username = usernameField.getText().trim();
         String staffId = "CUSTOMER".equals(selectedRole) ? "" : staffIdField.getText().trim();
 
         if (registerMode && fullName.isEmpty()) {
@@ -497,12 +498,12 @@ public class AuthView extends StackPane {
 
         setSubmitting(true);
 
-        final String role = selectedRole;
+        final String role = (registerMode && allowAdminBootstrap) ? selectedRole : "CUSTOMER";
         final boolean isReg = registerMode;
         new Thread(() -> {
             PulseApiClient.AuthResponse res = isReg
-                    ? apiClient.register(fullName, email, staffId, pwd, role, true)
-                    : apiClient.login(email, pwd, role);
+                    ? apiClient.register(fullName, email, "ADMIN".equals(role) ? staffId : "", username, pwd, role, true)
+                    : apiClient.login(email, pwd, "");
             Platform.runLater(() -> {
                 setSubmitting(false);
                 if (res.success() && res.session() != null) {
@@ -523,9 +524,9 @@ public class AuthView extends StackPane {
         loginTab.setDisable(busy);
         regTab.setDisable(busy);
         custBtn.setDisable(busy);
-        staffBtn.setDisable(busy);
         adminBtn.setDisable(busy);
         fullNameField.setDisable(busy);
+        usernameField.setDisable(busy);
         staffIdField.setDisable(busy);
         emailField.setDisable(busy);
         passwordInput.setDisabled(busy);
@@ -559,6 +560,7 @@ public class AuthView extends StackPane {
         errorLabel.setText("");
         setVisibleManaged(errorBox, false);
         fullNameField.getStyleClass().remove("input-error");
+        usernameField.getStyleClass().remove("input-error");
         staffIdField.getStyleClass().remove("input-error");
         emailField.getStyleClass().remove("input-error");
         passwordInput.setErrorHighlight(false);
@@ -582,6 +584,13 @@ public class AuthView extends StackPane {
         }
         serverDetail.setText(detail);
         setVisibleManaged(serverDetail, !detail.isEmpty());
+        if (snap.serverUp() && snap.sqliteConnected()) {
+            String curEp = ServerEndpointConfig.apiRoot();
+            if (!bootstrapChecked || !curEp.equals(lastBootstrapEndpoint)) {
+                lastBootstrapEndpoint = curEp;
+                refreshBootstrapStatus();
+            }
+        }
     }
 
     private static void configureSegButton(Button btn) {

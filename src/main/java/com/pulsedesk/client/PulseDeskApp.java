@@ -76,7 +76,8 @@ public class PulseDeskApp extends Application {
             );
             Scene scene = createStyledScene(currentWorkspace, 1280, 800);
             primaryStage.setScene(scene);
-            primaryStage.setTitle("PulseDesk — " + session.bestDisplayName() + " (" + session.roleLabelVi() + ")");
+            String handle = session.displayHandle().isEmpty() ? "" : " (" + session.displayHandle() + ")";
+            primaryStage.setTitle("PulseDesk — " + session.bestDisplayName() + handle);
         });
     }
 

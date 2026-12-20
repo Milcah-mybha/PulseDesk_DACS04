@@ -13,9 +13,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Quản lý cơ sở dữ liệu SQLite phía Server (pulsedesk_server.db).
@@ -126,6 +132,7 @@ public class SqliteDatabaseManager {
                         id TEXT PRIMARY KEY,
                         email TEXT UNIQUE NOT NULL,
                         staff_id TEXT,
+                        username TEXT,
                         full_name TEXT,
                         password_hash TEXT NOT NULL,
                         role TEXT NOT NULL,
@@ -135,6 +142,7 @@ public class SqliteDatabaseManager {
                         updated_at INTEGER
                     );
                 """);
+                migrateUsersUsernameColumn(conn, st);
                 st.execute("CREATE INDEX IF NOT EXISTS idx_users_staff_id ON users(staff_id);");
 
                 st.execute("""
@@ -153,6 +161,14 @@ public class SqliteDatabaseManager {
                         is_group INTEGER NOT NULL DEFAULT 0,
                         group_code TEXT,
                         member_ids_json TEXT,
+                        member_nicknames_json TEXT,
+                        owner_id TEXT,
+                        member_roles_json TEXT,
+                        muted_members_json TEXT,
+                        only_admins_can_send INTEGER NOT NULL DEFAULT 0,
+                        only_admins_can_edit_info INTEGER NOT NULL DEFAULT 0,
+                        only_admins_can_add_members INTEGER NOT NULL DEFAULT 0,
+                        pinned_message_id TEXT,
                         lock_state TEXT,
                         assigned_role TEXT,
                         assigned_shift_code TEXT,
@@ -166,6 +182,8 @@ public class SqliteDatabaseManager {
                         updated_at INTEGER
                     );
                 """);
+                migrateConversationNicknamesColumn(conn, st);
+                migrateConversationAdminColumns(conn, st);
                 st.execute("CREATE INDEX IF NOT EXISTS idx_conv_staff_status ON conversations(assigned_staff_id, status);");
                 st.execute("CREATE INDEX IF NOT EXISTS idx_conv_customer_updated ON conversations(customer_id, updated_at DESC);");
                 st.execute("CREATE INDEX IF NOT EXISTS idx_conv_group_code ON conversations(group_code);");
@@ -188,10 +206,21 @@ public class SqliteDatabaseManager {
                         sender_type TEXT,
                         content TEXT,
                         attachment_json TEXT,
+                        reply_to_message_id TEXT,
+                        reply_to_sender_name TEXT,
+                        reply_to_snippet TEXT,
+                        forwarded INTEGER NOT NULL DEFAULT 0,
+                        forwarded_from_name TEXT,
+                        edited INTEGER NOT NULL DEFAULT 0,
+                        edited_at INTEGER,
+                        recalled INTEGER NOT NULL DEFAULT 0,
+                        recalled_by TEXT,
+                        pinned INTEGER NOT NULL DEFAULT 0,
                         timestamp INTEGER,
                         FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                     );
                 """);
+                migrateMessagesRichColumns(conn, st);
                 st.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON messages(conversation_id, timestamp);");
 
                 st.execute("""
@@ -330,5 +359,125 @@ public class SqliteDatabaseManager {
         String mode = getJournalMode();
         log.info("🗄️ SQLite Server DB đã sẵn sàng tại '{}' (journal_mode={}, foreign_keys=ON, busy_timeout=5000ms)",
                 Path.of(dbPath).toAbsolutePath(), mode);
+    }
+
+    private void migrateUsersUsernameColumn(Connection conn, Statement st) throws SQLException {
+        boolean hasUsername = false;
+        try (ResultSet rs = st.executeQuery("PRAGMA table_info(users)")) {
+            while (rs.next()) {
+                if ("username".equalsIgnoreCase(rs.getString("name"))) {
+                    hasUsername = true;
+                    break;
+                }
+            }
+        }
+        if (!hasUsername) {
+            st.execute("ALTER TABLE users ADD COLUMN username TEXT;");
+            log.info("Đã bổ sung cột 'username' vào bảng users.");
+        }
+        st.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(lower(username)) WHERE username IS NOT NULL AND username <> '';");
+
+        Set<String> taken = new HashSet<>();
+        List<String[]> missing = new ArrayList<>();
+        try (ResultSet rs = st.executeQuery("SELECT id, email, staff_id, username FROM users ORDER BY created_at ASC")) {
+            while (rs.next()) {
+                String id = rs.getString("id");
+                String email = rs.getString("email");
+                String staffId = rs.getString("staff_id");
+                String username = rs.getString("username");
+                if (username != null && !username.isBlank()) {
+                    taken.add(username.trim().toLowerCase(Locale.ROOT));
+                } else {
+                    missing.add(new String[]{id, email, staffId});
+                }
+            }
+        }
+        if (!missing.isEmpty()) {
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE users SET username = ? WHERE id = ?")) {
+                for (String[] row : missing) {
+                    String id = row[0];
+                    String email = row[1];
+                    String staffId = row[2];
+                    String rawBase = (staffId != null && !staffId.isBlank()) ? staffId
+                            : ((email != null && email.contains("@")) ? email.substring(0, email.indexOf('@')) : email);
+                    String base = rawBase == null ? "" : rawBase.trim().replaceFirst("^@+", "").toLowerCase(Locale.ROOT)
+                            .replaceAll("[^a-z0-9._-]", "_")
+                            .replaceAll("_+", "_")
+                            .replaceAll("^[._-]+|[._-]+$", "");
+                    if (base.isBlank()) {
+                        base = "user";
+                    }
+                    String candidate = base;
+                    int suffix = 2;
+                    while (taken.contains(candidate.toLowerCase(Locale.ROOT))) {
+                        candidate = base + "_" + suffix;
+                        suffix++;
+                    }
+                    taken.add(candidate.toLowerCase(Locale.ROOT));
+                    ps.setString(1, candidate);
+                    ps.setString(2, id);
+                    ps.executeUpdate();
+                }
+            }
+            log.info("Đã tự động tạo username duy nhất cho {} tài khoản hiện có.", missing.size());
+        }
+    }
+
+    private void migrateConversationNicknamesColumn(Connection conn, Statement st) throws SQLException {
+        boolean hasNicknames = false;
+        try (ResultSet rs = st.executeQuery("PRAGMA table_info(conversations)")) {
+            while (rs.next()) {
+                if ("member_nicknames_json".equalsIgnoreCase(rs.getString("name"))) {
+                    hasNicknames = true;
+                    break;
+                }
+            }
+        }
+        if (!hasNicknames) {
+            st.execute("ALTER TABLE conversations ADD COLUMN member_nicknames_json TEXT;");
+            log.info("Đã bổ sung cột 'member_nicknames_json' vào bảng conversations.");
+        }
+    }
+
+    private void migrateConversationAdminColumns(Connection conn, Statement st) throws SQLException {
+        Set<String> cols = readTableColumns(st, "conversations");
+        addColumnIfMissing(st, cols, "conversations", "owner_id", "TEXT");
+        addColumnIfMissing(st, cols, "conversations", "member_roles_json", "TEXT");
+        addColumnIfMissing(st, cols, "conversations", "muted_members_json", "TEXT");
+        addColumnIfMissing(st, cols, "conversations", "only_admins_can_send", "INTEGER NOT NULL DEFAULT 0");
+        addColumnIfMissing(st, cols, "conversations", "only_admins_can_edit_info", "INTEGER NOT NULL DEFAULT 0");
+        addColumnIfMissing(st, cols, "conversations", "only_admins_can_add_members", "INTEGER NOT NULL DEFAULT 0");
+        addColumnIfMissing(st, cols, "conversations", "pinned_message_id", "TEXT");
+    }
+
+    private void migrateMessagesRichColumns(Connection conn, Statement st) throws SQLException {
+        Set<String> cols = readTableColumns(st, "messages");
+        addColumnIfMissing(st, cols, "messages", "reply_to_message_id", "TEXT");
+        addColumnIfMissing(st, cols, "messages", "reply_to_sender_name", "TEXT");
+        addColumnIfMissing(st, cols, "messages", "reply_to_snippet", "TEXT");
+        addColumnIfMissing(st, cols, "messages", "forwarded", "INTEGER NOT NULL DEFAULT 0");
+        addColumnIfMissing(st, cols, "messages", "forwarded_from_name", "TEXT");
+        addColumnIfMissing(st, cols, "messages", "edited", "INTEGER NOT NULL DEFAULT 0");
+        addColumnIfMissing(st, cols, "messages", "edited_at", "INTEGER");
+        addColumnIfMissing(st, cols, "messages", "recalled", "INTEGER NOT NULL DEFAULT 0");
+        addColumnIfMissing(st, cols, "messages", "recalled_by", "TEXT");
+        addColumnIfMissing(st, cols, "messages", "pinned", "INTEGER NOT NULL DEFAULT 0");
+    }
+
+    private Set<String> readTableColumns(Statement st, String tableName) throws SQLException {
+        Set<String> cols = new HashSet<>();
+        try (ResultSet rs = st.executeQuery("PRAGMA table_info(" + tableName + ")")) {
+            while (rs.next()) {
+                cols.add(rs.getString("name").toLowerCase(Locale.ROOT));
+            }
+        }
+        return cols;
+    }
+
+    private void addColumnIfMissing(Statement st, Set<String> existingCols, String tableName, String colName, String colDef) throws SQLException {
+        if (!existingCols.contains(colName.toLowerCase(Locale.ROOT))) {
+            st.execute("ALTER TABLE " + tableName + " ADD COLUMN " + colName + " " + colDef + ";");
+            log.info("Đã bổ sung cột '{}' vào bảng {}.", colName, tableName);
+        }
     }
 }

@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,13 +37,26 @@ public class MessageRepository {
 
         return db.withWriteConnection(conn -> {
             String sql = """
-                INSERT INTO messages (id, conversation_id, sender_id, sender_name, sender_type, content, attachment_json, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages (
+                    id, conversation_id, sender_id, sender_name, sender_type, content, attachment_json,
+                    reply_to_message_id, reply_to_sender_name, reply_to_snippet,
+                    forwarded, forwarded_from_name, edited, edited_at, recalled, recalled_by, pinned, timestamp
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     content = excluded.content,
                     attachment_json = excluded.attachment_json,
                     sender_name = excluded.sender_name,
                     sender_type = excluded.sender_type,
+                    reply_to_message_id = excluded.reply_to_message_id,
+                    reply_to_sender_name = excluded.reply_to_sender_name,
+                    reply_to_snippet = excluded.reply_to_snippet,
+                    forwarded = excluded.forwarded,
+                    forwarded_from_name = excluded.forwarded_from_name,
+                    edited = excluded.edited,
+                    edited_at = excluded.edited_at,
+                    recalled = excluded.recalled,
+                    recalled_by = excluded.recalled_by,
+                    pinned = excluded.pinned,
                     timestamp = excluded.timestamp
             """;
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -53,7 +67,18 @@ public class MessageRepository {
                 ps.setString(5, msg.getSenderType() != null ? msg.getSenderType().name() : SenderType.CUSTOMER.name());
                 ps.setString(6, msg.getContent() != null ? msg.getContent() : "");
                 ps.setString(7, serializeAttachment(msg.getAttachment()));
-                ps.setLong(8, msg.getTimestamp().toEpochMilli());
+                ps.setString(8, msg.getReplyToMessageId());
+                ps.setString(9, msg.getReplyToSenderName());
+                ps.setString(10, msg.getReplyToSnippet());
+                ps.setInt(11, msg.isForwarded() ? 1 : 0);
+                ps.setString(12, msg.getForwardedFromName());
+                ps.setInt(13, msg.isEdited() ? 1 : 0);
+                if (msg.getEditedAt() == null) ps.setNull(14, Types.BIGINT);
+                else ps.setLong(14, msg.getEditedAt().toEpochMilli());
+                ps.setInt(15, msg.isRecalled() ? 1 : 0);
+                ps.setString(16, msg.getRecalledBy());
+                ps.setInt(17, msg.isPinned() ? 1 : 0);
+                ps.setLong(18, msg.getTimestamp().toEpochMilli());
                 ps.executeUpdate();
             }
             return msg;
@@ -146,6 +171,20 @@ public class MessageRepository {
         }
         m.setContent(rs.getString("content"));
         m.setAttachment(deserializeAttachment(rs.getString("attachment_json")));
+        try {
+            m.setReplyToMessageId(rs.getString("reply_to_message_id"));
+            m.setReplyToSenderName(rs.getString("reply_to_sender_name"));
+            m.setReplyToSnippet(rs.getString("reply_to_snippet"));
+            m.setForwarded(rs.getInt("forwarded") != 0);
+            m.setForwardedFromName(rs.getString("forwarded_from_name"));
+            m.setEdited(rs.getInt("edited") != 0);
+            long edTs = rs.getLong("edited_at");
+            if (!rs.wasNull()) m.setEditedAt(Instant.ofEpochMilli(edTs));
+            m.setRecalled(rs.getInt("recalled") != 0);
+            m.setRecalledBy(rs.getString("recalled_by"));
+            m.setPinned(rs.getInt("pinned") != 0);
+        } catch (SQLException ignored) {
+        }
         long ts = rs.getLong("timestamp");
         if (!rs.wasNull()) m.setTimestamp(Instant.ofEpochMilli(ts));
         return m;

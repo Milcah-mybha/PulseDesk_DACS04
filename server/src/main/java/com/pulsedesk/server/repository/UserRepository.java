@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -34,11 +35,12 @@ public class UserRepository {
 
         return db.withWriteConnection(conn -> {
             String sql = """
-                INSERT INTO users (id, email, staff_id, full_name, password_hash, role, active, avatar_url, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (id, email, staff_id, username, full_name, password_hash, role, active, avatar_url, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     email = excluded.email,
                     staff_id = excluded.staff_id,
+                    username = excluded.username,
                     full_name = excluded.full_name,
                     password_hash = excluded.password_hash,
                     role = excluded.role,
@@ -50,13 +52,14 @@ public class UserRepository {
                 ps.setString(1, user.getId());
                 ps.setString(2, user.getEmail());
                 ps.setString(3, user.getStaffId());
-                ps.setString(4, user.getFullName());
-                ps.setString(5, user.getPasswordHash());
-                ps.setString(6, user.getRole() != null ? user.getRole().name() : UserRole.CUSTOMER.name());
-                ps.setInt(7, user.isActive() ? 1 : 0);
-                ps.setString(8, user.getAvatarUrl());
-                ps.setLong(9, user.getCreatedAt().toEpochMilli());
-                ps.setLong(10, user.getUpdatedAt().toEpochMilli());
+                ps.setString(4, user.getUsername());
+                ps.setString(5, user.getFullName());
+                ps.setString(6, user.getPasswordHash());
+                ps.setString(7, user.getRole() != null ? user.getRole().name() : UserRole.CUSTOMER.name());
+                ps.setInt(8, user.isActive() ? 1 : 0);
+                ps.setString(9, user.getAvatarUrl());
+                ps.setLong(10, user.getCreatedAt().toEpochMilli());
+                ps.setLong(11, user.getUpdatedAt().toEpochMilli());
                 ps.executeUpdate();
             }
             return user;
@@ -105,12 +108,34 @@ public class UserRepository {
         return findByStaffId(staffId);
     }
 
+    private static String normalizeUsernameLookup(String raw) {
+        if (raw == null) return "";
+        return raw.trim().replaceFirst("^@+", "").toLowerCase(Locale.ROOT);
+    }
+
+    public Optional<UserDocument> findByUsername(String username) {
+        String lookup = normalizeUsernameLookup(username);
+        if (lookup.isBlank()) return Optional.empty();
+        return db.withReadConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE lower(username) = lower(?) LIMIT 1")) {
+                ps.setString(1, lookup);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Optional.of(mapRow(rs)) : Optional.empty();
+                }
+            }
+        });
+    }
+
     public boolean existsByEmail(String email) {
         return findByEmail(email).isPresent();
     }
 
     public boolean existsByStaffId(String staffId) {
         return findByStaffId(staffId).isPresent();
+    }
+
+    public boolean existsByUsername(String username) {
+        return findByUsername(username).isPresent();
     }
 
     public List<UserDocument> findByRoleAndActiveTrue(UserRole role) {
@@ -178,6 +203,7 @@ public class UserRepository {
         u.setId(rs.getString("id"));
         u.setEmail(rs.getString("email"));
         u.setStaffId(rs.getString("staff_id"));
+        u.setUsername(rs.getString("username"));
         u.setFullName(rs.getString("full_name"));
         u.setPasswordHash(rs.getString("password_hash"));
         String roleStr = rs.getString("role");

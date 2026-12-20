@@ -45,6 +45,26 @@ public class SecureAiRagEngine {
     private final GeminiAiService geminiAiService;
     private final OrgKnowledgeInheritanceService orgKnowledgeService;
 
+    private static final double CONTEXTUAL_RELEVANCE_THRESHOLD = 0.52;
+
+    public record UserHabitProfile(
+            String dominantPronoun,
+            String toneStyle,
+            String avgLengthStyle,
+            String summary,
+            List<String> sampleMessages
+    ) {}
+
+    public record ContextualSuggestionResult(
+            String primarySuggestion,
+            List<GeminiAiService.ContextualSuggestionOption> suggestions,
+            double confidenceScore,
+            String routingDecision,
+            List<Citation> citations,
+            int inheritedSourceCount,
+            String queryLogId
+    ) {}
+
     public record Citation(
             String title,
             String category,
@@ -336,6 +356,440 @@ public class SecureAiRagEngine {
                 queryLogId,
                 inheritedMemories.size()
         );
+    }
+
+    /**
+     * Xử lý yêu cầu từ Chatbox Trợ lý AI tích hợp ngay bên trong từng cuộc hội thoại.
+     */
+    public RagResponse processInChatAssistantQuery(
+            String userInstruction,
+            String conversationTitle,
+            List<String> recentConversationLines,
+            String userRole,
+            String userId,
+            List<Map<String, String>> assistantHistory
+    ) {
+        if (isPotentialPromptInjection(userInstruction)) {
+            log.warn("Phát hiện Prompt Injection trong AI chatbox từ User [{}]: '{}'", userId, userInstruction);
+            String warning = "Cảnh báo an ninh: Yêu cầu chứa cấu trúc không được phép hoặc vi phạm chính sách an toàn.";
+            String sha256 = SecurityCryptoUtils.calculateSha256(warning.getBytes(StandardCharsets.UTF_8));
+            String signature = rsaKeyManager.signData(sha256);
+            if (orgKnowledgeService != null) {
+                orgKnowledgeService.recordQueryLogAndIncrementReuse(
+                        userId, userRole, userInstruction, warning, 0.0, "SECURITY_BLOCKED", List.of(), List.of()
+                );
+            }
+            return new RagResponse(
+                    warning, List.of(), true, "PROMPT_INJECTION_DETECTED",
+                    sha256, signature, 0.0, "SECURITY_BLOCKED", false, "", "", 0
+            );
+        }
+
+        String sanitizedInstruction = sanitizeInput(userInstruction);
+        StringBuilder retrievalBuilder = new StringBuilder(sanitizedInstruction);
+        if (recentConversationLines != null && !recentConversationLines.isEmpty()) {
+            int start = Math.max(0, recentConversationLines.size() - 2);
+            for (int i = start; i < recentConversationLines.size(); i++) {
+                String line = recentConversationLines.get(i);
+                if (line != null && !line.isBlank()) {
+                    retrievalBuilder.append("\n").append(line.trim());
+                }
+            }
+        }
+        String retrievalQuery = retrievalBuilder.toString().trim();
+
+        List<Double> queryVector = List.of();
+        if (geminiAiService != null && geminiAiService.isConfigured() && !retrievalQuery.isBlank()) {
+            try {
+                queryVector = geminiAiService.generateEmbeddingAsync(retrievalQuery).get(2500, TimeUnit.MILLISECONDS);
+            } catch (Exception ex) {
+                log.debug("Fallback chấm điểm ngữ nghĩa nội bộ cho AI chatbox: {}", ex.getMessage());
+            }
+        }
+
+        boolean allowInternal = true;
+        List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories = orgKnowledgeService != null
+                ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3)
+                : List.of();
+        List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs = orgKnowledgeService != null
+                ? new ArrayList<>(orgKnowledgeService.searchOfficialDocsHybrid(retrievalQuery, queryVector, allowInternal, 3))
+                : new ArrayList<>();
+        mergeOfficialDocsFromDatabase(retrievalQuery, queryVector, allowInternal, officialDocs);
+
+        double topOfficial = officialDocs.isEmpty() ? 0.0 : officialDocs.get(0).score();
+        double topInherited = inheritedMemories.isEmpty() ? 0.0 : inheritedMemories.get(0).score();
+        double confidenceScore = Math.max(topOfficial, topInherited);
+        if (officialDocs.size() + inheritedMemories.size() >= 2 && confidenceScore > 0.0) {
+            confidenceScore = Math.min(0.99, confidenceScore + 0.05);
+        }
+        confidenceScore = Math.round(confidenceScore * 1000.0) / 1000.0;
+
+        String routingDecision = confidenceScore >= 0.65
+                ? "AUTO_ANSWERED"
+                : (confidenceScore >= 0.35 ? "COPILOT_ASSIST" : "IN_CHAT_ASSISTANT");
+
+        List<Citation> citations = new ArrayList<>();
+        for (var sm : inheritedMemories) {
+            var mem = sm.memory();
+            citations.add(new Citation(
+                    mem.getCanonicalQuestion(),
+                    "Trí nhớ AI • " + mem.getDepartment(),
+                    "pulsedesk://org-memory/" + mem.getId(),
+                    Math.round(sm.score() * 1000.0) / 1000.0,
+                    "INHERITED_MEMORY",
+                    mem.getContributorName() + " (" + mem.getDepartment() + ")",
+                    mem.getId() != null ? mem.getId() : ""
+            ));
+        }
+        for (var so : officialDocs) {
+            KnowledgeBaseDocument doc = so.doc();
+            citations.add(new Citation(
+                    doc.getTitle(),
+                    doc.getCategory(),
+                    doc.getSourceUrl() != null ? doc.getSourceUrl() : "https://pulsedesk.vn/kb/" + doc.getId(),
+                    Math.round(so.score() * 1000.0) / 1000.0,
+                    "OFFICIAL_KB",
+                    "Quy chuẩn PulseDesk",
+                    ""
+            ));
+        }
+        citations.sort((a, b) -> Double.compare(b.score(), a.score()));
+
+        String answer;
+        try {
+            answer = geminiAiService.generateInChatAssistantResponseAsync(
+                    sanitizedInstruction,
+                    conversationTitle,
+                    recentConversationLines != null ? recentConversationLines : List.of(),
+                    assistantHistory != null ? assistantHistory : List.of(),
+                    officialDocs,
+                    inheritedMemories
+            ).get();
+        } catch (Exception e) {
+            log.warn("Lỗi sinh phản hồi AI chatbox: {}", e.getMessage());
+            answer = "Xin lỗi, hiện Trợ lý AI đang bận khi xử lý yêu cầu. Vui lòng thử lại sau giây lát.";
+        }
+
+        String queryLogId = "";
+        if (orgKnowledgeService != null) {
+            queryLogId = orgKnowledgeService.recordQueryLogAndIncrementReuse(
+                    userId,
+                    userRole,
+                    sanitizedInstruction,
+                    answer,
+                    confidenceScore,
+                    routingDecision,
+                    inheritedMemories,
+                    officialDocs
+            );
+        }
+
+        String sha256Digest = SecurityCryptoUtils.calculateSha256(answer.getBytes(StandardCharsets.UTF_8));
+        String digitalSignature = rsaKeyManager.signData(sha256Digest);
+
+        return new RagResponse(
+                answer,
+                citations,
+                false,
+                null,
+                sha256Digest,
+                digitalSignature,
+                confidenceScore,
+                routingDecision,
+                false,
+                "",
+                queryLogId,
+                inheritedMemories.size()
+        );
+    }
+
+    /**
+     * Phân tích nhanh thói quen giao tiếp (xưng hô, giọng điệu, độ dài câu) từ tin nhắn chính chủ.
+     */
+    public static UserHabitProfile analyzeUserHabits(List<String> ownMessages, String memberRole, String conversationType) {
+        String role = memberRole == null ? "CUSTOMER" : memberRole.trim().toUpperCase(Locale.ROOT);
+        String convType = conversationType == null ? "DM" : conversationType.trim().toUpperCase(Locale.ROOT);
+        boolean isSupportStaff = "SUPPORT".equals(convType) && ("STAFF".equals(role) || "ADMIN".equals(role));
+
+        List<String> cleaned = new ArrayList<>();
+        if (ownMessages != null) {
+            for (String m : ownMessages) {
+                if (m != null && !m.isBlank()) {
+                    cleaned.add(m.trim());
+                }
+            }
+        }
+        int start = Math.max(0, cleaned.size() - 12);
+        List<String> recent = cleaned.subList(start, cleaned.size());
+
+        int emCount = 0, minhCount = 0, toiCount = 0, anhChiCount = 0, toCount = 0;
+        int politeCount = 0, friendlyCount = 0, casualOkCount = 0;
+        int totalChars = 0;
+
+        for (String msg : recent) {
+            totalChars += msg.length();
+            String norm = " " + VietnameseSemanticScorer.normalizeVietnamese(msg) + " ";
+            if (norm.contains(" em ")) emCount++;
+            if (norm.contains(" minh ")) minhCount++;
+            if (norm.contains(" toi ")) toiCount++;
+            if (norm.contains(" anh ") || norm.contains(" chi ")) anhChiCount++;
+            if (norm.contains(" to ")) toCount++;
+            if (norm.contains(" da ") || norm.contains(" a ") || norm.endsWith(" a ")) politeCount++;
+            if (norm.contains(" nhe ") || norm.contains(" nha ") || norm.contains(" ne ")) friendlyCount++;
+            if (norm.contains(" ok ") || norm.contains(" oke ") || norm.contains(" okie ")) casualOkCount++;
+        }
+
+        String dominantPronoun = isSupportStaff ? "em" : "mình";
+        int maxCount = 0;
+        if (emCount > maxCount) { maxCount = emCount; dominantPronoun = "em"; }
+        if (minhCount > maxCount) { maxCount = minhCount; dominantPronoun = "mình"; }
+        if (toiCount > maxCount) { maxCount = toiCount; dominantPronoun = "tôi"; }
+        if (toCount > maxCount) { maxCount = toCount; dominantPronoun = "tớ"; }
+        if (anhChiCount > maxCount && maxCount == 0) { dominantPronoun = "mình"; }
+
+        String toneStyle;
+        if (isSupportStaff || politeCount >= Math.max(1, friendlyCount + 1)) {
+            toneStyle = "lịch sự (dạ/ạ)";
+        } else if (friendlyCount > 0 || casualOkCount > 0) {
+            toneStyle = "thân thiện (nhé/nha)";
+        } else {
+            toneStyle = "tự nhiên, gọn gàng";
+        }
+
+        int avgLen = recent.isEmpty() ? 35 : totalChars / recent.size();
+        String avgLengthStyle = avgLen < 35 ? "ngắn gọn" : (avgLen < 90 ? "vừa phải" : "chi tiết");
+
+        List<String> samples = new ArrayList<>();
+        for (int i = Math.max(0, recent.size() - 4); i < recent.size(); i++) {
+            String s = recent.get(i);
+            samples.add(s.length() > 140 ? s.substring(0, 137) + "..." : s);
+        }
+
+        String summary = String.format(
+                Locale.ROOT,
+                "Xưng hô: %s | Giọng điệu: %s | Độ dài thường dùng: %s%s",
+                dominantPronoun,
+                toneStyle,
+                avgLengthStyle,
+                recent.isEmpty() ? " (chưa có tin mẫu)" : " (" + recent.size() + " tin mẫu)"
+        );
+        return new UserHabitProfile(dominantPronoun, toneStyle, avgLengthStyle, summary, samples);
+    }
+
+    /**
+     * Tạo gợi ý tin nhắn theo vai trò thành viên, thói quen giao tiếp và đúng diễn biến đoạn chat.
+     * Chỉ giữ lại Trí nhớ AI / Tài liệu thực sự liên quan (score >= 0.52) để tránh trích dẫn lạc đề.
+     */
+    public ContextualSuggestionResult generateContextualSuggestions(
+            String conversationId,
+            String conversationTitle,
+            String conversationType,
+            String memberRole,
+            String memberDisplayName,
+            String memberNickname,
+            String userId,
+            List<String> recentConversationLines,
+            List<String> ownRecentMessages,
+            boolean lastSpeakerIsMe,
+            String latestSpeakerName,
+            String latestMessageText
+    ) {
+        String safeLatest = sanitizeInput(latestMessageText);
+        if (isPotentialPromptInjection(safeLatest)) {
+            return new ContextualSuggestionResult(
+                    "", List.of(), 0.0, "SECURITY_BLOCKED", List.of(), 0, ""
+            );
+        }
+
+        StringBuilder retrievalBuilder = new StringBuilder();
+        if (recentConversationLines != null && !recentConversationLines.isEmpty()) {
+            int start = Math.max(0, recentConversationLines.size() - 3);
+            for (int i = start; i < recentConversationLines.size(); i++) {
+                String line = recentConversationLines.get(i);
+                if (line != null && !line.isBlank()) {
+                    String stripped = line.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                    if (!stripped.isBlank()) {
+                        if (!retrievalBuilder.isEmpty()) retrievalBuilder.append("\n");
+                        retrievalBuilder.append(stripped);
+                    }
+                }
+            }
+        }
+        if (retrievalBuilder.isEmpty() && !safeLatest.isBlank()) {
+            retrievalBuilder.append(safeLatest);
+        }
+        String retrievalQuery = retrievalBuilder.toString().trim();
+
+        List<Double> queryVector = List.of();
+        if (geminiAiService != null && geminiAiService.isConfigured() && !retrievalQuery.isBlank()) {
+            try {
+                queryVector = geminiAiService.generateEmbeddingAsync(retrievalQuery).get(2500, TimeUnit.MILLISECONDS);
+            } catch (Exception ex) {
+                log.debug("Fallback chấm điểm ngữ nghĩa nội bộ cho gợi ý theo ngữ cảnh: {}", ex.getMessage());
+            }
+        }
+
+        boolean allowInternal = true;
+        List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories = orgKnowledgeService != null && !retrievalQuery.isBlank()
+                ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3).stream()
+                .filter(sm -> sm.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD)
+                .toList()
+                : List.of();
+
+        List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs = new ArrayList<>();
+        if (orgKnowledgeService != null && !retrievalQuery.isBlank()) {
+            for (var sd : orgKnowledgeService.searchOfficialDocsHybrid(retrievalQuery, queryVector, allowInternal, 3)) {
+                if (sd.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD) {
+                    relevantDocs.add(sd);
+                }
+            }
+        }
+        mergeRelevantDbDocsStrict(retrievalQuery, queryVector, allowInternal, relevantDocs);
+
+        UserHabitProfile habits = analyzeUserHabits(ownRecentMessages, memberRole, conversationType);
+
+        List<GeminiAiService.ContextualSuggestionOption> suggestions;
+        try {
+            suggestions = geminiAiService.generateContextualReplySuggestionsAsync(
+                    conversationType,
+                    conversationTitle,
+                    memberRole,
+                    memberDisplayName,
+                    memberNickname,
+                    habits.summary(),
+                    habits.sampleMessages(),
+                    recentConversationLines != null ? recentConversationLines : List.of(),
+                    lastSpeakerIsMe,
+                    latestSpeakerName,
+                    safeLatest,
+                    relevantDocs,
+                    relevantMemories
+            ).get();
+        } catch (Exception ex) {
+            log.warn("Lỗi sinh gợi ý theo ngữ cảnh: {}", ex.getMessage());
+            suggestions = List.of();
+        }
+
+        if (suggestions == null || suggestions.isEmpty()) {
+            List<GeminiAiService.ContextualSuggestionOption> fallback = new ArrayList<>();
+            for (var sm : relevantMemories) {
+                if (fallback.size() >= 3) break;
+                var mem = sm.memory();
+                if (mem != null && mem.getVerifiedAnswer() != null && !mem.getVerifiedAnswer().isBlank()) {
+                    fallback.add(new GeminiAiService.ContextualSuggestionOption(
+                            mem.getVerifiedAnswer().trim(),
+                            "Trí nhớ AI • " + mem.getDepartment(),
+                            sm.score()
+                    ));
+                }
+            }
+            if (fallback.size() < 3) {
+                for (var sd : relevantDocs) {
+                    if (fallback.size() >= 3) break;
+                    var doc = sd.doc();
+                    if (doc != null && doc.getContent() != null && !doc.getContent().isBlank()) {
+                        fallback.add(new GeminiAiService.ContextualSuggestionOption(
+                                doc.getContent().trim(),
+                                "Tài liệu chính thức • " + doc.getTitle(),
+                                sd.score()
+                        ));
+                    }
+                }
+            }
+            suggestions = fallback;
+        }
+
+        List<Citation> citations = new ArrayList<>();
+        for (var sm : relevantMemories) {
+            var mem = sm.memory();
+            citations.add(new Citation(
+                    mem.getCanonicalQuestion(),
+                    "Trí nhớ AI • " + mem.getDepartment(),
+                    "pulsedesk://org-memory/" + mem.getId(),
+                    Math.round(sm.score() * 1000.0) / 1000.0,
+                    "INHERITED_MEMORY",
+                    mem.getContributorName() + " (" + mem.getDepartment() + ")",
+                    mem.getId() != null ? mem.getId() : ""
+            ));
+        }
+        for (var sd : relevantDocs) {
+            KnowledgeBaseDocument doc = sd.doc();
+            citations.add(new Citation(
+                    doc.getTitle(),
+                    doc.getCategory(),
+                    doc.getSourceUrl() != null ? doc.getSourceUrl() : "https://pulsedesk.vn/kb/" + doc.getId(),
+                    Math.round(sd.score() * 1000.0) / 1000.0,
+                    "OFFICIAL_KB",
+                    "Quy chuẩn PulseDesk",
+                    ""
+            ));
+        }
+        citations.sort((a, b) -> Double.compare(b.score(), a.score()));
+
+        double topScore = citations.isEmpty() ? 0.0 : citations.get(0).score();
+        String routing = !citations.isEmpty()
+                ? (topScore >= 0.65 ? "AUTO_ANSWERED" : "COPILOT_ASSIST")
+                : "CONTEXTUAL_HABIT";
+        String primary = suggestions.isEmpty() ? "" : suggestions.get(0).text();
+        String queryLogId = "";
+        if (orgKnowledgeService != null && !primary.isBlank() && !citations.isEmpty()) {
+            queryLogId = orgKnowledgeService.recordQueryLogAndIncrementReuse(
+                    userId, memberRole, retrievalQuery, primary, topScore, routing, relevantMemories, relevantDocs
+            );
+        }
+
+        return new ContextualSuggestionResult(
+                primary,
+                suggestions,
+                topScore,
+                routing,
+                citations,
+                relevantMemories.size(),
+                queryLogId
+        );
+    }
+
+    private void mergeRelevantDbDocsStrict(
+            String query,
+            List<Double> queryVector,
+            boolean allowInternal,
+            List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> targetList
+    ) {
+        if (query == null || query.isBlank()) return;
+        try {
+            List<KnowledgeBaseDocument> dbDocs = databaseService.findKnowledgeContextAsync(query)
+                    .get(2500, TimeUnit.MILLISECONDS);
+            if (dbDocs == null || dbDocs.isEmpty()) return;
+
+            Set<String> existingKeys = new HashSet<>();
+            for (var item : targetList) {
+                if (item.doc().getId() != null) existingKeys.add(item.doc().getId());
+                if (item.doc().getTitle() != null) existingKeys.add(item.doc().getTitle());
+            }
+
+            for (KnowledgeBaseDocument doc : dbDocs) {
+                if (doc == null || (doc.isInternalOnly() && !allowInternal)) continue;
+                String idKey = doc.getId() != null ? doc.getId() : "";
+                String titleKey = doc.getTitle() != null ? doc.getTitle() : "";
+                if ((!idKey.isEmpty() && existingKeys.contains(idKey))
+                        || (!titleKey.isEmpty() && existingKeys.contains(titleKey))) {
+                    continue;
+                }
+                String combined = titleKey + "\n" + (doc.getContent() != null ? doc.getContent() : "");
+                double rawScore = VietnameseSemanticScorer.hybridScore(query, queryVector, combined, doc.getEmbeddingVector());
+                if (rawScore >= CONTEXTUAL_RELEVANCE_THRESHOLD) {
+                    targetList.add(new OrgKnowledgeInheritanceService.ScoredOfficialDoc(doc, rawScore));
+                    if (!idKey.isEmpty()) existingKeys.add(idKey);
+                    if (!titleKey.isEmpty()) existingKeys.add(titleKey);
+                }
+            }
+            targetList.sort((a, b) -> Double.compare(b.score(), a.score()));
+            if (targetList.size() > 3) {
+                targetList.subList(3, targetList.size()).clear();
+            }
+        } catch (Exception e) {
+            log.debug("Bỏ qua bổ sung DB docs nghiêm ngặt: {}", e.getMessage());
+        }
     }
 
     private void mergeOfficialDocsFromDatabase(

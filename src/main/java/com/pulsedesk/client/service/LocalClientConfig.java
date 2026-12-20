@@ -5,7 +5,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * Lưu cấu hình cục bộ siêu nhẹ dạng .properties cho từng hồ sơ client (không dùng SQLite phía Client).
@@ -62,6 +65,62 @@ public class LocalClientConfig {
         } catch (NumberFormatException ignored) {
             return defaultValue;
         }
+    }
+
+    public synchronized boolean getBoolean(String key, boolean defaultValue) {
+        String raw = props.getProperty(key);
+        if (raw == null || raw.isBlank()) return defaultValue;
+        String clean = raw.trim().toLowerCase();
+        if ("true".equals(clean) || "1".equals(clean) || "yes".equals(clean)) return true;
+        if ("false".equals(clean) || "0".equals(clean) || "no".equals(clean)) return false;
+        return defaultValue;
+    }
+
+    public synchronized void setBoolean(String key, boolean value) {
+        set(key, String.valueOf(value));
+    }
+
+    public synchronized Set<String> getStringSet(String key) {
+        String raw = props.getProperty(key);
+        Set<String> out = new LinkedHashSet<>();
+        if (raw == null || raw.isBlank()) return out;
+        for (String token : raw.split(",")) {
+            String clean = token.trim();
+            if (!clean.isEmpty()) out.add(clean);
+        }
+        return out;
+    }
+
+    public synchronized void setStringSet(String key, Collection<String> values) {
+        if (values == null || values.isEmpty()) {
+            set(key, null);
+            return;
+        }
+        Set<String> cleaned = new LinkedHashSet<>();
+        for (String v : values) {
+            if (v != null && !v.trim().isEmpty()) cleaned.add(v.trim());
+        }
+        if (cleaned.isEmpty()) {
+            set(key, null);
+        } else {
+            set(key, String.join(",", cleaned));
+        }
+    }
+
+    public synchronized boolean toggleInSet(String key, String value) {
+        if (value == null || value.isBlank()) return false;
+        String clean = value.trim();
+        Set<String> current = getStringSet(key);
+        boolean added;
+        if (current.contains(clean)) {
+            current.remove(clean);
+            added = false;
+        } else {
+            current.add(clean);
+            added = true;
+        }
+        setStringSet(key, current);
+        return added;
     }
 
     public synchronized void set(String key, String value) {

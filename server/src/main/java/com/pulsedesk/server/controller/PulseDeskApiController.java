@@ -3,6 +3,7 @@ package com.pulsedesk.server.controller;
 import com.pulsedesk.server.ai.GeminiAiService;
 import com.pulsedesk.server.ai.MlClassifierClient;
 import com.pulsedesk.server.ai.OrgKnowledgeInheritanceService;
+import com.pulsedesk.server.ai.VietnameseSemanticScorer;
 import com.pulsedesk.server.model.*;
 import com.pulsedesk.server.repository.ConversationRepository;
 import com.pulsedesk.server.repository.KnowledgeBaseRepository;
@@ -21,13 +22,20 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * REST API Controller phục vụ tích hợp đa kênh (JavaFX Desktop, Omnichannel)
@@ -222,16 +230,17 @@ public class PulseDeskApiController {
      */
     @PostMapping("/auth/login")
     public CompletableFuture<ResponseEntity<?>> login(@RequestBody Map<String, String> request) {
-        String identifier = request.getOrDefault("identifier", 
-                request.getOrDefault("email", 
-                request.getOrDefault("staffId", ""))).trim();
+        String identifier = request.getOrDefault("identifier",
+                request.getOrDefault("email",
+                request.getOrDefault("username",
+                request.getOrDefault("staffId", "")))).trim();
         String password = request.getOrDefault("password", "");
         String expectedRole = request.getOrDefault("expectedRole",
                 request.getOrDefault("role", "")).trim();
 
         if (identifier.isBlank() || password.isBlank()) {
             return CompletableFuture.completedFuture(
-                    ResponseEntity.badRequest().body(Map.of("error", "Thiếu email/staffId hoặc password"))
+                    ResponseEntity.badRequest().body(Map.of("error", "Thiếu email/@username/staffId hoặc password"))
             );
         }
 
@@ -255,23 +264,40 @@ public class PulseDeskApiController {
                             ));
                         }
                         ApiSessionManager.ApiSession session = getApiSessionManager().issueSession(user);
-                        return ResponseEntity.ok(Map.of(
-                                "status", "SUCCESS",
-                                "id", user.getId() != null ? user.getId() : "",
-                                "email", user.getEmail() != null ? user.getEmail() : "",
-                                "staffId", user.getStaffId() != null ? user.getStaffId() : "",
-                                "fullName", user.getFullName() != null ? user.getFullName() : "",
-                                "role", user.getRole().name(),
-                                "roleTitle", user.getRole().getDescription(),
-                                "authToken", session.token()
-                        ));
+                        Map<String, Object> body = new LinkedHashMap<>();
+                        body.put("status", "SUCCESS");
+                        body.put("id", user.getId() != null ? user.getId() : "");
+                        body.put("email", user.getEmail() != null ? user.getEmail() : "");
+                        body.put("staffId", user.getStaffId() != null ? user.getStaffId() : "");
+                        body.put("username", user.getUsername() != null ? user.getUsername() : "");
+                        body.put("fullName", user.getFullName() != null ? user.getFullName() : "");
+                        body.put("role", user.getRole().name());
+                        body.put("roleTitle", user.getRole().getDescription());
+                        body.put("authToken", session.token());
+                        return ResponseEntity.ok(body);
                     } else {
                         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
                                 "status", "FAILED",
-                                "error", "Email hoặc mật khẩu không chính xác"
+                                "error", "Tài khoản hoặc mật khẩu không chính xác"
                         ));
                     }
                 });
+    }
+
+    @GetMapping("/auth/bootstrap-status")
+    public CompletableFuture<ResponseEntity<Map<String, Object>>> getAuthBootstrapStatus() {
+        CompletableFuture<Boolean> hasAdminFuture = databaseService.hasAnyAdminUserAsync();
+        CompletableFuture<Boolean> checkAdmin = hasAdminFuture != null
+                ? hasAdminFuture
+                : CompletableFuture.completedFuture(true);
+        return checkAdmin.thenApply(hasAdmin -> {
+            boolean adminExists = Boolean.TRUE.equals(hasAdmin);
+            return ResponseEntity.ok(Map.of(
+                    "status", "SUCCESS",
+                    "hasAdmin", adminExists,
+                    "allowAdminBootstrap", !adminExists
+            ));
+        });
     }
 
     @PostMapping("/auth/logout")
@@ -291,6 +317,7 @@ public class PulseDeskApiController {
         String fullName = request.getOrDefault("fullName", "").trim();
         String email = request.getOrDefault("email", "").trim();
         String staffId = request.getOrDefault("staffId", "").trim();
+        String username = request.getOrDefault("username", "").trim();
         String password = request.getOrDefault("password", "");
         String rawRole = request.getOrDefault("role", "").trim();
 
@@ -336,21 +363,26 @@ public class PulseDeskApiController {
                                 forbiddenResponse("Chỉ Quản trị viên (ADMIN) đang đăng nhập mới được tạo tài khoản Nhân viên/Quản trị.")
                         );
                     }
-                    return executeUserRegistration(fullName, email, staffId, password, requestedRole);
+                    return executeUserRegistration(fullName, email, staffId, username, password, requestedRole);
                 });
             }
         }
 
-        return executeUserRegistration(fullName, email, staffId, password, requestedRole);
+        return executeUserRegistration(fullName, email, staffId, username, password, requestedRole);
     }
 
     private CompletableFuture<ResponseEntity<Map<String, Object>>> executeUserRegistration(
             String fullName,
             String email,
             String staffId,
+            String username,
             String password,
             UserRole role) {
-        return databaseService.registerUserAsync(fullName, email, staffId.isEmpty() ? null : staffId, password, role)
+        String safeStaffId = staffId.isEmpty() ? null : staffId;
+        CompletableFuture<UserDocument> regFuture = (username == null || username.isBlank())
+                ? databaseService.registerUserAsync(fullName, email, safeStaffId, password, role)
+                : databaseService.registerUserAsync(fullName, email, safeStaffId, username, password, role);
+        return regFuture
                 .<ResponseEntity<Map<String, Object>>>handle((user, ex) -> {
                     if (ex != null) {
                         if (DatabaseService.isMongoConnectivityException(ex)) {
@@ -363,57 +395,66 @@ public class PulseDeskApiController {
                         ));
                     }
                     ApiSessionManager.ApiSession session = getApiSessionManager().issueSession(user);
-                    return ResponseEntity.ok(Map.of(
-                            "status", "SUCCESS",
-                            "message", "Đăng ký thành công và đã lưu vào CSDL SQLite!",
-                            "id", user.getId() != null ? user.getId() : "",
-                            "email", user.getEmail() != null ? user.getEmail() : "",
-                            "staffId", user.getStaffId() != null ? user.getStaffId() : "",
-                            "fullName", user.getFullName() != null ? user.getFullName() : "",
-                            "role", user.getRole().name(),
-                            "roleTitle", user.getRole().getDescription(),
-                            "authToken", session.token()
-                    ));
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("status", "SUCCESS");
+                    body.put("message", "Đăng ký thành công và đã lưu vào CSDL SQLite!");
+                    body.put("id", user.getId() != null ? user.getId() : "");
+                    body.put("email", user.getEmail() != null ? user.getEmail() : "");
+                    body.put("staffId", user.getStaffId() != null ? user.getStaffId() : "");
+                    body.put("username", user.getUsername() != null ? user.getUsername() : "");
+                    body.put("fullName", user.getFullName() != null ? user.getFullName() : "");
+                    body.put("role", user.getRole().name());
+                    body.put("roleTitle", user.getRole().getDescription());
+                    body.put("authToken", session.token());
+                    return ResponseEntity.ok(body);
                 });
     }
 
     /**
-     * 2b. Lấy danh sách tài khoản đang hoạt động để đồng bộ danh sách chat 1-1 thực tế
+     * 2b. Lấy danh sách tài khoản đang hoạt động để đồng bộ danh sách chat 1-1 thực tế (hỗ trợ tìm kiếm ?q=@username)
      */
     @GetMapping("/users")
     public CompletableFuture<ResponseEntity<?>> getRegisteredUsers(
-            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestParam(value = "q", required = false) String q) {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
         ApiSessionManager.ApiSession caller = sessionOpt.get();
+        String needle = (q == null) ? "" : q.trim().replaceFirst("^@+", "").toLowerCase(Locale.ROOT);
         return databaseService.getAllActiveUsersAsync()
                 .<ResponseEntity<?>>handle((users, ex) -> {
                     if (ex != null) {
                         return buildDatabaseErrorResponse(ex, "Lỗi tải danh sách tài khoản");
                     }
                     List<Map<String, Object>> items = users.stream()
-                            .filter(u -> {
-                                if (caller.role() != UserRole.CUSTOMER) return true;
-                                UserRole uRole = u.getRole() != null ? u.getRole() : UserRole.CUSTOMER;
-                                if (uRole == UserRole.STAFF || uRole == UserRole.ADMIN) return true;
-                                return u.getEmail() != null && u.getEmail().equalsIgnoreCase(caller.email());
+                            .filter(u -> needle.isEmpty()
+                                    || containsIgnoreCase(u.getUsername(), needle)
+                                    || containsIgnoreCase(u.getFullName(), needle)
+                                    || containsIgnoreCase(u.getEmail(), needle)
+                                    || containsIgnoreCase(u.getStaffId(), needle))
+                            .map(user -> {
+                                Map<String, Object> m = new LinkedHashMap<>();
+                                m.put("id", user.getId() != null ? user.getId() : "");
+                                m.put("email", user.getEmail() != null ? user.getEmail() : "");
+                                m.put("staffId", user.getStaffId() != null ? user.getStaffId() : "");
+                                m.put("username", user.getUsername() != null ? user.getUsername() : "");
+                                m.put("fullName", user.getFullName() != null ? user.getFullName() : "");
+                                m.put("role", user.getRole() != null ? user.getRole().name() : "CUSTOMER");
+                                m.put("roleTitle", user.getRole() != null ? user.getRole().getDescription() : "");
+                                return m;
                             })
-                            .map(user -> Map.<String, Object>of(
-                                    "id", user.getId() != null ? user.getId() : "",
-                                    "email", user.getEmail() != null ? user.getEmail() : "",
-                                    "staffId", user.getStaffId() != null ? user.getStaffId() : "",
-                                    "fullName", user.getFullName() != null ? user.getFullName() : "",
-                                    "role", user.getRole() != null ? user.getRole().name() : "CUSTOMER",
-                                    "roleTitle", user.getRole() != null ? user.getRole().getDescription() : ""
-                            ))
                             .toList();
                     return ResponseEntity.ok(Map.of(
                             "status", "SUCCESS",
                             "users", items
                     ));
                 });
+    }
+
+    private static boolean containsIgnoreCase(String value, String lowerNeedle) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(lowerNeedle);
     }
 
     /**
@@ -458,14 +499,126 @@ public class PulseDeskApiController {
                         ));
                     }
                     UserDocument updated = userOpt.get();
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("status", "SUCCESS");
+                    body.put("id", updated.getId() != null ? updated.getId() : "");
+                    body.put("email", updated.getEmail() != null ? updated.getEmail() : "");
+                    body.put("staffId", updated.getStaffId() != null ? updated.getStaffId() : "");
+                    body.put("username", updated.getUsername() != null ? updated.getUsername() : "");
+                    body.put("fullName", updated.getFullName() != null ? updated.getFullName() : "");
+                    body.put("role", updated.getRole().name());
+                    body.put("roleTitle", updated.getRole().getDescription());
+                    return ResponseEntity.ok(body);
+                });
+    }
+
+    /**
+     * 2d. Người dùng tự cập nhật hồ sơ cá nhân (Họ tên, @username)
+     */
+    @PutMapping("/users/me/profile")
+    public CompletableFuture<ResponseEntity<Map<String, Object>>> updateMyProfile(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, String> request) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return CompletableFuture.completedFuture(unauthorizedResponse());
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        String fullName = request.getOrDefault("fullName", "").trim();
+        String username = request.containsKey("username") ? request.get("username") : null;
+        if (fullName.isBlank()) {
+            return CompletableFuture.completedFuture(
+                    ResponseEntity.badRequest().body(Map.of(
+                            "status", "FAILED",
+                            "error", "Họ và tên không được để trống!"
+                    ))
+            );
+        }
+        String lookupKey = (session.userId() != null && !session.userId().isBlank())
+                ? session.userId()
+                : session.preferredSenderId();
+        return databaseService.updateUserProfileAsync(lookupKey, fullName, username)
+                .<ResponseEntity<Map<String, Object>>>handle((userOpt, ex) -> {
+                    if (ex != null) {
+                        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                        if (cause instanceof IllegalArgumentException) {
+                            return ResponseEntity.badRequest().body(Map.of(
+                                    "status", "FAILED",
+                                    "error", cause.getMessage() != null ? cause.getMessage() : "Dữ liệu hồ sơ không hợp lệ."
+                            ));
+                        }
+                        return buildDatabaseErrorResponse(ex, "Lỗi cập nhật hồ sơ cá nhân");
+                    }
+                    if (userOpt == null || userOpt.isEmpty()) {
+                        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                                "status", "FAILED",
+                                "error", "Không tìm thấy tài khoản hiện tại."
+                        ));
+                    }
+                    UserDocument updated = userOpt.get();
+                    getApiSessionManager().updateSessionFullName(authHeader, updated.getFullName());
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("status", "SUCCESS");
+                    body.put("message", "Đã cập nhật hồ sơ thành công!");
+                    body.put("id", updated.getId() != null ? updated.getId() : "");
+                    body.put("email", updated.getEmail() != null ? updated.getEmail() : "");
+                    body.put("staffId", updated.getStaffId() != null ? updated.getStaffId() : "");
+                    body.put("username", updated.getUsername() != null ? updated.getUsername() : "");
+                    body.put("fullName", updated.getFullName() != null ? updated.getFullName() : "");
+                    body.put("role", updated.getRole().name());
+                    body.put("roleTitle", updated.getRole().getDescription());
+                    return ResponseEntity.ok(body);
+                });
+    }
+
+    /**
+     * 2e. Người dùng tự đổi mật khẩu tài khoản
+     */
+    @PostMapping("/users/me/password")
+    public CompletableFuture<ResponseEntity<Map<String, Object>>> changeMyPassword(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, String> request) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return CompletableFuture.completedFuture(unauthorizedResponse());
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        String currentPassword = request.getOrDefault("currentPassword", "");
+        String newPassword = request.getOrDefault("newPassword", "");
+        if (currentPassword.isBlank() || newPassword.isBlank()) {
+            return CompletableFuture.completedFuture(
+                    ResponseEntity.badRequest().body(Map.of(
+                            "status", "FAILED",
+                            "error", "Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới!"
+                    ))
+            );
+        }
+        if (newPassword.length() < 4) {
+            return CompletableFuture.completedFuture(
+                    ResponseEntity.badRequest().body(Map.of(
+                            "status", "FAILED",
+                            "error", "Mật khẩu mới cần tối thiểu 4 ký tự."
+                    ))
+            );
+        }
+        String lookupKey = (session.userId() != null && !session.userId().isBlank())
+                ? session.userId()
+                : session.preferredSenderId();
+        return databaseService.changeUserPasswordAsync(lookupKey, currentPassword, newPassword)
+                .<ResponseEntity<Map<String, Object>>>handle((ok, ex) -> {
+                    if (ex != null) {
+                        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                        if (cause instanceof IllegalArgumentException) {
+                            return ResponseEntity.badRequest().body(Map.of(
+                                    "status", "FAILED",
+                                    "error", cause.getMessage() != null ? cause.getMessage() : "Không thể đổi mật khẩu."
+                            ));
+                        }
+                        return buildDatabaseErrorResponse(ex, "Lỗi đổi mật khẩu");
+                    }
                     return ResponseEntity.ok(Map.of(
                             "status", "SUCCESS",
-                            "id", updated.getId() != null ? updated.getId() : "",
-                            "email", updated.getEmail() != null ? updated.getEmail() : "",
-                            "staffId", updated.getStaffId() != null ? updated.getStaffId() : "",
-                            "fullName", updated.getFullName() != null ? updated.getFullName() : "",
-                            "role", updated.getRole().name(),
-                            "roleTitle", updated.getRole().getDescription()
+                            "message", "Đã đổi mật khẩu thành công!"
                     ));
                 });
     }
@@ -512,12 +665,1207 @@ public class PulseDeskApiController {
             try {
                 List<ConversationDocument> filtered = conversationRepository.findAll().stream()
                         .filter(conv -> ApiSessionManager.canAccessConversation(session, conv.getId()))
+                        .filter(conv -> {
+                            if (conv.isGroup() && conv.getMemberIds() != null && !conv.getMemberIds().isEmpty()) {
+                                return isSessionInMemberList(session, conv.getMemberIds());
+                            }
+                            return true;
+                        })
                         .toList();
                 return ResponseEntity.ok(filtered);
             } catch (Exception ex) {
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(List.<ConversationDocument>of());
             }
         });
+    }
+
+    private static boolean isMemberMatchingSession(ApiSessionManager.ApiSession session, String member) {
+        if (session == null || member == null || member.isBlank()) return false;
+        Set<String> keys = ApiSessionManager.candidateAccountKeys(session.email(), session.staffId(), session.userId());
+        String preferred = session.preferredSenderId();
+        if (!preferred.isBlank() && member.equalsIgnoreCase(preferred)) return true;
+        if (session.email() != null && !session.email().isBlank() && member.equalsIgnoreCase(session.email())) return true;
+        if (session.staffId() != null && !session.staffId().isBlank() && member.equalsIgnoreCase(session.staffId())) return true;
+        if (session.userId() != null && !session.userId().isBlank() && member.equalsIgnoreCase(session.userId())) return true;
+        return keys.contains(ApiSessionManager.normalizeAccountKey(member));
+    }
+
+    private static boolean isSessionInMemberList(ApiSessionManager.ApiSession session, List<String> members) {
+        if (session == null || members == null || members.isEmpty()) return false;
+        for (String m : members) {
+            if (isMemberMatchingSession(session, m)) return true;
+        }
+        return false;
+    }
+
+    private boolean canAccessConversationWithGroupCheck(ApiSessionManager.ApiSession session, String conversationId) {
+        if (!ApiSessionManager.canAccessConversation(session, conversationId)) {
+            return false;
+        }
+        if (conversationId.startsWith("grp_") || conversationId.startsWith("group_")) {
+            try {
+                Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
+                if (convOpt != null && convOpt.isPresent()) {
+                    List<String> members = convOpt.get().getMemberIds();
+                    if (members != null && !members.isEmpty()) {
+                        return isSessionInMemberList(session, members);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return true;
+    }
+
+    private String resolveCanonicalMemberId(String rawIdentifier) {
+        if (rawIdentifier == null) return "";
+        String clean = rawIdentifier.trim();
+        if (clean.isEmpty()) return "";
+        String stripped = clean.replaceFirst("^@+", "");
+        try {
+            CompletableFuture<List<UserDocument>> usersFuture = databaseService.getAllActiveUsersAsync();
+            if (usersFuture != null) {
+                List<UserDocument> users = usersFuture.get(2, TimeUnit.SECONDS);
+                if (users != null) {
+                    for (UserDocument u : users) {
+                        if (u == null) continue;
+                        boolean match = (u.getEmail() != null && u.getEmail().equalsIgnoreCase(clean))
+                                || (u.getUsername() != null && u.getUsername().equalsIgnoreCase(stripped))
+                                || (u.getStaffId() != null && u.getStaffId().equalsIgnoreCase(clean))
+                                || (u.getId() != null && u.getId().equalsIgnoreCase(clean));
+                        if (match) {
+                            if (u.getEmail() != null && !u.getEmail().isBlank()) return u.getEmail().trim();
+                            if (u.getStaffId() != null && !u.getStaffId().isBlank()) return u.getStaffId().trim();
+                            if (u.getId() != null && !u.getId().isBlank()) return u.getId().trim();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return clean;
+    }
+
+    private int appendUniqueMembers(List<String> existingMembers, List<String> candidates) {
+        Set<String> seenKeys = new LinkedHashSet<>();
+        for (String existing : existingMembers) {
+            if (existing != null && !existing.isBlank()) {
+                seenKeys.add(ApiSessionManager.normalizeAccountKey(existing));
+            }
+        }
+        int added = 0;
+        if (candidates == null) return 0;
+        for (String raw : candidates) {
+            String resolved = resolveCanonicalMemberId(raw);
+            if (resolved.isBlank()) continue;
+            String key = ApiSessionManager.normalizeAccountKey(resolved);
+            if (seenKeys.add(key)) {
+                existingMembers.add(resolved);
+                added++;
+            }
+        }
+        return added;
+    }
+
+    private final SecureRandom groupCodeRandom = new SecureRandom();
+
+    @PostMapping("/groups")
+    public ResponseEntity<Map<String, Object>> createInternalGroup(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        String name = body.get("name") != null ? String.valueOf(body.get("name")).trim() : "";
+        if (name.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Tên nhóm không được để trống."
+            ));
+        }
+        String topic = body.get("topic") != null ? String.valueOf(body.get("topic")).trim() : "";
+        if (topic.isBlank()) topic = "Trao đổi nhóm";
+
+        String groupCode = "";
+        for (int i = 0; i < 20; i++) {
+            String candidate = String.valueOf(100000 + groupCodeRandom.nextInt(900000));
+            if (conversationRepository.findByGroupCode(candidate).isEmpty()
+                    && conversationRepository.findById("grp_" + candidate).isEmpty()) {
+                groupCode = candidate;
+                break;
+            }
+        }
+        if (groupCode.isBlank()) {
+            groupCode = String.valueOf(100000 + (Math.abs(System.nanoTime()) % 900000));
+        }
+
+        List<String> memberList = new ArrayList<>();
+        memberList.add(session.preferredSenderId());
+        appendUniqueMembers(memberList, extractStringList(body.get("memberIds")));
+
+        Instant now = Instant.now();
+        ConversationDocument conv = new ConversationDocument();
+        conv.setId("grp_" + groupCode);
+        conv.setGroup(true);
+        conv.setGroupCode(groupCode);
+        conv.setCustomerId(session.preferredSenderId());
+        conv.setCustomerName(name);
+        conv.setIssueType(topic);
+        conv.setMemberIds(memberList);
+        String creatorId = session.preferredSenderId();
+        conv.setOwnerId(creatorId);
+        Map<String, String> initRoles = new LinkedHashMap<>();
+        String ownerKey = ApiSessionManager.normalizeAccountKey(creatorId);
+        if (ownerKey != null && !ownerKey.isBlank()) {
+            initRoles.put(ownerKey, "OWNER");
+        }
+        conv.setMemberRoles(initRoles);
+        if (body.get("memberNicknames") instanceof Map<?, ?> rawNicks && !rawNicks.isEmpty()) {
+            Map<String, String> nickMap = new LinkedHashMap<>();
+            applyNicknameUpdates(nickMap, rawNicks);
+            conv.setMemberNicknames(nickMap);
+        }
+        conv.setLastMessageSnippet("Mã phòng: " + groupCode);
+        conv.setLastMessageAt(now);
+        conv.setStatus(ConversationStatus.ACTIVE);
+        conv.setCreatedAt(now);
+        conv.setUpdatedAt(now);
+
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "group", saved
+        ));
+    }
+
+    @PostMapping("/groups/{groupId}/members")
+    public ResponseEntity<Map<String, Object>> addGroupMembers(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> foundOpt = conversationRepository.findById(groupId);
+        if (foundOpt == null || foundOpt.isEmpty() || !foundOpt.get().isGroup()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "FAILED",
+                    "code", "GROUP_NOT_FOUND",
+                    "error", "Không tìm thấy nhóm trò chuyện."
+            ));
+        }
+
+        ConversationDocument conv = foundOpt.get();
+        List<String> currentMembers = new ArrayList<>(conv.getMemberIds() != null ? conv.getMemberIds() : List.of());
+        if (!currentMembers.isEmpty() && !isSessionInMemberList(session, currentMembers)) {
+            return forbiddenResponse("Chỉ thành viên trong nhóm mới có thể thêm người mới.");
+        }
+        if (conv.isOnlyAdminsCanAddMembers() && !isSessionGroupAdminOrOwner(conv, session)) {
+            return forbiddenGroupCodeResponse("GROUP_ADMINS_ONLY", "Chỉ Trưởng nhóm hoặc Phó nhóm mới có quyền thêm thành viên.");
+        }
+
+        List<String> requested = new ArrayList<>(extractStringList(body.get("memberIds")));
+        if (body.get("memberId") != null) {
+            String single = String.valueOf(body.get("memberId")).trim();
+            if (!single.isEmpty()) requested.add(single);
+        }
+        if (body.get("username") != null) {
+            String single = String.valueOf(body.get("username")).trim();
+            if (!single.isEmpty()) requested.add(single);
+        }
+        if (requested.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Vui lòng chọn ít nhất một thành viên để thêm vào nhóm."
+            ));
+        }
+
+        int addedCount = appendUniqueMembers(currentMembers, requested);
+        if (addedCount > 0) {
+            conv.setMemberIds(currentMembers);
+            conv.setUpdatedAt(Instant.now());
+            ConversationDocument saved = conversationRepository.save(conv);
+            if (saved != null) conv = saved;
+            tcpSocketServer.broadcastGroupCreatedOrUpdated(conv, session.preferredDisplayName());
+        }
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "addedCount", addedCount,
+                "group", conv
+        ));
+    }
+
+    @RequestMapping(value = "/groups/{groupId}/nicknames", method = {RequestMethod.PUT, RequestMethod.POST})
+    public ResponseEntity<Map<String, Object>> updateGroupNicknames(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> foundOpt = conversationRepository.findById(groupId);
+        if (foundOpt == null || foundOpt.isEmpty() || !foundOpt.get().isGroup()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "FAILED",
+                    "code", "GROUP_NOT_FOUND",
+                    "error", "Không tìm thấy nhóm trò chuyện."
+            ));
+        }
+
+        ConversationDocument conv = foundOpt.get();
+        List<String> currentMembers = conv.getMemberIds() != null ? conv.getMemberIds() : List.of();
+        if (!currentMembers.isEmpty() && !isSessionInMemberList(session, currentMembers)) {
+            return forbiddenResponse("Chỉ thành viên trong nhóm mới có thể đổi biệt danh.");
+        }
+
+        Map<String, String> nickMap = new LinkedHashMap<>(
+                conv.getMemberNicknames() != null ? conv.getMemberNicknames() : Map.of());
+        boolean updatedAny = false;
+
+        if (body != null && body.get("nicknames") instanceof Map<?, ?> batch && !batch.isEmpty()) {
+            updatedAny = applyNicknameUpdates(nickMap, batch) || updatedAny;
+        }
+        if (body != null) {
+            String rawMember = body.get("memberId") != null ? String.valueOf(body.get("memberId")).trim() : "";
+            if (rawMember.isBlank() && body.get("username") != null) {
+                rawMember = String.valueOf(body.get("username")).trim();
+            }
+            if (!rawMember.isBlank()) {
+                String rawNick = body.get("nickname") != null ? String.valueOf(body.get("nickname")) : "";
+                applySingleNicknameUpdate(nickMap, rawMember, rawNick);
+                updatedAny = true;
+            }
+        }
+
+        if (!updatedAny) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Vui lòng cung cấp memberId hoặc danh sách nicknames hợp lệ."
+            ));
+        }
+
+        conv.setMemberNicknames(nickMap);
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "SUCCESS");
+        out.put("group", saved);
+        out.put("memberNicknames", saved.getMemberNicknames());
+        return ResponseEntity.ok(out);
+    }
+
+    private boolean applyNicknameUpdates(Map<String, String> nickMap, Map<?, ?> updates) {
+        boolean any = false;
+        for (Map.Entry<?, ?> entry : updates.entrySet()) {
+            if (entry.getKey() == null) continue;
+            String rawMember = String.valueOf(entry.getKey()).trim();
+            if (rawMember.isBlank()) continue;
+            String rawNick = entry.getValue() != null ? String.valueOf(entry.getValue()) : "";
+            applySingleNicknameUpdate(nickMap, rawMember, rawNick);
+            any = true;
+        }
+        return any;
+    }
+
+    private void applySingleNicknameUpdate(Map<String, String> nickMap, String rawMember, String rawNick) {
+        String resolved = resolveCanonicalMemberId(rawMember);
+        String key = ApiSessionManager.normalizeAccountKey(resolved.isBlank() ? rawMember : resolved);
+        if (key == null || key.isBlank()) return;
+        String cleanNick = rawNick == null ? "" : rawNick.trim();
+        if (cleanNick.length() > 60) {
+            cleanNick = cleanNick.substring(0, 60).trim();
+        }
+        if (cleanNick.isEmpty()) {
+            nickMap.remove(key);
+        } else {
+            nickMap.put(key, cleanNick);
+        }
+    }
+
+    @PostMapping("/groups/join")
+    public ResponseEntity<Map<String, Object>> joinInternalGroup(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        String rawCode = body.get("groupCode") != null
+                ? String.valueOf(body.get("groupCode"))
+                : (body.get("code") != null ? String.valueOf(body.get("code")) : "");
+        String cleanCode = rawCode.trim()
+                .replaceFirst("(?i)^grp_", "")
+                .replaceFirst("^#", "")
+                .trim();
+        if (cleanCode.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Vui lòng nhập mã phòng hợp lệ."
+            ));
+        }
+
+        Optional<ConversationDocument> foundOpt = conversationRepository.findByGroupCode(cleanCode);
+        if (foundOpt.isEmpty()) {
+            foundOpt = conversationRepository.findById("grp_" + cleanCode)
+                    .filter(ConversationDocument::isGroup);
+        }
+        if (foundOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "FAILED",
+                    "code", "GROUP_NOT_FOUND",
+                    "error", "Không tìm thấy nhóm nội bộ với mã phòng #" + cleanCode + "."
+            ));
+        }
+
+        ConversationDocument conv = foundOpt.get();
+        List<String> currentMembers = new ArrayList<>(conv.getMemberIds() != null ? conv.getMemberIds() : List.of());
+        boolean alreadyMember = isSessionInMemberList(session, currentMembers);
+        if (!alreadyMember) {
+            currentMembers.add(session.preferredSenderId());
+            conv.setMemberIds(currentMembers);
+            conv.setUpdatedAt(Instant.now());
+            ConversationDocument saved = conversationRepository.save(conv);
+            if (saved != null) conv = saved;
+            tcpSocketServer.broadcastGroupCreatedOrUpdated(conv, session.preferredDisplayName());
+        }
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "alreadyMember", alreadyMember,
+                "group", conv
+        ));
+    }
+
+    @PutMapping("/groups/{conversationId}")
+    public ResponseEntity<Map<String, Object>> updateGroupInfo(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền chỉnh sửa nhóm này.");
+        }
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId)
+                .filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Không tìm thấy nhóm nội bộ."
+            ));
+        }
+        String name = body.get("name") != null ? String.valueOf(body.get("name")).trim() : "";
+        if (name.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "error", "Tên nhóm không được để trống."
+            ));
+        }
+        String topic = body.get("topic") != null ? String.valueOf(body.get("topic")).trim() : "";
+        ConversationDocument conv = convOpt.get();
+        if (conv.isOnlyAdminsCanEditInfo() && !isSessionGroupAdminOrOwner(conv, session)) {
+            return forbiddenGroupCodeResponse("GROUP_ADMINS_ONLY", "Chỉ Trưởng nhóm hoặc Phó nhóm mới có quyền đổi tên/chủ đề nhóm.");
+        }
+        conv.setCustomerName(name);
+        if (!topic.isBlank()) {
+            conv.setIssueType(topic);
+        }
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "group", saved
+        ));
+    }
+
+    @PostMapping("/groups/{conversationId}/leave")
+    public ResponseEntity<Map<String, Object>> leaveGroup(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không phải thành viên của nhóm này.");
+        }
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId)
+                .filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Không tìm thấy nhóm nội bộ."
+            ));
+        }
+        ConversationDocument conv = convOpt.get();
+        List<String> currentMembers = conv.getMemberIds() != null ? conv.getMemberIds() : List.of();
+        List<String> remaining = new ArrayList<>();
+        for (String m : currentMembers) {
+            if (m != null && !m.isBlank() && !isMemberMatchingSession(session, m)) {
+                remaining.add(m);
+            }
+        }
+        if (remaining.isEmpty()) {
+            conversationRepository.deleteById(conversationId);
+            return ResponseEntity.ok(Map.of(
+                    "status", "SUCCESS",
+                    "deletedGroup", true,
+                    "message", "Đã rời nhóm và dọn dẹp nhóm trống."
+            ));
+        }
+        boolean wasOwner = "OWNER".equals(resolveSessionGroupRole(conv, session));
+        Set<String> leavingKeys = ApiSessionManager.candidateAccountKeys(session.email(), session.staffId(), session.userId());
+        Map<String, String> roles = new LinkedHashMap<>(conv.getMemberRoles());
+        roles.entrySet().removeIf(e -> leavingKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey())));
+        List<String> muted = new ArrayList<>(conv.getMutedMemberIds());
+        muted.removeIf(m -> leavingKeys.contains(ApiSessionManager.normalizeAccountKey(m)));
+        conv.setMemberIds(remaining);
+        conv.setMutedMemberIds(muted);
+        if (wasOwner) {
+            String nextOwner = remaining.get(0);
+            for (String m : remaining) {
+                String k = ApiSessionManager.normalizeAccountKey(m);
+                if ("ADMIN".equalsIgnoreCase(roles.get(k))) {
+                    nextOwner = m;
+                    break;
+                }
+            }
+            conv.setOwnerId(nextOwner);
+            String nextOwnerKey = ApiSessionManager.normalizeAccountKey(nextOwner);
+            if (!nextOwnerKey.isBlank()) {
+                roles.put(nextOwnerKey, "OWNER");
+            }
+        }
+        conv.setMemberRoles(roles);
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "deletedGroup", false,
+                "message", "Đã rời khỏi nhóm thành công."
+        ));
+    }
+
+    // ==================== QUẢN TRỊ NHÓM & PHÂN QUYỀN THÀNH VIÊN ====================
+
+    private static ResponseEntity<Map<String, Object>> forbiddenGroupCodeResponse(String code, String message) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                "status", "FAILED",
+                "code", code,
+                "error", message
+        ));
+    }
+
+    private static String resolveEffectiveOwnerKey(ConversationDocument conv) {
+        if (conv == null) return "";
+        if (conv.getOwnerId() != null && !conv.getOwnerId().isBlank()) {
+            return ApiSessionManager.normalizeAccountKey(conv.getOwnerId());
+        }
+        if (conv.getMemberRoles() != null) {
+            for (Map.Entry<String, String> e : conv.getMemberRoles().entrySet()) {
+                if ("OWNER".equalsIgnoreCase(e.getValue())) {
+                    return ApiSessionManager.normalizeAccountKey(e.getKey());
+                }
+            }
+        }
+        if (conv.getCustomerId() != null && !conv.getCustomerId().isBlank()) {
+            return ApiSessionManager.normalizeAccountKey(conv.getCustomerId());
+        }
+        if (conv.getMemberIds() != null && !conv.getMemberIds().isEmpty()) {
+            return ApiSessionManager.normalizeAccountKey(conv.getMemberIds().get(0));
+        }
+        return "";
+    }
+
+    private static String resolveRoleByKeys(ConversationDocument conv, Set<String> candidateKeys) {
+        if (conv == null || candidateKeys == null || candidateKeys.isEmpty()) return "MEMBER";
+        String ownerKey = resolveEffectiveOwnerKey(conv);
+        if (!ownerKey.isBlank() && candidateKeys.contains(ownerKey)) {
+            return "OWNER";
+        }
+        if (conv.getMemberRoles() != null) {
+            for (Map.Entry<String, String> e : conv.getMemberRoles().entrySet()) {
+                String k = ApiSessionManager.normalizeAccountKey(e.getKey());
+                if (candidateKeys.contains(k)) {
+                    String r = e.getValue() == null ? "MEMBER" : e.getValue().trim().toUpperCase(Locale.ROOT);
+                    if ("OWNER".equals(r) || "ADMIN".equals(r)) {
+                        return r;
+                    }
+                }
+            }
+        }
+        return "MEMBER";
+    }
+
+    private static String resolveSessionGroupRole(ConversationDocument conv, ApiSessionManager.ApiSession session) {
+        if (session == null) return "MEMBER";
+        Set<String> keys = ApiSessionManager.candidateAccountKeys(session.email(), session.staffId(), session.userId());
+        return resolveRoleByKeys(conv, keys);
+    }
+
+    private static boolean isSessionGroupAdminOrOwner(ConversationDocument conv, ApiSessionManager.ApiSession session) {
+        String r = resolveSessionGroupRole(conv, session);
+        return "OWNER".equals(r) || "ADMIN".equals(r);
+    }
+
+    private static boolean isKeyMutedInGroup(ConversationDocument conv, Set<String> candidateKeys) {
+        if (conv == null || conv.getMutedMemberIds() == null || conv.getMutedMemberIds().isEmpty()) return false;
+        for (String m : conv.getMutedMemberIds()) {
+            if (candidateKeys.contains(ApiSessionManager.normalizeAccountKey(m))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSessionMutedInGroup(ConversationDocument conv, ApiSessionManager.ApiSession session) {
+        if (conv == null || !conv.isGroup() || session == null) return false;
+        if ("OWNER".equals(resolveSessionGroupRole(conv, session))) return false;
+        Set<String> keys = ApiSessionManager.candidateAccountKeys(session.email(), session.staffId(), session.userId());
+        return isKeyMutedInGroup(conv, keys);
+    }
+
+    private ResponseEntity<Map<String, Object>> enforceGroupCanSend(ConversationDocument conv, ApiSessionManager.ApiSession session) {
+        if (conv == null || !conv.isGroup()) return null;
+        if (isSessionMutedInGroup(conv, session)) {
+            return forbiddenGroupCodeResponse("MEMBER_MUTED", "Bạn đang bị tạm cấm gửi tin nhắn trong nhóm này.");
+        }
+        if (conv.isOnlyAdminsCanSend() && !isSessionGroupAdminOrOwner(conv, session)) {
+            return forbiddenGroupCodeResponse("GROUP_ADMINS_ONLY", "Nhóm đang bật chế độ chỉ Trưởng nhóm hoặc Phó nhóm được gửi tin nhắn.");
+        }
+        return null;
+    }
+
+    private boolean canModerateMessage(ConversationDocument conv, ApiSessionManager.ApiSession session, MessageDocument msg) {
+        if (session == null || msg == null) return false;
+        Set<String> callerKeys = ApiSessionManager.candidateAccountKeys(session.email(), session.staffId(), session.userId());
+        if (msg.getSenderId() != null && callerKeys.contains(ApiSessionManager.normalizeAccountKey(msg.getSenderId()))) {
+            return true;
+        }
+        if (conv != null && conv.isGroup()) {
+            String callerRole = resolveSessionGroupRole(conv, session);
+            if ("OWNER".equals(callerRole)) return true;
+            if ("ADMIN".equals(callerRole)) {
+                Set<String> senderKeys = new LinkedHashSet<>();
+                if (msg.getSenderId() != null && !msg.getSenderId().isBlank()) {
+                    senderKeys.add(ApiSessionManager.normalizeAccountKey(msg.getSenderId()));
+                }
+                String senderRole = resolveRoleByKeys(conv, senderKeys);
+                return "MEMBER".equals(senderRole);
+            }
+        }
+        return false;
+    }
+
+    private String findMemberInList(List<String> members, String targetKey) {
+        if (members == null || targetKey == null || targetKey.isBlank()) return null;
+        for (String m : members) {
+            if (targetKey.equals(ApiSessionManager.normalizeAccountKey(m))) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    @PutMapping("/groups/{groupId}/members/role")
+    public ResponseEntity<Map<String, Object>> updateGroupMemberRole(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(groupId).filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "code", "GROUP_NOT_FOUND", "error", "Không tìm thấy nhóm."));
+        }
+        ConversationDocument conv = convOpt.get();
+        if (!"OWNER".equals(resolveSessionGroupRole(conv, session))) {
+            return forbiddenGroupCodeResponse("OWNER_ONLY", "Chỉ Trưởng nhóm mới có quyền bổ nhiệm hoặc gỡ Phó nhóm.");
+        }
+        String rawMember = body.get("memberId") != null ? String.valueOf(body.get("memberId")).trim() : "";
+        String newRole = body.get("role") != null ? String.valueOf(body.get("role")).trim().toUpperCase(Locale.ROOT) : "";
+        if (rawMember.isBlank() || (!"ADMIN".equals(newRole) && !"MEMBER".equals(newRole))) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Cần memberId và role hợp lệ (ADMIN hoặc MEMBER)."));
+        }
+        String resolved = resolveCanonicalMemberId(rawMember);
+        String targetKey = ApiSessionManager.normalizeAccountKey(resolved.isBlank() ? rawMember : resolved);
+        if (findMemberInList(conv.getMemberIds(), targetKey) == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Thành viên không có trong nhóm."));
+        }
+        if (targetKey.equals(resolveEffectiveOwnerKey(conv))) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Không thể hạ quyền Trưởng nhóm trực tiếp. Hãy dùng tính năng chuyển quyền Trưởng nhóm."));
+        }
+        Map<String, String> roles = new LinkedHashMap<>(conv.getMemberRoles());
+        if ("ADMIN".equals(newRole)) {
+            roles.put(targetKey, "ADMIN");
+        } else {
+            roles.remove(targetKey);
+        }
+        conv.setMemberRoles(roles);
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "group", saved));
+    }
+
+    @PostMapping("/groups/{groupId}/transfer-owner")
+    public ResponseEntity<Map<String, Object>> transferGroupOwner(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(groupId).filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "code", "GROUP_NOT_FOUND", "error", "Không tìm thấy nhóm."));
+        }
+        ConversationDocument conv = convOpt.get();
+        if (!"OWNER".equals(resolveSessionGroupRole(conv, session))) {
+            return forbiddenGroupCodeResponse("OWNER_ONLY", "Chỉ Trưởng nhóm hiện tại mới có quyền chuyển quyền Trưởng nhóm.");
+        }
+        String rawTarget = body.get("targetMemberId") != null ? String.valueOf(body.get("targetMemberId")).trim()
+                : (body.get("memberId") != null ? String.valueOf(body.get("memberId")).trim() : "");
+        if (rawTarget.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Thiếu thông tin thành viên nhận quyền Trưởng nhóm."));
+        }
+        String resolved = resolveCanonicalMemberId(rawTarget);
+        String targetKey = ApiSessionManager.normalizeAccountKey(resolved.isBlank() ? rawTarget : resolved);
+        String matchedMember = findMemberInList(conv.getMemberIds(), targetKey);
+        if (matchedMember == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Thành viên nhận quyền không có trong nhóm."));
+        }
+        String oldOwnerKey = resolveEffectiveOwnerKey(conv);
+        Map<String, String> roles = new LinkedHashMap<>(conv.getMemberRoles());
+        if (!oldOwnerKey.isBlank() && !oldOwnerKey.equals(targetKey)) {
+            roles.put(oldOwnerKey, "ADMIN");
+        }
+        roles.put(targetKey, "OWNER");
+        conv.setOwnerId(matchedMember);
+        conv.setMemberRoles(roles);
+        List<String> muted = new ArrayList<>(conv.getMutedMemberIds());
+        muted.removeIf(m -> targetKey.equals(ApiSessionManager.normalizeAccountKey(m)));
+        conv.setMutedMemberIds(muted);
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "group", saved));
+    }
+
+    @PostMapping("/groups/{groupId}/members/remove")
+    public ResponseEntity<Map<String, Object>> removeGroupMemberPost(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @RequestBody Map<String, Object> body) {
+        String rawMember = body.get("memberId") != null ? String.valueOf(body.get("memberId")).trim() : "";
+        return doRemoveGroupMember(authHeader, groupId, rawMember);
+    }
+
+    @DeleteMapping("/groups/{groupId}/members/{memberId}")
+    public ResponseEntity<Map<String, Object>> removeGroupMemberDelete(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @PathVariable String memberId) {
+        return doRemoveGroupMember(authHeader, groupId, memberId);
+    }
+
+    private ResponseEntity<Map<String, Object>> doRemoveGroupMember(String authHeader, String groupId, String rawMember) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(groupId).filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "code", "GROUP_NOT_FOUND", "error", "Không tìm thấy nhóm."));
+        }
+        ConversationDocument conv = convOpt.get();
+        String callerRole = resolveSessionGroupRole(conv, session);
+        if (!"OWNER".equals(callerRole) && !"ADMIN".equals(callerRole)) {
+            return forbiddenGroupCodeResponse("ADMIN_REQUIRED", "Chỉ Trưởng nhóm hoặc Phó nhóm mới có quyền xóa thành viên.");
+        }
+        if (rawMember == null || rawMember.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Thiếu thông tin thành viên cần xóa."));
+        }
+        String resolved = resolveCanonicalMemberId(rawMember);
+        String targetKey = ApiSessionManager.normalizeAccountKey(resolved.isBlank() ? rawMember : resolved);
+        String matched = findMemberInList(conv.getMemberIds(), targetKey);
+        if (matched == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Không tìm thấy thành viên trong nhóm."));
+        }
+        String targetRole = resolveRoleByKeys(conv, Set.of(targetKey));
+        if ("OWNER".equals(targetRole)) {
+            return forbiddenGroupCodeResponse("CANNOT_REMOVE_OWNER", "Không thể xóa Trưởng nhóm khỏi nhóm.");
+        }
+        if ("ADMIN".equals(callerRole) && "ADMIN".equals(targetRole)) {
+            return forbiddenGroupCodeResponse("OWNER_ONLY", "Chỉ Trưởng nhóm mới có quyền xóa Phó nhóm.");
+        }
+
+        List<String> remaining = new ArrayList<>(conv.getMemberIds());
+        remaining.removeIf(m -> targetKey.equals(ApiSessionManager.normalizeAccountKey(m)));
+        Map<String, String> roles = new LinkedHashMap<>(conv.getMemberRoles());
+        roles.entrySet().removeIf(e -> targetKey.equals(ApiSessionManager.normalizeAccountKey(e.getKey())));
+        List<String> muted = new ArrayList<>(conv.getMutedMemberIds());
+        muted.removeIf(m -> targetKey.equals(ApiSessionManager.normalizeAccountKey(m)));
+        Map<String, String> nicks = new LinkedHashMap<>(conv.getMemberNicknames());
+        nicks.entrySet().removeIf(e -> targetKey.equals(ApiSessionManager.normalizeAccountKey(e.getKey())));
+
+        conv.setMemberIds(remaining);
+        conv.setMemberRoles(roles);
+        conv.setMutedMemberIds(muted);
+        conv.setMemberNicknames(nicks);
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        tcpSocketServer.broadcastGroupRemoved(groupId, List.of(matched), "Bạn đã được mời rời khỏi nhóm bởi quản trị viên.");
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "removedMember", matched, "group", saved));
+    }
+
+    @PutMapping("/groups/{groupId}/members/mute")
+    public ResponseEntity<Map<String, Object>> setGroupMemberMuted(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(groupId).filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "code", "GROUP_NOT_FOUND", "error", "Không tìm thấy nhóm."));
+        }
+        ConversationDocument conv = convOpt.get();
+        String callerRole = resolveSessionGroupRole(conv, session);
+        if (!"OWNER".equals(callerRole) && !"ADMIN".equals(callerRole)) {
+            return forbiddenGroupCodeResponse("ADMIN_REQUIRED", "Chỉ Trưởng nhóm hoặc Phó nhóm mới có quyền cấm/bỏ cấm chat thành viên.");
+        }
+        String rawMember = body.get("memberId") != null ? String.valueOf(body.get("memberId")).trim() : "";
+        boolean muted = Boolean.parseBoolean(String.valueOf(body.getOrDefault("muted", "true")));
+        String resolved = resolveCanonicalMemberId(rawMember);
+        String targetKey = ApiSessionManager.normalizeAccountKey(resolved.isBlank() ? rawMember : resolved);
+        String matched = findMemberInList(conv.getMemberIds(), targetKey);
+        if (matched == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Không tìm thấy thành viên trong nhóm."));
+        }
+        String targetRole = resolveRoleByKeys(conv, Set.of(targetKey));
+        if ("OWNER".equals(targetRole)) {
+            return forbiddenGroupCodeResponse("CANNOT_MUTE_OWNER", "Không thể cấm chat Trưởng nhóm.");
+        }
+        if ("ADMIN".equals(callerRole) && "ADMIN".equals(targetRole)) {
+            return forbiddenGroupCodeResponse("OWNER_ONLY", "Chỉ Trưởng nhóm mới có quyền cấm chat Phó nhóm.");
+        }
+        List<String> mutedList = new ArrayList<>(conv.getMutedMemberIds());
+        mutedList.removeIf(m -> targetKey.equals(ApiSessionManager.normalizeAccountKey(m)));
+        if (muted) {
+            mutedList.add(matched);
+        }
+        conv.setMutedMemberIds(mutedList);
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "muted", muted, "group", saved));
+    }
+
+    @PutMapping("/groups/{groupId}/settings")
+    public ResponseEntity<Map<String, Object>> updateGroupSettings(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(groupId).filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "code", "GROUP_NOT_FOUND", "error", "Không tìm thấy nhóm."));
+        }
+        ConversationDocument conv = convOpt.get();
+        if (!isSessionGroupAdminOrOwner(conv, session)) {
+            return forbiddenGroupCodeResponse("ADMIN_REQUIRED", "Chỉ Trưởng nhóm hoặc Phó nhóm mới có quyền thay đổi phân quyền nhóm.");
+        }
+        if (body.containsKey("onlyAdminsCanSend")) {
+            conv.setOnlyAdminsCanSend(Boolean.parseBoolean(String.valueOf(body.get("onlyAdminsCanSend"))));
+        }
+        if (body.containsKey("onlyAdminsCanEditInfo")) {
+            conv.setOnlyAdminsCanEditInfo(Boolean.parseBoolean(String.valueOf(body.get("onlyAdminsCanEditInfo"))));
+        }
+        if (body.containsKey("onlyAdminsCanAddMembers")) {
+            conv.setOnlyAdminsCanAddMembers(Boolean.parseBoolean(String.valueOf(body.get("onlyAdminsCanAddMembers"))));
+        }
+        conv.setUpdatedAt(Instant.now());
+        ConversationDocument saved = conversationRepository.save(conv);
+        if (saved == null) saved = conv;
+        tcpSocketServer.broadcastGroupCreatedOrUpdated(saved, session.preferredDisplayName());
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "group", saved));
+    }
+
+    @DeleteMapping("/groups/{groupId}")
+    public ResponseEntity<Map<String, Object>> disbandGroup(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String groupId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Optional<ConversationDocument> convOpt = conversationRepository.findById(groupId).filter(ConversationDocument::isGroup);
+        if (convOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "code", "GROUP_NOT_FOUND", "error", "Không tìm thấy nhóm."));
+        }
+        ConversationDocument conv = convOpt.get();
+        if (!"OWNER".equals(resolveSessionGroupRole(conv, session))) {
+            return forbiddenGroupCodeResponse("OWNER_ONLY", "Chỉ Trưởng nhóm mới có quyền giải tán nhóm.");
+        }
+        List<String> formerMembers = new ArrayList<>(conv.getMemberIds() != null ? conv.getMemberIds() : List.of());
+        messageRepository.deleteByConversationId(groupId);
+        conversationRepository.deleteById(groupId);
+        tcpSocketServer.broadcastGroupRemoved(groupId, formerMembers, "Nhóm \"" + conv.getCustomerName() + "\" đã được giải tán bởi Trưởng nhóm.");
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "deletedGroup", true,
+                "message", "Đã giải tán nhóm thành công."
+        ));
+    }
+
+    // ==================== TƯƠNG TÁC TIN NHẮN (FORWARD / EDIT / RECALL / DELETE / PIN) ====================
+
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/forward")
+    public ResponseEntity<Map<String, Object>> forwardMessage(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId,
+            @PathVariable String messageId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền truy cập tin nhắn nguồn.");
+        }
+        Optional<MessageDocument> origOpt = messageRepository.findById(messageId)
+                .filter(m -> conversationId.equals(m.getConversationId()));
+        if (origOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Không tìm thấy tin nhắn gốc."));
+        }
+        MessageDocument orig = origOpt.get();
+        if (orig.isRecalled()) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Không thể chuyển tiếp tin nhắn đã thu hồi."));
+        }
+        List<String> targets = extractStringList(body.get("targetConversationIds"));
+        if (targets.isEmpty() && body.get("targetConversationId") != null) {
+            String single = String.valueOf(body.get("targetConversationId")).trim();
+            if (!single.isBlank()) targets = List.of(single);
+        }
+        if (targets.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Vui lòng chọn ít nhất một hội thoại đích."));
+        }
+        String note = body.get("note") != null ? String.valueOf(body.get("note")).trim() : "";
+        String combinedContent = orig.getContent() != null ? orig.getContent() : "";
+        if (!note.isBlank()) {
+            var noteMod = getMessageModerationService().evaluateOutgoingMessage(note, session.role(), conversationId);
+            if (!noteMod.allowed()) {
+                return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "code", noteMod.code(), "error", noteMod.message()));
+            }
+            combinedContent = combinedContent.isBlank() ? noteMod.processedContent() : (noteMod.processedContent() + "\n" + combinedContent);
+        }
+
+        SenderType senderType = session.role() == UserRole.CUSTOMER
+                ? SenderType.CUSTOMER
+                : (session.role() == UserRole.ADMIN ? SenderType.ADMIN : SenderType.STAFF);
+        String fromName = orig.getSenderName() != null && !orig.getSenderName().isBlank() ? orig.getSenderName() : "Thành viên";
+
+        List<MessageDocument> created = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+        for (String targetId : new LinkedHashSet<>(targets)) {
+            if (targetId == null || targetId.isBlank()) continue;
+            if (!canAccessConversationWithGroupCheck(session, targetId)) {
+                failed.add(targetId);
+                continue;
+            }
+            Optional<ConversationDocument> targetConvOpt = conversationRepository.findById(targetId);
+            if (targetConvOpt.isPresent() && enforceGroupCanSend(targetConvOpt.get(), session) != null) {
+                failed.add(targetId);
+                continue;
+            }
+            try {
+                String fwdId = "fwd_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+                MessageDocument saved = databaseService.saveIncomingMessageAsync(
+                        fwdId,
+                        targetId,
+                        session.preferredSenderId(),
+                        session.preferredDisplayName(),
+                        senderType,
+                        combinedContent,
+                        orig.getAttachment(),
+                        null,
+                        null,
+                        null,
+                        true,
+                        fromName
+                ).get(5, TimeUnit.SECONDS);
+                if (saved != null) {
+                    created.add(saved);
+                    tcpSocketServer.broadcastChatMessageFromHttp(saved);
+                }
+            } catch (Exception ex) {
+                failed.add(targetId);
+            }
+        }
+        return ResponseEntity.ok(Map.of(
+                "status", created.isEmpty() ? "FAILED" : "SUCCESS",
+                "forwardedCount", created.size(),
+                "messages", created,
+                "failedTargets", failed
+        ));
+    }
+
+    @PutMapping("/conversations/{conversationId}/messages/{messageId}")
+    public ResponseEntity<Map<String, Object>> editMessage(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId,
+            @PathVariable String messageId,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền truy cập cuộc hội thoại này.");
+        }
+        Optional<MessageDocument> origOpt = messageRepository.findById(messageId)
+                .filter(m -> conversationId.equals(m.getConversationId()));
+        if (origOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Không tìm thấy tin nhắn."));
+        }
+        MessageDocument msg = origOpt.get();
+        Set<String> callerKeys = ApiSessionManager.candidateAccountKeys(session.email(), session.staffId(), session.userId());
+        if (msg.getSenderId() == null || !callerKeys.contains(ApiSessionManager.normalizeAccountKey(msg.getSenderId()))) {
+            return forbiddenResponse("Chỉ người gửi mới có quyền chỉnh sửa tin nhắn này.");
+        }
+        if (msg.isRecalled()) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Không thể chỉnh sửa tin nhắn đã thu hồi."));
+        }
+        String newContent = body.get("content") != null ? String.valueOf(body.get("content")).trim() : "";
+        if (newContent.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Nội dung tin nhắn không được để trống."));
+        }
+        var moderation = getMessageModerationService().evaluateOutgoingMessage(newContent, session.role(), conversationId);
+        if (!moderation.allowed()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "FAILED",
+                    "code", moderation.code(),
+                    "error", moderation.message(),
+                    "matchedTerms", moderation.matchedTerms(),
+                    "politeSuggestion", moderation.politeSuggestion()
+            ));
+        }
+        msg.setContent(moderation.processedContent());
+        msg.setEdited(true);
+        msg.setEditedAt(Instant.now());
+        MessageDocument saved = messageRepository.save(msg);
+        refreshConversationLastSnippet(conversationId);
+        tcpSocketServer.broadcastMessageUpdated(saved);
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "message", saved));
+    }
+
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/recall")
+    public ResponseEntity<Map<String, Object>> recallMessage(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId,
+            @PathVariable String messageId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền truy cập cuộc hội thoại này.");
+        }
+        Optional<MessageDocument> origOpt = messageRepository.findById(messageId)
+                .filter(m -> conversationId.equals(m.getConversationId()));
+        if (origOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Không tìm thấy tin nhắn."));
+        }
+        ConversationDocument conv = conversationRepository.findById(conversationId).orElse(null);
+        MessageDocument msg = origOpt.get();
+        if (!canModerateMessage(conv, session, msg)) {
+            return forbiddenResponse("Bạn không có quyền thu hồi tin nhắn này.");
+        }
+        msg.setRecalled(true);
+        msg.setRecalledBy(session.preferredDisplayName());
+        msg.setContent("Tin nhắn đã được thu hồi");
+        msg.setAttachment(null);
+        msg.setPinned(false);
+        MessageDocument saved = messageRepository.save(msg);
+        if (conv != null && messageId.equals(conv.getPinnedMessageId())) {
+            conv.setPinnedMessageId(null);
+            conv.setUpdatedAt(Instant.now());
+            conversationRepository.save(conv);
+            tcpSocketServer.broadcastGroupCreatedOrUpdated(conv, session.preferredDisplayName());
+        }
+        refreshConversationLastSnippet(conversationId);
+        tcpSocketServer.broadcastMessageUpdated(saved);
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "message", saved));
+    }
+
+    @DeleteMapping("/conversations/{conversationId}/messages/{messageId}")
+    public ResponseEntity<Map<String, Object>> deleteSingleMessage(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId,
+            @PathVariable String messageId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền truy cập cuộc hội thoại này.");
+        }
+        Optional<MessageDocument> origOpt = messageRepository.findById(messageId)
+                .filter(m -> conversationId.equals(m.getConversationId()));
+        if (origOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Không tìm thấy tin nhắn."));
+        }
+        ConversationDocument conv = conversationRepository.findById(conversationId).orElse(null);
+        if (!canModerateMessage(conv, session, origOpt.get())) {
+            return forbiddenResponse("Bạn không có quyền xóa tin nhắn này.");
+        }
+        messageRepository.deleteById(messageId);
+        if (conv != null && messageId.equals(conv.getPinnedMessageId())) {
+            conv.setPinnedMessageId(null);
+            conv.setUpdatedAt(Instant.now());
+            conversationRepository.save(conv);
+            tcpSocketServer.broadcastGroupCreatedOrUpdated(conv, session.preferredDisplayName());
+        }
+        refreshConversationLastSnippet(conversationId);
+        tcpSocketServer.broadcastMessageDeleted(conversationId, messageId);
+        return ResponseEntity.ok(Map.of("status", "SUCCESS", "deletedMessageId", messageId));
+    }
+
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/pin")
+    public ResponseEntity<Map<String, Object>> pinMessage(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId,
+            @PathVariable String messageId,
+            @RequestBody(required = false) Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) return unauthorizedResponse();
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền truy cập cuộc hội thoại này.");
+        }
+        ConversationDocument conv = conversationRepository.findById(conversationId).orElse(null);
+        if (conv != null && conv.isGroup() && conv.isOnlyAdminsCanEditInfo() && !isSessionGroupAdminOrOwner(conv, session)) {
+            return forbiddenGroupCodeResponse("GROUP_ADMINS_ONLY", "Chỉ Trưởng nhóm hoặc Phó nhóm mới có quyền ghim tin nhắn.");
+        }
+        Optional<MessageDocument> origOpt = messageRepository.findById(messageId)
+                .filter(m -> conversationId.equals(m.getConversationId()));
+        if (origOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("status", "FAILED", "error", "Không tìm thấy tin nhắn."));
+        }
+        MessageDocument msg = origOpt.get();
+        boolean pinned = body == null || !body.containsKey("pinned") || Boolean.parseBoolean(String.valueOf(body.get("pinned")));
+        if (pinned && msg.isRecalled()) {
+            return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Không thể ghim tin nhắn đã thu hồi."));
+        }
+        msg.setPinned(pinned);
+        MessageDocument saved = messageRepository.save(msg);
+        if (conv != null) {
+            if (pinned) {
+                conv.setPinnedMessageId(messageId);
+            } else if (messageId.equals(conv.getPinnedMessageId())) {
+                conv.setPinnedMessageId(null);
+            }
+            conv.setUpdatedAt(Instant.now());
+            ConversationDocument savedConv = conversationRepository.save(conv);
+            if (savedConv != null) conv = savedConv;
+            tcpSocketServer.broadcastGroupCreatedOrUpdated(conv, session.preferredDisplayName());
+        }
+        tcpSocketServer.broadcastMessageUpdated(saved);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "SUCCESS");
+        out.put("pinned", pinned);
+        out.put("message", saved);
+        if (conv != null) out.put("group", conv);
+        return ResponseEntity.ok(out);
+    }
+
+    private void refreshConversationLastSnippet(String conversationId) {
+        conversationRepository.findById(conversationId).ifPresent(conv -> {
+            List<MessageDocument> latest = messageRepository.findByConversationIdOrderByTimestampDesc(conversationId, 1);
+            if (latest.isEmpty()) {
+                conv.setLastMessageSnippet("");
+            } else {
+                MessageDocument last = latest.get(0);
+                String snip = last.isRecalled()
+                        ? "Tin nhắn đã được thu hồi"
+                        : (last.getContent() != null && !last.getContent().isBlank()
+                            ? last.getContent().trim()
+                            : (last.getAttachment() != null ? "[Tệp: " + last.getAttachment().getFileName() + "]" : ""));
+                if (snip.length() > 60) snip = snip.substring(0, 57) + "...";
+                conv.setLastMessageSnippet(snip);
+                if (last.getTimestamp() != null) conv.setLastMessageAt(last.getTimestamp());
+            }
+            conv.setUpdatedAt(Instant.now());
+            conversationRepository.save(conv);
+        });
+    }
+
+    @PostMapping("/conversations/{conversationId}/read")
+    public ResponseEntity<Map<String, Object>> markConversationRead(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (!canAccessConversationWithGroupCheck(sessionOpt.get(), conversationId)) {
+            return forbiddenResponse("Bạn không có quyền đánh dấu đã đọc hội thoại này.");
+        }
+        try {
+            conversationRepository.resetUnreadCount(conversationId);
+        } catch (Exception ignored) {
+        }
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "conversationId", conversationId
+        ));
+    }
+
+    @DeleteMapping("/conversations/{conversationId}/messages")
+    public ResponseEntity<Map<String, Object>> clearConversationMessages(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String conversationId) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (!canAccessConversationWithGroupCheck(sessionOpt.get(), conversationId)) {
+            return forbiddenResponse("Bạn không có quyền xóa lịch sử hội thoại này.");
+        }
+        messageRepository.deleteByConversationId(conversationId);
+        conversationRepository.findById(conversationId).ifPresent(conv -> {
+            conv.setLastMessageSnippet("");
+            conv.setUnreadCount(0);
+            conv.setUpdatedAt(Instant.now());
+            conversationRepository.save(conv);
+        });
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "conversationId", conversationId,
+                "message", "Đã xóa toàn bộ lịch sử tin nhắn trong hội thoại."
+        ));
     }
 
     /**
@@ -531,7 +1879,7 @@ public class PulseDeskApiController {
         if (sessionOpt.isEmpty()) {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
-        if (!ApiSessionManager.canAccessConversation(sessionOpt.get(), conversationId)) {
+        if (!canAccessConversationWithGroupCheck(sessionOpt.get(), conversationId)) {
             return CompletableFuture.completedFuture(
                     forbiddenResponse("Bạn không có quyền xem lịch sử cuộc hội thoại này.")
             );
@@ -555,10 +1903,16 @@ public class PulseDeskApiController {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
-        if (!ApiSessionManager.canAccessConversation(session, conversationId)) {
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
             return CompletableFuture.completedFuture(
                     forbiddenResponse("Bạn không có quyền gửi tin nhắn vào cuộc hội thoại này.")
             );
+        }
+        Optional<ConversationDocument> targetConvOpt = conversationRepository.findById(conversationId);
+        ConversationDocument targetConv = (targetConvOpt != null && targetConvOpt.isPresent()) ? targetConvOpt.get() : null;
+        ResponseEntity<Map<String, Object>> sendPermErr = enforceGroupCanSend(targetConv, session);
+        if (sendPermErr != null) {
+            return CompletableFuture.completedFuture(sendPermErr);
         }
 
         boolean isCustomer = session.role() == UserRole.CUSTOMER;
@@ -640,13 +1994,31 @@ public class PulseDeskApiController {
             );
         }
 
-        return databaseService.saveIncomingMessageAsync(
-                preferredId, conversationId, senderId, senderName, senderType, moderatedContent, attachment
-        ).<ResponseEntity<?>>handle((msg, ex) -> {
+        String replyToMessageId = body.get("replyToMessageId") != null ? String.valueOf(body.get("replyToMessageId")).trim() : null;
+        String replyToSenderName = body.get("replyToSenderName") != null ? String.valueOf(body.get("replyToSenderName")).trim() : null;
+        String replyToSnippet = body.get("replyToSnippet") != null ? String.valueOf(body.get("replyToSnippet")).trim() : null;
+        boolean forwarded = Boolean.parseBoolean(String.valueOf(body.getOrDefault("forwarded", "false")));
+        String forwardedFromName = body.get("forwardedFromName") != null ? String.valueOf(body.get("forwardedFromName")).trim() : null;
+
+        boolean hasRichMeta = (replyToMessageId != null && !replyToMessageId.isBlank()) || forwarded;
+        CompletableFuture<MessageDocument> saveFuture = hasRichMeta
+                ? databaseService.saveIncomingMessageAsync(
+                        preferredId, conversationId, senderId, senderName, senderType, moderatedContent, attachment,
+                        replyToMessageId, replyToSenderName, replyToSnippet, forwarded, forwardedFromName)
+                : databaseService.saveIncomingMessageAsync(
+                        preferredId, conversationId, senderId, senderName, senderType, moderatedContent, attachment);
+
+        return saveFuture.<ResponseEntity<?>>handle((msg, ex) -> {
             if (ex != null || msg == null) {
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
             }
             tcpSocketServer.broadcastChatMessageFromHttp(msg);
+            if (orgKnowledgeService != null && !moderatedContent.isBlank() && moderatedContent.trim().length() >= 6) {
+                orgKnowledgeService.autoLearnFromConversationAsync(
+                        conversationId, senderId, senderName, session.role().name()
+                );
+            }
+            tcpSocketServer.triggerSharedAiMentionIfNeeded(conversationId, msg);
             if (isCustomer && SupportShiftAndLockService.isSupportConversation(conversationId) && !moderatedContent.isBlank()) {
                 CompletableFuture.runAsync(() -> {
                     try {
@@ -674,7 +2046,7 @@ public class PulseDeskApiController {
         if (sessionOpt.isEmpty()) {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
-        boolean allowInternal = isStaffOrAdmin(sessionOpt.get());
+        boolean allowInternal = true;
         return databaseService.searchKnowledgeBaseAsync(q, limit)
                 .<ResponseEntity<?>>handle((list, ex) -> {
                     if (ex != null) {
@@ -712,7 +2084,8 @@ public class PulseDeskApiController {
         }
 
         return CompletableFuture.supplyAsync(() -> {
-            var ragResponse = secureAiRagEngine.processSecureRagQuery(question, role, userId, chatHistory, mode);
+            // Mọi người dùng đã đăng nhập đều kế thừa chung kho tri thức tổ chức đã duyệt
+            var ragResponse = secureAiRagEngine.processSecureRagQuery(question, "STAFF", userId, chatHistory, mode);
             Map<String, Object> result = new HashMap<>();
             result.put("status", "SUCCESS");
             result.put("answer", ragResponse.answer());
@@ -744,34 +2117,326 @@ public class PulseDeskApiController {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
-        if (!isStaffOrAdmin(session)) {
-            return CompletableFuture.completedFuture(
-                    forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được dùng AI Copilot nội bộ.")
-            );
-        }
         String customerMessage = String.valueOf(request.getOrDefault("customerMessage", "")).trim();
         String ticketTopic = String.valueOf(request.getOrDefault("ticketTopic", "CSKH")).trim();
-        String role = session.role().name();
+        String conversationId = String.valueOf(request.getOrDefault("conversationId", "")).trim();
+        String reqConvTitle = String.valueOf(request.getOrDefault("conversationTitle", "")).trim();
+        String reqConvType = String.valueOf(request.getOrDefault("conversationType", "")).trim().toUpperCase(Locale.ROOT);
+        String reqMemberNickname = String.valueOf(request.getOrDefault("memberNickname", "")).trim();
+        List<String> reqRecentMessages = extractStringList(request.get("recentMessages"));
         String userId = session.preferredSenderId();
-        String queryText = customerMessage.isBlank() ? ticketTopic : customerMessage;
 
-        if (queryText.isBlank()) {
+        if (!conversationId.isBlank() && !canAccessConversationWithGroupCheck(session, conversationId)) {
             return CompletableFuture.completedFuture(
-                    ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Thiếu nội dung để gợi ý."))
+                    forbiddenResponse("Bạn không có quyền truy cập cuộc hội thoại này.")
             );
         }
 
+        final String fallbackCustomerMessage = customerMessage;
         return CompletableFuture.supplyAsync(() -> {
-            var rag = secureAiRagEngine.processSecureRagQuery(queryText, role, userId, List.of(), "COPILOT");
+            String convType = !reqConvType.isBlank()
+                    ? reqConvType
+                    : (SupportShiftAndLockService.isSupportConversation(conversationId)
+                    ? "SUPPORT"
+                    : ((conversationId.startsWith("grp_") || conversationId.startsWith("group_")) ? "GROUP" : "DM"));
+            String convTitle = reqConvTitle;
+            String memberNickname = reqMemberNickname;
+            Map<String, String> nicknames = Map.of();
+
+            if (!conversationId.isBlank()) {
+                try {
+                    Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
+                    if (convOpt != null && convOpt.isPresent()) {
+                        ConversationDocument conv = convOpt.get();
+                        if (convTitle.isBlank() && conv.getCustomerName() != null) {
+                            convTitle = conv.getCustomerName().trim();
+                        }
+                        if (conv.isGroup()) {
+                            convType = "GROUP";
+                        }
+                        if (conv.getMemberNicknames() != null && !conv.getMemberNicknames().isEmpty()) {
+                            nicknames = conv.getMemberNicknames();
+                            if (memberNickname.isBlank()) {
+                                Set<String> myKeys = ApiSessionManager.candidateAccountKeys(
+                                        session.email(), session.staffId(), session.userId());
+                                for (Map.Entry<String, String> e : nicknames.entrySet()) {
+                                    if (myKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey()))
+                                            && e.getValue() != null && !e.getValue().isBlank()) {
+                                        memberNickname = e.getValue().trim();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            List<String> recentLines = new ArrayList<>();
+            List<String> ownRecentMessages = new ArrayList<>();
+            boolean lastSpeakerIsMe = false;
+            String latestSpeakerName = "";
+            String latestMessageText = fallbackCustomerMessage;
+
+            if (!conversationId.isBlank()) {
+                try {
+                    List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
+                            .get(3, TimeUnit.SECONDS);
+                    if (msgs != null && !msgs.isEmpty()) {
+                        List<MessageDocument> valid = msgs.stream()
+                                .filter(m -> m != null
+                                        && m.getSenderType() != SenderType.SYSTEM
+                                        && m.getContent() != null
+                                        && !m.getContent().isBlank())
+                                .toList();
+                        int start = Math.max(0, valid.size() - 14);
+                        for (int i = start; i < valid.size(); i++) {
+                            MessageDocument m = valid.get(i);
+                            boolean mine = m.getSenderType() != SenderType.AI_ASSISTANT
+                                    && isMemberMatchingSession(session, m.getSenderId());
+                            String label = resolveNicknameLabel(m.getSenderId(), m.getSenderName(), nicknames);
+                            if (mine) {
+                                String myTag = !memberNickname.isBlank() ? memberNickname : session.preferredDisplayName();
+                                recentLines.add("[BẠN - " + myTag + "]: " + m.getContent().trim());
+                                ownRecentMessages.add(m.getContent().trim());
+                            } else {
+                                recentLines.add("[" + label + "]: " + m.getContent().trim());
+                            }
+                        }
+                        if (!valid.isEmpty()) {
+                            MessageDocument last = valid.get(valid.size() - 1);
+                            lastSpeakerIsMe = last.getSenderType() != SenderType.AI_ASSISTANT
+                                    && isMemberMatchingSession(session, last.getSenderId());
+                            latestSpeakerName = resolveNicknameLabel(last.getSenderId(), last.getSenderName(), nicknames);
+                            latestMessageText = last.getContent().trim();
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (recentLines.isEmpty() && !reqRecentMessages.isEmpty()) {
+                int start = Math.max(0, reqRecentMessages.size() - 14);
+                for (int i = start; i < reqRecentMessages.size(); i++) {
+                    String line = reqRecentMessages.get(i);
+                    if (line != null && !line.isBlank()) {
+                        recentLines.add(line.trim());
+                        if (line.trim().startsWith("[BẠN")) {
+                            String ownTxt = line.trim().replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                            if (!ownTxt.isBlank()) ownRecentMessages.add(ownTxt);
+                        }
+                    }
+                }
+                if (latestMessageText.isBlank() && !recentLines.isEmpty()) {
+                    String lastLine = recentLines.get(recentLines.size() - 1);
+                    lastSpeakerIsMe = lastLine.startsWith("[BẠN");
+                    latestMessageText = lastLine.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                }
+            }
+
+            String queryText = !latestMessageText.isBlank() ? latestMessageText : ticketTopic;
+            if (queryText.isBlank()) {
+                return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Thiếu nội dung để gợi ý."));
+            }
+
+            var contextual = secureAiRagEngine.generateContextualSuggestions(
+                    conversationId,
+                    convTitle,
+                    convType,
+                    session.role().name(),
+                    session.preferredDisplayName(),
+                    memberNickname,
+                    userId,
+                    recentLines,
+                    ownRecentMessages,
+                    lastSpeakerIsMe,
+                    latestSpeakerName,
+                    queryText
+            );
+            if (contextual != null) {
+                List<Map<String, Object>> sugList = new ArrayList<>();
+                for (var opt : contextual.suggestions()) {
+                    sugList.add(Map.of(
+                            "text", opt.text(),
+                            "sourceLabel", opt.sourceLabel() == null ? "Theo vai trò & thói quen" : opt.sourceLabel(),
+                            "confidence", opt.confidence()
+                    ));
+                }
+                Map<String, Object> res = new HashMap<>();
+                res.put("status", "SUCCESS");
+                res.put("suggestion", contextual.primarySuggestion());
+                res.put("suggestions", sugList);
+                res.put("confidenceScore", contextual.confidenceScore());
+                res.put("routingDecision", contextual.routingDecision());
+                res.put("citations", contextual.citations());
+                res.put("inheritedSourceCount", contextual.inheritedSourceCount());
+                res.put("queryLogId", contextual.queryLogId() != null ? contextual.queryLogId() : "");
+                return ResponseEntity.ok(res);
+            }
+
+            // Mock-safe fallback for unit tests that only stub processSecureRagQuery
+            var rag = secureAiRagEngine.processSecureRagQuery(queryText, "STAFF", userId, List.of(), "COPILOT");
+            List<Map<String, Object>> suggestions = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            if (rag.answer() != null && !rag.answer().isBlank()) {
+                String primary = rag.answer().trim();
+                String primarySource = rag.citations() != null && !rag.citations().isEmpty()
+                        ? ("INHERITED_MEMORY".equalsIgnoreCase(rag.citations().get(0).sourceType())
+                        ? "Trí nhớ AI • " + rag.citations().get(0).contributorName()
+                        : "Tài liệu chính thức • " + rag.citations().get(0).title())
+                        : "AI Copilot";
+                suggestions.add(Map.of(
+                        "text", primary,
+                        "sourceLabel", primarySource,
+                        "confidence", rag.confidenceScore()
+                ));
+                seen.add(VietnameseSemanticScorer.normalizeVietnamese(primary));
+            }
+            if (orgKnowledgeService != null && suggestions.size() < 3) {
+                try {
+                    var matchedMems = orgKnowledgeService.searchInheritedMemories(queryText, List.of(), true, 3);
+                    for (var sm : matchedMems) {
+                        if (suggestions.size() >= 3) break;
+                        String ans = sm.memory().getVerifiedAnswer() != null ? sm.memory().getVerifiedAnswer().trim() : "";
+                        String key = VietnameseSemanticScorer.normalizeVietnamese(ans);
+                        if (!ans.isBlank() && seen.add(key)) {
+                            suggestions.add(Map.of(
+                                    "text", ans,
+                                    "sourceLabel", "Trí nhớ AI • " + sm.memory().getContributorName(),
+                                    "confidence", Math.round(sm.score() * 1000.0) / 1000.0
+                            ));
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
             Map<String, Object> res = new HashMap<>();
             res.put("status", "SUCCESS");
             res.put("suggestion", rag.answer());
+            res.put("suggestions", suggestions);
             res.put("confidenceScore", rag.confidenceScore());
             res.put("routingDecision", rag.routingDecision());
             res.put("citations", rag.citations());
             res.put("inheritedSourceCount", rag.inheritedSourceCount());
             res.put("queryLogId", rag.queryLogId() != null ? rag.queryLogId() : "");
             return ResponseEntity.ok(res);
+        });
+    }
+
+    private static String resolveNicknameLabel(String senderId, String senderName, Map<String, String> nicknames) {
+        if (nicknames != null && !nicknames.isEmpty() && senderId != null && !senderId.isBlank()) {
+            String key = ApiSessionManager.normalizeAccountKey(senderId);
+            for (Map.Entry<String, String> e : nicknames.entrySet()) {
+                if (key.equals(ApiSessionManager.normalizeAccountKey(e.getKey()))
+                        && e.getValue() != null && !e.getValue().isBlank()) {
+                    return e.getValue().trim();
+                }
+            }
+        }
+        if (senderName != null && !senderName.isBlank()) return senderName.trim();
+        if (senderId != null && !senderId.isBlank()) return senderId.trim();
+        return "Thành viên";
+    }
+
+    /**
+     * 7b-2. Chatbox Trợ lý AI tích hợp trực tiếp trong từng đoạn chat
+     */
+    @PostMapping("/ai/chat-assist")
+    public CompletableFuture<ResponseEntity<Map<String, Object>>> askInChatAssistant(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> request) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return CompletableFuture.completedFuture(unauthorizedResponse());
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        String prompt = String.valueOf(request.getOrDefault("prompt", "")).trim();
+        if (prompt.isBlank()) {
+            return CompletableFuture.completedFuture(
+                    ResponseEntity.badRequest().body(Map.of(
+                            "status", "FAILED",
+                            "error", "Vui lòng nhập yêu cầu cho Trợ lý AI."
+                    ))
+            );
+        }
+        String conversationId = String.valueOf(request.getOrDefault("conversationId", "")).trim();
+        String conversationTitle = String.valueOf(request.getOrDefault("conversationTitle", "")).trim();
+        List<Map<String, String>> history = extractHistoryList(request.get("history"));
+        List<String> reqRecentMessages = extractStringList(request.get("recentMessages"));
+
+        if (!conversationId.isBlank() && !canAccessConversationWithGroupCheck(session, conversationId)) {
+            return CompletableFuture.completedFuture(
+                    forbiddenResponse("Bạn không có quyền truy cập cuộc hội thoại này.")
+            );
+        }
+
+        String userId = session.preferredSenderId();
+        return CompletableFuture.supplyAsync(() -> {
+            List<String> recentLines = new ArrayList<>();
+            String callerNickname = "";
+            if (!conversationId.isBlank()) {
+                Map<String, String> nicknames = Map.of();
+                try {
+                    Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
+                    if (convOpt != null && convOpt.isPresent() && convOpt.get().getMemberNicknames() != null) {
+                        nicknames = convOpt.get().getMemberNicknames();
+                        Set<String> myKeys = ApiSessionManager.candidateAccountKeys(
+                                session.email(), session.staffId(), session.userId());
+                        for (Map.Entry<String, String> e : nicknames.entrySet()) {
+                            if (myKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey()))
+                                    && e.getValue() != null && !e.getValue().isBlank()) {
+                                callerNickname = e.getValue().trim();
+                                break;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                try {
+                    List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
+                            .get(3, TimeUnit.SECONDS);
+                    if (msgs != null && !msgs.isEmpty()) {
+                        int start = Math.max(0, msgs.size() - 16);
+                        for (int i = start; i < msgs.size(); i++) {
+                            MessageDocument m = msgs.get(i);
+                            if (m == null || m.getContent() == null || m.getContent().isBlank()) continue;
+                            String sender = resolveNicknameLabel(m.getSenderId(), m.getSenderName(), nicknames);
+                            recentLines.add("[" + sender + "]: " + m.getContent().trim());
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (recentLines.isEmpty() && !reqRecentMessages.isEmpty()) {
+                int start = Math.max(0, reqRecentMessages.size() - 16);
+                for (int i = start; i < reqRecentMessages.size(); i++) {
+                    String l = reqRecentMessages.get(i);
+                    if (l != null && !l.isBlank()) recentLines.add(l.trim());
+                }
+            }
+
+            String effectivePrompt = prompt;
+            if (callerNickname != null && !callerNickname.isBlank()) {
+                effectivePrompt = "(Người hỏi: " + session.preferredDisplayName()
+                        + ", biệt danh nhóm: " + callerNickname
+                        + ", vai trò: " + session.role().name() + ")\n" + prompt;
+            }
+
+            var rag = secureAiRagEngine.processInChatAssistantQuery(
+                    effectivePrompt, conversationTitle, recentLines, "STAFF", userId, history
+            );
+            Map<String, Object> result = new HashMap<>();
+            result.put("status", "SUCCESS");
+            result.put("answer", rag.answer());
+            result.put("citations", rag.citations());
+            result.put("confidenceScore", rag.confidenceScore());
+            result.put("routingDecision", rag.routingDecision());
+            result.put("isSecurityBlocked", rag.isSecurityBlocked());
+            result.put("queryLogId", rag.queryLogId() != null ? rag.queryLogId() : "");
+            result.put("inheritedSourceCount", rag.inheritedSourceCount());
+            result.put("timestamp", System.currentTimeMillis());
+            return ResponseEntity.ok(result);
         });
     }
 
@@ -823,11 +2488,6 @@ public class PulseDeskApiController {
         if (sessionOpt.isEmpty()) {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
-        if (!isStaffOrAdmin(sessionOpt.get())) {
-            return CompletableFuture.completedFuture(
-                    forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được dùng tính năng viết lại lịch sự.")
-            );
-        }
         String text = String.valueOf(body.getOrDefault("text", "")).trim();
         if (text.isBlank()) {
             return CompletableFuture.completedFuture(
@@ -869,8 +2529,8 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
         }
-        boolean allowInternal = isStaffOrAdmin(sessionOpt.get());
-        String effectiveStatus = allowInternal ? status : "APPROVED";
+        boolean allowInternal = true;
+        String effectiveStatus = status;
         List<Map<String, Object>> items = orgKnowledgeService.listMemories(effectiveStatus, allowInternal).stream()
                 .map(this::toMemoryMap)
                 .toList();
@@ -889,9 +2549,6 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
-        if (!isStaffOrAdmin(session)) {
-            return forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được đóng góp tri thức tổ chức!");
-        }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
                     "status", "FAILED",
@@ -937,9 +2594,9 @@ public class PulseDeskApiController {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
-        if (!isStaffOrAdmin(session)) {
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
             return CompletableFuture.completedFuture(
-                    forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được chắt lọc tri thức hội thoại!")
+                    forbiddenResponse("Bạn không có quyền truy cập cuộc hội thoại này.")
             );
         }
         if (orgKnowledgeService == null) {
@@ -974,9 +2631,6 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
         }
-        if (session.role() != UserRole.ADMIN) {
-            return forbiddenResponse("Chỉ Quản trị viên (Admin) mới có quyền duyệt hoặc thay đổi phiên bản tri thức công ty!");
-        }
 
         String action = String.valueOf(body.getOrDefault("action", "APPROVE")).trim();
         String reviewerName = session.preferredDisplayName();
@@ -1010,9 +2664,6 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
         }
-        if (session.role() != UserRole.ADMIN) {
-            return forbiddenResponse("Chỉ Quản trị viên (Admin) mới được nạp tài liệu chính thức!");
-        }
         String title = String.valueOf(body.getOrDefault("title", "")).trim();
         String category = String.valueOf(body.getOrDefault("category", "Quy chuẩn SME")).trim();
         String content = String.valueOf(body.getOrDefault("content", "")).trim();
@@ -1040,9 +2691,6 @@ public class PulseDeskApiController {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
-        }
-        if (!isStaffOrAdmin(sessionOpt.get())) {
-            return forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được xem thống kê tri thức tổ chức.");
         }
         var snapshot = orgKnowledgeService.getAnalyticsSnapshot();
         Map<String, Object> res = new HashMap<>();
@@ -1072,9 +2720,6 @@ public class PulseDeskApiController {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
-        }
-        if (!isStaffOrAdmin(sessionOpt.get())) {
-            return forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được dùng tính năng AI chuẩn hóa tri thức.");
         }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
@@ -1118,11 +2763,6 @@ public class PulseDeskApiController {
         if (sessionOpt.isEmpty()) {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
-        if (!isStaffOrAdmin(sessionOpt.get())) {
-            return CompletableFuture.completedFuture(
-                    forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được thử nghiệm bộ não AI nội bộ.")
-            );
-        }
         if (orgKnowledgeService == null) {
             return CompletableFuture.completedFuture(
                     ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"))
@@ -1161,7 +2801,7 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
         }
-        boolean allowInternal = isStaffOrAdmin(sessionOpt.get());
+        boolean allowInternal = true;
         List<Map<String, Object>> items = orgKnowledgeService.listOfficialDocs(allowInternal).stream()
                 .map(this::toOfficialDocMap)
                 .toList();
@@ -1175,9 +2815,6 @@ public class PulseDeskApiController {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
-        }
-        if (sessionOpt.get().role() != UserRole.ADMIN) {
-            return forbiddenResponse("Chỉ Quản trị viên (Admin) mới có quyền xóa tài liệu chính thức!");
         }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
@@ -1459,9 +3096,7 @@ public class PulseDeskApiController {
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
         }
-        if (!isStaffOrAdmin(sessionOpt.get())) {
-            return forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được xem mục Spam.");
-        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
         try {
             List<ConversationDocument> allConvs = conversationRepository.findAll();
             getSpamDetectionService().hydrateFromConversations(allConvs);
@@ -1469,6 +3104,7 @@ public class PulseDeskApiController {
             // Fallback dùng bộ nhớ trong trường hợp SQLite chưa sẵn sàng
         }
         List<Map<String, Object>> items = getSpamDetectionService().getAllSpamRecords().stream()
+                .filter(r -> canAccessConversationWithGroupCheck(session, r.conversationId()))
                 .map(SpamDetectionService.SpamRecord::toMap)
                 .toList();
         return ResponseEntity.ok(Map.of(
@@ -1488,8 +3124,8 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
-        if (!isStaffOrAdmin(session)) {
-            return forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được chuyển hội thoại vào mục Spam.");
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền truy cập hội thoại này.");
         }
         String reason = body != null ? body.getOrDefault("reason", "").trim() : "";
         var record = getSpamDetectionService().markConversationSpam(
@@ -1511,8 +3147,8 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
-        if (!isStaffOrAdmin(session)) {
-            return forbiddenResponse("Chỉ Nhân viên CSKH hoặc Quản trị viên mới được khôi phục hội thoại khỏi mục Spam.");
+        if (!canAccessConversationWithGroupCheck(session, conversationId)) {
+            return forbiddenResponse("Bạn không có quyền truy cập hội thoại này.");
         }
         var record = getSpamDetectionService().unmarkConversationSpam(
                 conversationId, session.preferredDisplayName());
@@ -1560,6 +3196,26 @@ public class PulseDeskApiController {
         return ResponseEntity.ok(Map.of(
                 "status", "SUCCESS",
                 "draft", draft.toMap()
+        ));
+    }
+
+    @GetMapping("/invoices/my")
+    public ResponseEntity<Map<String, Object>> listMyInvoices(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        List<Map<String, Object>> items = getInvoiceWorkflowService().listRequests(null, "ALL").stream()
+                .filter(r -> r.conversationId() != null && !r.conversationId().isBlank()
+                        && ApiSessionManager.canAccessConversation(session, r.conversationId()))
+                .map(InvoiceWorkflowService.InvoiceRequestRecord::toMap)
+                .toList();
+        return ResponseEntity.ok(Map.of(
+                "status", "SUCCESS",
+                "count", items.size(),
+                "items", items
         ));
     }
 

@@ -3,6 +3,7 @@ package com.pulsedesk.client.ui;
 import com.pulsedesk.client.model.AiAnswerDto;
 import com.pulsedesk.client.model.UserSession;
 import com.pulsedesk.client.service.PulseApiClient;
+import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -11,14 +12,17 @@ import javafx.scene.layout.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
- * Màn hình Trợ lý AI 24/7: hỏi đáp trực tiếp kèm trích dẫn nguồn, độ tin cậy và nút đánh giá Hữu ích / Chưa hữu ích.
+ * Màn hình Trợ lý AI 24/7: hỏi đáp trực tiếp kèm trích dẫn nguồn, độ tin cậy,
+ * nút đánh giá Hữu ích / Chưa hữu ích và nút chuyển tiếp ngữ cảnh sang CSKH.
  */
 public class AiAssistantView extends BorderPane {
 
     private final UserSession session;
     private final PulseApiClient apiClient;
+    private final Consumer<String> onHandoffToSupport;
     private final List<String[]> history = new ArrayList<>();
 
     private final VBox feed = new VBox(12);
@@ -27,30 +31,39 @@ public class AiAssistantView extends BorderPane {
     private final Button askBtn = new Button("Gửi câu hỏi");
 
     public AiAssistantView(UserSession session, PulseApiClient apiClient) {
+        this(session, apiClient, null);
+    }
+
+    public AiAssistantView(UserSession session, PulseApiClient apiClient, Consumer<String> onHandoffToSupport) {
         this.session = session;
         this.apiClient = apiClient;
-        setStyle("-fx-background-color: #F4F7FB;");
+        this.onHandoffToSupport = onHandoffToSupport;
+        setStyle("-fx-background-color: transparent;");
 
-        VBox header = new VBox(3);
-        header.getStyleClass().add("topbar");
-        header.setPadding(new Insets(14, 18, 12, 18));
+        HBox header = new HBox(12);
+        header.getStyleClass().add("glass-header");
+        header.setAlignment(Pos.CENTER_LEFT);
+        header.setPadding(new Insets(12, 18, 12, 18));
+        VBox titles = new VBox(2);
         Label title = new Label("Trợ lý AI 24/7");
         title.getStyleClass().add("title-md");
         Label sub = new Label("Giải đáp chính sách bảo hành, thanh toán, hóa đơn và quy trình nội bộ kèm trích dẫn rõ ràng.");
         sub.getStyleClass().add("muted");
-        header.getChildren().addAll(title, sub);
+        titles.getChildren().addAll(title, sub);
+        header.getChildren().addAll(UiKit.createAvatar("AI", 38, true, true), titles);
         setTop(header);
 
         feed.setPadding(new Insets(18));
         feed.setFillWidth(true);
         scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         setCenter(scroll);
 
         addBotBubble(new AiAnswerDto(true,
                 "Xin chào " + session.bestDisplayName() + "! Tôi có thể hỗ trợ tra cứu chính sách, quy trình bảo hành, giao nhận hoặc hóa đơn điện tử. Bạn cần hỏi gì hôm nay?",
-                List.of(), 0.0, "", "", false, false, 0));
+                List.of(), 0.0, "", "", false, false, 0), "");
 
-        HBox quickRow = new HBox(8,
+        FlowPane quickRow = new FlowPane(8, 6,
                 quickChip("Chính sách bảo hành 1 đổi 1?"),
                 quickChip("Quy trình hoàn tiền khi trừ tiền 2 lần?"),
                 quickChip("Cách yêu cầu xuất hóa đơn VAT bản mềm?")
@@ -58,17 +71,23 @@ public class AiAssistantView extends BorderPane {
         quickRow.setPadding(new Insets(0, 18, 8, 18));
 
         input.setPromptText("Nhập câu hỏi cho Trợ lý AI...");
+        input.getStyleClass().add("zalo-composer-input");
+        VietnameseTelexIme.install(input);
         HBox.setHgrow(input, Priority.ALWAYS);
         input.setOnAction(e -> submitQuestion());
-        askBtn.getStyleClass().add("btn-primary");
+        askBtn.setGraphic(UiKit.iconBox(UiKit.ICON_SEND, 14, "#FFFFFF"));
+        askBtn.setContentDisplay(ContentDisplay.RIGHT);
+        askBtn.setGraphicTextGap(6);
+        askBtn.getStyleClass().add("btn-send-zalo");
+        UiKit.installTooltip(askBtn, "Gửi câu hỏi cho Trợ lý AI (Enter)");
         askBtn.setOnAction(e -> submitQuestion());
 
         HBox composer = new HBox(8, input, askBtn);
-        composer.setPadding(new Insets(10, 18, 14, 18));
-        composer.setStyle("-fx-background-color: #FFFFFF; -fx-border-color: #E2E8F0; -fx-border-width: 1 0 0 0;");
+        composer.setPadding(new Insets(8, 18, 12, 18));
 
-        VBox bottom = new VBox(quickRow, composer);
-        bottom.setStyle("-fx-background-color: #FFFFFF;");
+        VBox bottom = new VBox(6, quickRow, composer);
+        bottom.getStyleClass().add("glass-composer");
+        bottom.setPadding(new Insets(8, 0, 2, 0));
         setBottom(bottom);
     }
 
@@ -101,7 +120,7 @@ public class AiAssistantView extends BorderPane {
             Platform.runLater(() -> {
                 feed.getChildren().remove(thinking);
                 askBtn.setDisable(false);
-                addBotBubble(ans);
+                addBotBubble(ans, q);
                 if (ans.success() && ans.answer() != null && !ans.answer().isBlank()) {
                     history.add(new String[]{"model", ans.answer()});
                 }
@@ -121,7 +140,7 @@ public class AiAssistantView extends BorderPane {
         feed.getChildren().add(row);
     }
 
-    private void addBotBubble(AiAnswerDto ans) {
+    private void addBotBubble(AiAnswerDto ans, String originalQuestion) {
         VBox card = new VBox(8);
         card.getStyleClass().add("card");
         card.setPadding(new Insets(12, 14, 12, 14));
@@ -129,6 +148,7 @@ public class AiAssistantView extends BorderPane {
 
         Label body = new Label(ans.answer() == null || ans.answer().isBlank() ? "Chưa có câu trả lời phù hợp." : ans.answer());
         body.setWrapText(true);
+        body.setMinHeight(Region.USE_PREF_SIZE);
         body.setStyle("-fx-text-fill: #0F172A;");
         card.getChildren().add(body);
 
@@ -155,6 +175,27 @@ public class AiAssistantView extends BorderPane {
             card.getChildren().add(citBox);
         }
 
+        boolean canHandoff = onHandoffToSupport != null && originalQuestion != null && !originalQuestion.isBlank();
+        boolean lowConfidenceOrHandoff = ans.shouldHandoff() || !ans.success()
+                || (ans.confidence() > 0 && ans.confidence() < 0.65);
+
+        if (canHandoff && lowConfidenceOrHandoff) {
+            VBox handoffBox = new VBox(7);
+            handoffBox.getStyleClass().add("banner-warning");
+            Label hint = new Label("Độ tin cậy thấp hoặc cần hỗ trợ chuyên sâu từ nhân viên CSKH.");
+            hint.setWrapText(true);
+            hint.setStyle("-fx-font-weight: bold; -fx-text-fill: #92400E; -fx-font-size: 12px;");
+            Button handoffBtn = new Button("Gặp nhân viên tư vấn ngay");
+            handoffBtn.getStyleClass().add("btn-primary");
+            handoffBtn.setOnAction(e -> onHandoffToSupport.accept(
+                    "[Chuyển tiếp từ Trợ lý AI] Em cần tư vấn viên hỗ trợ thêm câu hỏi: \"" + originalQuestion + "\""
+            ));
+            handoffBox.getChildren().addAll(hint, handoffBtn);
+            card.getChildren().add(handoffBox);
+        }
+
+        HBox actionRow = new HBox(8);
+        actionRow.setAlignment(Pos.CENTER_LEFT);
         if (ans.queryLogId() != null && !ans.queryLogId().isBlank()) {
             Label fbStatus = new Label("");
             fbStatus.getStyleClass().add("caption");
@@ -164,9 +205,18 @@ public class AiAssistantView extends BorderPane {
             down.getStyleClass().add("btn-ghost");
             up.setOnAction(e -> sendFeedback(ans.queryLogId(), true, up, down, fbStatus));
             down.setOnAction(e -> sendFeedback(ans.queryLogId(), false, up, down, fbStatus));
-            HBox fbRow = new HBox(8, up, down, fbStatus);
-            fbRow.setAlignment(Pos.CENTER_LEFT);
-            card.getChildren().add(fbRow);
+            actionRow.getChildren().addAll(up, down, fbStatus);
+        }
+        if (canHandoff && !lowConfidenceOrHandoff) {
+            Button toAgentBtn = new Button("Chuyển sang CSKH");
+            toAgentBtn.getStyleClass().add("btn-ghost");
+            toAgentBtn.setOnAction(e -> onHandoffToSupport.accept(
+                    "[Chuyển tiếp từ Trợ lý AI] Em cần tư vấn viên hỗ trợ thêm câu hỏi: \"" + originalQuestion + "\""
+            ));
+            actionRow.getChildren().add(toAgentBtn);
+        }
+        if (!actionRow.getChildren().isEmpty()) {
+            card.getChildren().add(actionRow);
         }
 
         HBox row = new HBox(card);
