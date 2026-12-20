@@ -53,7 +53,17 @@ public class GeminiAiService {
     public record DistilledQa(String question, String answer, String category, List<String> tags) {}
 
     public boolean isConfigured() {
-        return apiKey != null && !apiKey.isBlank() && !apiKey.contains("YOUR_API_KEY");
+        if (apiKey == null) {
+            return false;
+        }
+        String trimmed = apiKey.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        return !lower.contains("your_api_key")
+                && !lower.contains("your-gemini-api-key")
+                && !(trimmed.startsWith("<") && trimmed.endsWith(">"));
     }
 
     /**

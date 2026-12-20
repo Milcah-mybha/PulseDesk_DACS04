@@ -13,7 +13,7 @@ def _build_pipeline() -> Pipeline:
             ("word", TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, lowercase=True)),
             ("char", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True, lowercase=True)),
         ])),
-        ("clf", LogisticRegression(max_iter=1000, alpha=0.25, class_weight="balanced", random_state=42)),
+        ("clf", LogisticRegression(max_iter=1000, C=4.0, class_weight="balanced", random_state=42)),
     ])
 
 

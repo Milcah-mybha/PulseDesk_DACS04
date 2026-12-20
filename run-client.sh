@@ -8,8 +8,21 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-if [[ -z "${JAVA_HOME:-}" && -d "/home/my/.jdks/jbr-17.0.14" ]]; then
-    export JAVA_HOME="/home/my/.jdks/jbr-17.0.14"
+is_java17() {
+    [[ -n "${1:-}" && -x "$1/bin/java" ]] && "$1/bin/java" -version 2>&1 | grep -q 'version "17\.'
+}
+if ! is_java17 "${JAVA_HOME:-}"; then
+    for candidate in \
+        "$HOME/.jdks/temurin-17" \
+        "$HOME/.jdks/jbr-17.0.14" \
+        "/home/my/.jdks/jbr-17.0.14" \
+        /usr/lib/jvm/java-17-* \
+        "$HOME"/.jdks/*17*; do
+        if is_java17 "$candidate"; then
+            export JAVA_HOME="$candidate"
+            break
+        fi
+    done
 fi
 
 export PULSEDESK_CLIENT_ONLY=true
