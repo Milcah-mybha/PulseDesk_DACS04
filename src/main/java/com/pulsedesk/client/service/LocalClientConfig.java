@@ -133,11 +133,16 @@ public class LocalClientConfig {
     }
 
     public synchronized void saveEndpoint(String host, int httpPort, int tcpPort, int udpPort, int filePort) {
+        saveEndpoint(host, httpPort, tcpPort, udpPort, filePort, 1099);
+    }
+
+    public synchronized void saveEndpoint(String host, int httpPort, int tcpPort, int udpPort, int filePort, int rmiPort) {
         props.setProperty("server.host", host);
         props.setProperty("server.httpPort", String.valueOf(httpPort));
         props.setProperty("server.tcpPort", String.valueOf(tcpPort));
         props.setProperty("server.udpPort", String.valueOf(udpPort));
         props.setProperty("server.filePort", String.valueOf(filePort));
+        props.setProperty("server.rmiPort", String.valueOf(rmiPort));
         save();
     }
 

@@ -26,6 +26,7 @@ application {
 }
 
 dependencies {
+    implementation project(':rmi-api')
     implementation 'org.json:json:20240303'
 
     testImplementation platform('org.springframework.boot:spring-boot-dependencies:3.2.5')
@@ -74,7 +75,7 @@ def commonJpackageArgs = { String type, String iconPath ->
         '--main-jar', mainJarFile,
         '--main-class', application.mainClass.get(),
         '--icon', file(iconPath).absolutePath,
-        '--add-modules', 'java.base,java.desktop,java.logging,java.net.http,java.scripting,java.xml,jdk.crypto.ec,jdk.unsupported,jdk.charsets',
+        '--add-modules', 'java.base,java.desktop,java.logging,java.net.http,java.rmi,java.scripting,java.xml,jdk.crypto.ec,jdk.unsupported,jdk.charsets',
         '--java-options', '-Dfile.encoding=UTF-8',
         '--java-options', '-Dprism.lcdtext=false',
         '--java-options', '-Dpulsedesk.packaged=true',

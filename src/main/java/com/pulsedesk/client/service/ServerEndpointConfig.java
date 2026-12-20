@@ -129,7 +129,8 @@ public final class ServerEndpointConfig {
                 int tcpPort = parsePortOrDefault(firstNonBlank(System.getProperty("pulsedesk.tcp.port"), System.getenv("PULSEDESK_TCP_PORT")), 8888);
                 int udpPort = parsePortOrDefault(firstNonBlank(System.getProperty("pulsedesk.udp.port"), System.getenv("PULSEDESK_UDP_PORT")), 8889);
                 int filePort = parsePortOrDefault(firstNonBlank(System.getProperty("pulsedesk.file.port"), System.getenv("PULSEDESK_FILE_PORT")), 8890);
-                applyEndpoint(nh.host(), httpPort, tcpPort, udpPort, filePort, "PulseDesk-Server", EndpointSource.ENV_OR_FILE, false);
+                int rmiPort = parsePortOrDefault(firstNonBlank(System.getProperty("pulsedesk.rmi.port"), System.getenv("PULSEDESK_RMI_PORT")), 1099);
+                applyEndpoint(nh.host(), httpPort, tcpPort, udpPort, filePort, rmiPort, "PulseDesk-Server", EndpointSource.ENV_OR_FILE, false);
                 return;
             }
         }
@@ -147,8 +148,9 @@ public final class ServerEndpointConfig {
                     int tcpPort = parsePortOrDefault(props.getProperty("server.tcpPort", ""), 8888);
                     int udpPort = parsePortOrDefault(props.getProperty("server.udpPort", ""), 8889);
                     int filePort = parsePortOrDefault(props.getProperty("server.filePort", ""), 8890);
+                    int rmiPort = parsePortOrDefault(props.getProperty("server.rmiPort", ""), 1099);
                     String name = props.getProperty("server.name", "PulseDesk-Server").trim();
-                    applyEndpoint(nh.host(), httpPort, tcpPort, udpPort, filePort,
+                    applyEndpoint(nh.host(), httpPort, tcpPort, udpPort, filePort, rmiPort,
                             name.isEmpty() ? "PulseDesk-Server" : name, EndpointSource.ENV_OR_FILE, false);
                     return;
                 }
@@ -164,12 +166,13 @@ public final class ServerEndpointConfig {
             int tcpPort = localConfig.getInt("server.tcpPort", 8888);
             int udpPort = localConfig.getInt("server.udpPort", 8889);
             int filePort = localConfig.getInt("server.filePort", 8890);
-            applyEndpoint(saved.host(), httpPort, tcpPort, udpPort, filePort, "PulseDesk-Server", EndpointSource.SAVED_SETTING, false);
+            int rmiPort = localConfig.getInt("server.rmiPort", 1099);
+            applyEndpoint(saved.host(), httpPort, tcpPort, udpPort, filePort, rmiPort, "PulseDesk-Server", EndpointSource.SAVED_SETTING, false);
             return;
         }
 
         // 4. Default local fallback
-        applyEndpoint("127.0.0.1", 8080, 8888, 8889, 8890, "PulseDesk Local", EndpointSource.LOCAL_EMBEDDED, false);
+        applyEndpoint("127.0.0.1", 8080, 8888, 8889, 8890, 1099, "PulseDesk Local", EndpointSource.LOCAL_EMBEDDED, false);
     }
 
     public static ServerEndpoint applyEndpoint(
@@ -182,18 +185,33 @@ public final class ServerEndpointConfig {
             EndpointSource source,
             boolean persist
     ) {
+        return applyEndpoint(host, httpPort, tcpPort, udpPort, filePort, 1099, serverName, source, persist);
+    }
+
+    public static ServerEndpoint applyEndpoint(
+            String host,
+            int httpPort,
+            int tcpPort,
+            int udpPort,
+            int filePort,
+            int rmiPort,
+            String serverName,
+            EndpointSource source,
+            boolean persist
+    ) {
         NormalizedHost nh = normalizeHost(host);
         String finalHost = nh.host().isEmpty() ? "127.0.0.1" : nh.host();
         int finalHttp = validPortOrDefault(nh.port() != null ? nh.port() : httpPort, 8080);
         int finalTcp = validPortOrDefault(tcpPort, 8888);
         int finalUdp = validPortOrDefault(udpPort, 8889);
         int finalFile = validPortOrDefault(filePort, 8890);
+        int finalRmi = validPortOrDefault(rmiPort, 1099);
         String finalName = (serverName == null || serverName.isBlank()) ? "PulseDesk" : serverName.trim();
 
-        ServerEndpoint updated = new ServerEndpoint(finalHost, finalHttp, finalTcp, finalUdp, finalFile, finalName, source);
+        ServerEndpoint updated = new ServerEndpoint(finalHost, finalHttp, finalTcp, finalUdp, finalFile, finalRmi, finalName, source);
         current = updated;
         if (persist) {
-            localConfig.saveEndpoint(finalHost, finalHttp, finalTcp, finalUdp, finalFile);
+            localConfig.saveEndpoint(finalHost, finalHttp, finalTcp, finalUdp, finalFile, finalRmi);
         }
         return updated;
     }
@@ -214,7 +232,7 @@ public final class ServerEndpointConfig {
         if (httpPort == null || tcpPort == null || udpPort == null || filePort == null) return null;
 
         String name = (parts.length >= 5 && !parts[4].trim().isEmpty()) ? parts[4].trim() : "PulseDesk-Server";
-        return new ServerEndpoint(cleanHost, httpPort, tcpPort, udpPort, filePort, name, EndpointSource.LAN_DISCOVERY);
+        return new ServerEndpoint(cleanHost, httpPort, tcpPort, udpPort, filePort, 1099, name, EndpointSource.LAN_DISCOVERY);
     }
 
     public static ServerEndpoint discoverLanServer(int discoveryPort, long timeoutMs) {

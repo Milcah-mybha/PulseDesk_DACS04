@@ -54,6 +54,9 @@ public class PulseLanDiscoveryServer {
     @Value("${pulsedesk.file-server.port:8890}")
     private int filePort;
 
+    @Value("${pulsedesk.rmi.port:1099}")
+    private int rmiPort;
+
     private volatile DatagramSocket socket;
     private volatile boolean running = false;
     private Thread listenerThread;
@@ -90,6 +93,7 @@ public class PulseLanDiscoveryServer {
         log.info("  - TCP Chat      : {}", tcpPort);
         log.info("  - UDP Presence  : {}", udpPort);
         log.info("  - TCP File      : {}", filePort);
+        log.info("  - Java RMI-SSL  : {}", rmiPort);
         log.info("  - LAN Discovery : {} (UDP {})", enabled ? "BẬT" : "TẮT", discoveryPort);
         log.info("=============================================================");
 

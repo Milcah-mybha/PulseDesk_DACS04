@@ -12,6 +12,7 @@ import com.pulsedesk.server.security.ApiSessionManager;
 import com.pulsedesk.server.security.MessageModerationService;
 import com.pulsedesk.server.security.SpamDetectionService;
 import com.pulsedesk.server.net.file.PulseFileTransferServer;
+import com.pulsedesk.server.rmi.PulseRmiServerRegistry;
 import com.pulsedesk.server.service.DatabaseService;
 import com.pulsedesk.server.service.InvoiceWorkflowService;
 import com.pulsedesk.server.service.SupportShiftAndLockService;
@@ -77,6 +78,13 @@ public class PulseDeskApiController {
 
     @Autowired(required = false)
     private MlClassifierClient mlClassifierClient;
+
+    @Autowired(required = false)
+    private PulseRmiServerRegistry rmiServerRegistry;
+
+    public void setRmiServerRegistry(PulseRmiServerRegistry rmiServerRegistry) {
+        this.rmiServerRegistry = rmiServerRegistry;
+    }
 
     public void setMlClassifierClient(MlClassifierClient mlClassifierClient) {
         this.mlClassifierClient = mlClassifierClient;
@@ -150,6 +158,9 @@ public class PulseDeskApiController {
     @Value("${pulsedesk.file-server.port:8890}")
     private int filePort = 8890;
 
+    @Value("${pulsedesk.rmi.port:1099}")
+    private int rmiPort = 1099;
+
     public PulseDeskApiController(
             DatabaseService databaseService,
             ConversationRepository conversationRepository,
@@ -184,6 +195,13 @@ public class PulseDeskApiController {
         body.put("tcpPort", tcpPort);
         body.put("udpPort", udpPort);
         body.put("filePort", filePort);
+        boolean rmiRunning = rmiServerRegistry != null && rmiServerRegistry.isRunning();
+        int activeRmiPort = (rmiServerRegistry != null && rmiServerRegistry.getBoundPort() > 0)
+                ? rmiServerRegistry.getBoundPort()
+                : rmiPort;
+        body.put("rmiEnabled", rmiRunning);
+        body.put("rmiPort", activeRmiPort);
+        body.put("rmiSslEnabled", rmiServerRegistry != null && rmiServerRegistry.isSslEnabled());
         body.put("databaseEngine", "SQLite");
         body.put("sqliteConnected", dbConnected);
         body.put("sqliteDatabase", dbName);
