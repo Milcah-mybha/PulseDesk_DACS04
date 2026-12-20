@@ -30,7 +30,26 @@ public class PulseDeskServerApplication {
     }
 
     public static void ensureEmbeddedStarted() {
+        boolean packaged = "true".equalsIgnoreCase(System.getProperty("pulsedesk.packaged"));
+        if (packaged) {
+            java.util.List<String> args = new java.util.ArrayList<>();
+            args.add("--pulsedesk.discovery.enabled=false");
+            String home = System.getProperty("user.home", ".");
+            java.io.File appDir = new java.io.File(home, ".pulsedesk");
+            if (isBlank(System.getenv("SQLITE_DB_PATH"))) {
+                args.add("--pulsedesk.sqlite.path=" + new java.io.File(appDir, "pulsedesk_server.db").getAbsolutePath());
+            }
+            if (isBlank(System.getenv("FILE_STORAGE_DIR"))) {
+                args.add("--pulsedesk.file-server.storage-dir=" + new java.io.File(appDir, "storage").getAbsolutePath());
+            }
+            startEmbedded(args.toArray(String[]::new));
+            return;
+        }
         startEmbedded("--pulsedesk.discovery.enabled=false");
+    }
+
+    private static boolean isBlank(String val) {
+        return val == null || val.isBlank();
     }
 
     public static synchronized void stopEmbedded() {

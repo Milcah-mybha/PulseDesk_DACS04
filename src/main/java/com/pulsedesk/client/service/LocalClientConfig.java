@@ -31,7 +31,13 @@ public class LocalClientConfig {
         }
         String safeProfile = profile.trim().toLowerCase().replaceAll("[^a-z0-9_-]", "_");
         if (safeProfile.isBlank()) safeProfile = "default";
-        return new File("pulsedesk_client_" + safeProfile + ".properties");
+        String fileName = "pulsedesk_client_" + safeProfile + ".properties";
+        boolean packaged = "true".equalsIgnoreCase(System.getProperty("pulsedesk.packaged"));
+        if (packaged || !new File(".").canWrite()) {
+            File appDir = new File(System.getProperty("user.home", "."), ".pulsedesk");
+            return new File(appDir, fileName);
+        }
+        return new File(fileName);
     }
 
     public synchronized void load() {
