@@ -319,9 +319,9 @@ class OrgKnowledgeInheritanceTest {
         ));
         assertEquals(HttpStatus.OK, adminReview.getStatusCode());
 
-        // Chatbot Copilot & Query sử dụng ngay tri thức vừa duyệt
-        ResponseEntity<Map<String, Object>> copilotRes = controller.suggestCopilotReply(staff2Token, Map.of(
-                "conversationId", "support_cust1",
+        // Chatbot Copilot & Query sử dụng ngay tri thức vừa duyệt (dùng đúng chủ hội thoại vì đã bỏ phân quyền bypass)
+        ResponseEntity<Map<String, Object>> copilotRes = controller.suggestCopilotReply(custToken, Map.of(
+                "conversationId", "support_khach1_gmail_com",
                 "customerMessage", "Cho mình hỏi phí ship hỏa tốc nội thành nhé?"
         )).get();
         assertEquals(HttpStatus.OK, copilotRes.getStatusCode());

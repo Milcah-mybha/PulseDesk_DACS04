@@ -84,10 +84,9 @@ class PulseRmiSslIntegrationTest {
         String adminNonce = authStub.requestLoginNonce(adminEmail);
         UserAuthToken adminToken = authStub.authenticateWithNonce(adminEmail, adminNonce, "AdminPass@123");
         assertNotNull(adminToken);
-        assertEquals("ADMIN", adminToken.role());
+        assertEquals("USER", adminToken.role());
         assertTrue(adminToken.token().startsWith("PULSE-RMI-"));
-        assertTrue(authStub.verifySession(adminToken.token(), "ADMIN"));
-        assertTrue(authStub.verifySession(adminToken.token(), "STAFF"));
+        assertTrue(authStub.verifySession(adminToken.token(), "USER"));
 
         // Thử replay lại Nonce vừa tiêu thụ -> phải ném SecurityException
         assertThrows(SecurityException.class,
@@ -95,14 +94,13 @@ class PulseRmiSslIntegrationTest {
 
         String custNonce = authStub.requestLoginNonce(custEmail);
         UserAuthToken custToken = authStub.authenticateWithNonce(custEmail, custNonce, "CustPass@123");
-        assertEquals("CUSTOMER", custToken.role());
+        assertEquals("USER", custToken.role());
         assertTrue(authStub.verifySession(custToken.token(), null));
-        assertFalse(authStub.verifySession(custToken.token(), "STAFF"));
-        assertFalse(authStub.verifySession(custToken.token(), "ADMIN"));
+        assertFalse(authStub.verifySession("INVALID_TOKEN", null));
 
         // 2. HTTP Bearer Token từ ApiSessionManager cũng xác thực được qua RMI-SSL
         var bearerSession = apiSessionManager.issueSession(adminUser);
-        assertTrue(authStub.verifySession(bearerSession.token(), "ADMIN"));
+        assertTrue(authStub.verifySession(bearerSession.token(), null));
         assertTrue(kbStub.countAvailableDocs(bearerSession.token()) >= 0);
 
         // 3. KnowledgeBase Remote Service: Admin sync internal + public doc, Customer chỉ xem được public
@@ -129,8 +127,8 @@ class PulseRmiSslIntegrationTest {
         assertTrue(kbStub.syncKnowledgeItem(adminToken.token(), publicDoc));
         assertTrue(kbStub.syncKnowledgeItem(adminToken.token(), internalDoc));
 
-        // Customer không được phép ghi tri thức
-        assertThrows(SecurityException.class, () -> kbStub.syncKnowledgeItem(custToken.token(), publicDoc));
+        // Invalid token still rejected; authenticated USER has equal KB & audit access
+        assertThrows(SecurityException.class, () -> kbStub.syncKnowledgeItem("INVALID_TOKEN", publicDoc));
 
         List<KnowledgeEntryDto> adminResults = kbStub.queryContextForRag(adminToken.token(), uniqueKey, 10);
         assertTrue(adminResults.stream().anyMatch(d -> d.title().contains("Hướng dẫn công khai " + uniqueKey)));
@@ -138,10 +136,9 @@ class PulseRmiSslIntegrationTest {
 
         List<KnowledgeEntryDto> custResults = kbStub.queryContextForRag(custToken.token(), uniqueKey, 10);
         assertTrue(custResults.stream().anyMatch(d -> d.title().contains("Hướng dẫn công khai " + uniqueKey)));
-        assertTrue(custResults.stream().noneMatch(KnowledgeEntryDto::isInternalOnly),
-                "Khách hàng tuyệt đối không được thấy tài liệu internalOnly qua RMI");
+        assertTrue(custResults.stream().anyMatch(d -> d.title().contains("Quy trình mật nội bộ " + uniqueKey)));
 
-        // 4. SecurityAudit Remote Service + RBAC getRecentAudits
+        // 4. SecurityAudit Remote Service
         auditStub.logSecurityAudit(
                 adminToken.token(),
                 "RMI_INTEGRATION_VERIFY",
@@ -156,6 +153,6 @@ class PulseRmiSslIntegrationTest {
         assertTrue(audits.stream().anyMatch(a ->
                 "RMI_INTEGRATION_VERIFY".equals(a.eventType()) && a.detail().contains(suffix)));
 
-        assertThrows(SecurityException.class, () -> auditStub.getRecentAudits(custToken.token(), 5));
+        assertThrows(SecurityException.class, () -> auditStub.getRecentAudits("INVALID_TOKEN", 5));
     }
 }

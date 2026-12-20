@@ -30,11 +30,11 @@ public class AuthView extends StackPane {
     private final Consumer<UserSession> onAuthenticated;
     private final Consumer<HealthStatusDto> healthListener;
 
-    private String selectedRole = "CUSTOMER";
+    private String selectedRole = "USER";
     private boolean registerMode = false;
     private boolean submitting = false;
     private volatile boolean allowAdminBootstrap = false;
-    private boolean bootstrapChecked = false;
+    private boolean bootstrapChecked = true;
     private String lastBootstrapEndpoint = "";
 
     private String loginEmailDraft = "";
@@ -390,8 +390,8 @@ public class AuthView extends StackPane {
 
         loginTab.setOnAction(e -> switchMode(false));
         regTab.setOnAction(e -> switchMode(true));
-        custBtn.setOnAction(e -> switchRole("CUSTOMER"));
-        adminBtn.setOnAction(e -> switchRole("ADMIN"));
+        custBtn.setOnAction(e -> switchRole("USER"));
+        adminBtn.setOnAction(e -> switchRole("USER"));
 
         fullNameField.textProperty().addListener((o, ov, nv) -> clearValidationState());
         usernameField.textProperty().addListener((o, ov, nv) -> clearValidationState());
@@ -452,23 +452,19 @@ public class AuthView extends StackPane {
     private void syncUiState() {
         applySegStyle(loginTab, !registerMode);
         applySegStyle(regTab, registerMode);
-        if (!allowAdminBootstrap) {
-            selectedRole = "CUSTOMER";
-        }
-        applySegStyle(custBtn, "CUSTOMER".equals(selectedRole));
-        applySegStyle(adminBtn, "ADMIN".equals(selectedRole));
+        selectedRole = "USER";
+        setVisibleManaged(roleGroup, false);
+        setVisibleManaged(roleNoticeBox, false);
+        setVisibleManaged(staffIdGroup, false);
 
         if (!registerMode) {
             formTitle.setText("Chào mừng trở lại");
             formSubtitle.setText("Đăng nhập bằng email hoặc @username để nhắn tin và sử dụng Trợ lý AI.");
-            setVisibleManaged(roleGroup, false);
-            setVisibleManaged(roleNoticeBox, false);
             setVisibleManaged(fullNameGroup, false);
             setVisibleManaged(usernameGroup, false);
-            setVisibleManaged(staffIdGroup, false);
             setVisibleManaged(confirmPasswordGroup, false);
             emailLabel.setText("Email hoặc @username");
-            emailField.setPromptText("VD: @lan_cskh hoặc ten@gmail.com");
+            emailField.setPromptText("VD: @nguyen_an hoặc ten@gmail.com");
             passwordInput.setPrompt("Nhập mật khẩu");
         } else {
             formTitle.setText("Tạo tài khoản mới");
@@ -476,10 +472,6 @@ public class AuthView extends StackPane {
             setVisibleManaged(fullNameGroup, true);
             setVisibleManaged(usernameGroup, true);
             setVisibleManaged(confirmPasswordGroup, true);
-            setVisibleManaged(roleGroup, false);
-            setVisibleManaged(staffIdGroup, false);
-            setVisibleManaged(roleNoticeBox, false);
-            selectedRole = "CUSTOMER";
             passwordInput.setPrompt("Tạo mật khẩu (tối thiểu 4 ký tự)");
             emailLabel.setText("Email đăng ký");
             emailField.setPromptText("VD: nguyenvanan@gmail.com");
@@ -491,17 +483,11 @@ public class AuthView extends StackPane {
     }
 
     private void refreshBootstrapStatus() {
-        new Thread(() -> {
-            boolean allow = apiClient.fetchAllowAdminBootstrap();
-            Platform.runLater(() -> {
-                this.allowAdminBootstrap = allow;
-                this.bootstrapChecked = true;
-                if (!allow) {
-                    this.selectedRole = "CUSTOMER";
-                }
-                syncUiState();
-            });
-        }, "pulsedesk-bootstrap-status").start();
+        // Hệ thống đã hủy phân quyền cấp hệ thống: không còn luồng khởi tạo Admin.
+        this.allowAdminBootstrap = false;
+        this.bootstrapChecked = true;
+        this.selectedRole = "USER";
+        Platform.runLater(this::syncUiState);
     }
 
     private void handleSubmit() {
@@ -544,11 +530,11 @@ public class AuthView extends StackPane {
 
         setSubmitting(true);
 
-        final String role = (registerMode && allowAdminBootstrap) ? selectedRole : "CUSTOMER";
+        final String role = "USER";
         final boolean isReg = registerMode;
         new Thread(() -> {
             PulseApiClient.AuthResponse res = isReg
-                    ? apiClient.register(fullName, email, "ADMIN".equals(role) ? staffId : "", username, pwd, role, true)
+                    ? apiClient.register(fullName, email, "", username, pwd, role, true)
                     : apiClient.login(email, pwd, "");
             Platform.runLater(() -> {
                 setSubmitting(false);

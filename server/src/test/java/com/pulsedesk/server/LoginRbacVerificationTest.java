@@ -44,19 +44,18 @@ class LoginRbacVerificationTest {
                 mock(PulseTcpSocketServer.class)
         );
 
-        // 1. ADMIN chọn cổng STAFF -> bị chặn 403 FORBIDDEN + ROLE_MISMATCH
+        // Hệ thống đã hủy phân quyền cấp hệ thống: mọi expectedRole đều đăng nhập thành công với vai trò USER.
         ResponseEntity<?> staffAttempt = controller.login(Map.of(
                 "identifier", "leobui12@gmail.com",
                 "password", "secret",
                 "expectedRole", "STAFF"
         )).get();
-        assertEquals(HttpStatus.FORBIDDEN, staffAttempt.getStatusCode());
+        assertEquals(HttpStatus.OK, staffAttempt.getStatusCode());
         Map<String, Object> staffBody = (Map<String, Object>) staffAttempt.getBody();
         assertNotNull(staffBody);
-        assertEquals("FAILED", staffBody.get("status"));
-        assertEquals("ROLE_MISMATCH", staffBody.get("code"));
+        assertEquals("SUCCESS", staffBody.get("status"));
+        assertEquals("USER", staffBody.get("role"));
 
-        // 2. ADMIN chọn đúng cổng ADMIN -> 200 OK
         ResponseEntity<?> adminAttempt = controller.login(Map.of(
                 "identifier", "leobui12@gmail.com",
                 "password", "secret",
@@ -66,7 +65,7 @@ class LoginRbacVerificationTest {
         Map<String, Object> adminBody = (Map<String, Object>) adminAttempt.getBody();
         assertNotNull(adminBody);
         assertEquals("SUCCESS", adminBody.get("status"));
-        assertEquals("ADMIN", adminBody.get("role"));
+        assertEquals("USER", adminBody.get("role"));
     }
 
     @SuppressWarnings("unchecked")
@@ -94,10 +93,10 @@ class LoginRbacVerificationTest {
                 "password", "secret",
                 "expectedRole", "ADMIN"
         )).get();
-        assertEquals(HttpStatus.FORBIDDEN, adminAttempt.getStatusCode());
+        assertEquals(HttpStatus.OK, adminAttempt.getStatusCode());
         Map<String, Object> body = (Map<String, Object>) adminAttempt.getBody();
         assertNotNull(body);
-        assertEquals("ROLE_MISMATCH", body.get("code"));
+        assertEquals("USER", body.get("role"));
 
         ResponseEntity<?> validAttempt = controller.login(Map.of(
                 "identifier", "vuhk06@gmail.com",

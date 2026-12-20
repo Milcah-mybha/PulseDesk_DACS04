@@ -11,6 +11,7 @@ import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerEndpointConfig;
 import com.pulsedesk.client.service.UdpMulticastClient;
 import com.pulsedesk.client.service.VietnameseTelexIme;
+import javafx.animation.PauseTransition;
 import javafx.animation.TranslateTransition;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
@@ -43,7 +44,7 @@ import java.util.*;
 public class MainWorkspaceView extends StackPane {
 
     private enum SidebarTab { CHATS, GROUPS, SPAM }
-    private enum NavSection { CHAT, AI, KNOWLEDGE, POLICIES, INVOICES, SETTINGS }
+    private enum NavSection { CHAT, AI, KNOWLEDGE, SETTINGS }
 
     private final Stage ownerStage;
     private UserSession session;
@@ -63,6 +64,9 @@ public class MainWorkspaceView extends StackPane {
     private boolean syncingSelection = false;
 
     private final TextField searchField = new TextField();
+    private final PauseTransition userSearchDebounce = new PauseTransition(Duration.millis(250));
+    private final Label listPlaceholderTitle = new Label("Chưa có đoạn chat nào");
+    private final Label listPlaceholderSub = new Label("Tìm tên hoặc @username ở ô phía trên để bắt đầu nhắn tin.");
     private final Circle connIndicatorDot = new Circle(4.5, Color.web("#F59E0B"));
     private final Label connDotText = new Label("Đang kết nối");
     private final Button tabChatsBtn = new Button("Tất cả");
@@ -74,8 +78,6 @@ public class MainWorkspaceView extends StackPane {
     private final Button dockChatBtn = new Button();
     private final Button dockAiBtn = new Button();
     private final Button dockKbBtn = new Button();
-    private final Button dockPolicyBtn = new Button();
-    private final Button dockInvoicesBtn = new Button();
     private final Button dockSettingsBtn = new Button();
     private final Region dockIndicator = new Region();
     private final Button aiOrbBtn = new Button();
@@ -109,8 +111,6 @@ public class MainWorkspaceView extends StackPane {
     private final ChatPaneView chatPane;
     private final AiAssistantView aiView;
     private final KnowledgeHubView kbView;
-    private final CustomerPoliciesView policiesView;
-    private final CustomerInvoicesView invoicesView;
     private final SettingsView settingsView;
 
     private final PulseTcpClient.TcpListener tcpListener;
@@ -157,14 +157,10 @@ public class MainWorkspaceView extends StackPane {
                 () -> new ArrayList<>(allConversations)
         );
         this.aiView = new AiAssistantView(session, apiClient, this::openSupportChatWithDraft);
-        this.kbView = session.isStaffOrAdmin()
-                ? new KnowledgeHubView(ownerStage, session, apiClient, draft -> {
-                    switchNav(NavSection.CHAT);
-                    chatPane.insertDraftText(draft);
-                })
-                : null;
-        this.policiesView = new CustomerPoliciesView(apiClient);
-        this.invoicesView = new CustomerInvoicesView(apiClient, this::openSupportChatWithDraft);
+        this.kbView = new KnowledgeHubView(ownerStage, session, apiClient, draft -> {
+            switchNav(NavSection.CHAT);
+            chatPane.insertDraftText(draft);
+        });
         this.settingsView = new SettingsView(
                 ownerStage,
                 session,
@@ -176,7 +172,7 @@ public class MainWorkspaceView extends StackPane {
                     applyFilter();
                 },
                 this::openConversationFromSettings,
-                () -> switchNav(NavSection.POLICIES),
+                () -> switchNav(NavSection.KNOWLEDGE),
                 onLogout
         );
 
@@ -348,13 +344,9 @@ public class MainWorkspaceView extends StackPane {
         configureDockTab(dockChatBtn, UiKit.ICON_CHAT, "Chat", "Tin nhắn & Nhóm", () -> switchNav(NavSection.CHAT));
         configureDockTab(dockAiBtn, UiKit.ICON_AI_SPARKLE, "AI", "Trợ lý AI 24/7", () -> switchNav(NavSection.AI));
         configureDockTab(dockKbBtn, UiKit.ICON_KNOWLEDGE, "Tri thức", "Trung tâm Tri thức AI", () -> switchNav(NavSection.KNOWLEDGE));
-        configureDockTab(dockPolicyBtn, UiKit.ICON_POLICY, "Chính sách", "Chính sách & Hướng dẫn", () -> switchNav(NavSection.POLICIES));
-        configureDockTab(dockInvoicesBtn, UiKit.ICON_INVOICE, "Hóa đơn", "Hóa đơn của tôi", () -> switchNav(NavSection.INVOICES));
         configureDockTab(dockSettingsBtn, UiKit.ICON_SETTINGS, "Cài đặt", "Cài đặt & Chủ đề Liquid Glass", () -> switchNav(NavSection.SETTINGS));
 
-        HBox tabs = session.isCustomer()
-                ? new HBox(0, dockChatBtn, dockAiBtn, dockPolicyBtn, dockInvoicesBtn, dockSettingsBtn)
-                : new HBox(0, dockChatBtn, dockAiBtn, dockKbBtn, dockSettingsBtn);
+        HBox tabs = new HBox(0, dockChatBtn, dockAiBtn, dockKbBtn, dockSettingsBtn);
         tabs.setAlignment(Pos.CENTER_LEFT);
         dockShell.getChildren().addAll(dockIndicator, tabs);
         UiKit.installMouseSpecular(dockShell);
@@ -419,29 +411,15 @@ public class MainWorkspaceView extends StackPane {
 
         setDockTabActive(dockChatBtn, activeNav == NavSection.CHAT, activeHex, idleHex);
         setDockTabActive(dockAiBtn, activeNav == NavSection.AI, activeHex, idleHex);
-        if (session.isCustomer()) {
-            setDockTabActive(dockPolicyBtn, activeNav == NavSection.POLICIES, activeHex, idleHex);
-            setDockTabActive(dockInvoicesBtn, activeNav == NavSection.INVOICES, activeHex, idleHex);
-            setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS, activeHex, idleHex);
-        } else {
-            setDockTabActive(dockKbBtn, activeNav == NavSection.KNOWLEDGE, activeHex, idleHex);
-            setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS || activeNav == NavSection.POLICIES || activeNav == NavSection.INVOICES, activeHex, idleHex);
-        }
+        setDockTabActive(dockKbBtn, activeNav == NavSection.KNOWLEDGE, activeHex, idleHex);
+        setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS, activeHex, idleHex);
 
-        int idx = session.isCustomer()
-                ? switch (activeNav) {
-                    case CHAT -> 0;
-                    case AI -> 1;
-                    case POLICIES, KNOWLEDGE -> 2;
-                    case INVOICES -> 3;
-                    case SETTINGS -> 4;
-                }
-                : switch (activeNav) {
-                    case CHAT -> 0;
-                    case AI -> 1;
-                    case KNOWLEDGE -> 2;
-                    case SETTINGS, POLICIES, INVOICES -> 3;
-                };
+        int idx = switch (activeNav) {
+            case CHAT -> 0;
+            case AI -> 1;
+            case KNOWLEDGE -> 2;
+            case SETTINGS -> 3;
+        };
         double targetX = idx * DOCK_TAB_WIDTH;
         UiKit.playSlideX(dockIndicator, targetX, 170);
     }
@@ -646,13 +624,13 @@ public class MainWorkspaceView extends StackPane {
         who.setDisable(true);
         MenuItem settingsItem = new MenuItem("Cài đặt hệ thống");
         settingsItem.setOnAction(e -> switchNav(NavSection.SETTINGS));
-        MenuItem policyItem = new MenuItem("Chính sách & Hướng dẫn");
-        policyItem.setOnAction(e -> switchNav(NavSection.POLICIES));
+        MenuItem kbItem = new MenuItem("Trung tâm Tri thức AI");
+        kbItem.setOnAction(e -> switchNav(NavSection.KNOWLEDGE));
         MenuItem themeItem = new MenuItem("Đổi nhanh Sáng / Tối");
         themeItem.setOnAction(e -> GlassThemeManager.toggleLightDark());
         MenuItem logoutItem = new MenuItem("Đăng xuất");
         logoutItem.setOnAction(e -> onLogout.run());
-        menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, policyItem, themeItem, new SeparatorMenuItem(), logoutItem);
+        menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, kbItem, themeItem, new SeparatorMenuItem(), logoutItem);
         menu.show(avatarMenuBtn, Side.TOP, 0, -6);
     }
 
@@ -705,11 +683,18 @@ public class MainWorkspaceView extends StackPane {
         StackPane.setAlignment(clearSearchBtn, Pos.CENTER_RIGHT);
         StackPane.setMargin(clearSearchBtn, new Insets(0, 6, 0, 0));
 
+        userSearchDebounce.setOnFinished(e -> triggerLiveUserSearch(searchField.getText()));
         searchField.textProperty().addListener((obs, o, n) -> {
             boolean hasText = n != null && !n.isEmpty();
             clearSearchBtn.setVisible(hasText);
             clearSearchBtn.setManaged(hasText);
             applyFilter();
+            String trimmed = n == null ? "" : n.trim();
+            if (trimmed.length() >= 2) {
+                userSearchDebounce.playFromStart();
+            } else {
+                userSearchDebounce.stop();
+            }
         });
         searchField.setOnAction(e -> triggerLiveUserSearch(searchField.getText()));
         searchIconSlot.setMouseTransparent(true);
@@ -766,6 +751,18 @@ public class MainWorkspaceView extends StackPane {
         panel.getChildren().add(segTrack);
 
         // Conversation list
+        listPlaceholderTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 1.000em;");
+        listPlaceholderTitle.getStyleClass().add("lg-text-primary");
+        listPlaceholderTitle.setWrapText(true);
+        listPlaceholderTitle.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        listPlaceholderSub.getStyleClass().add("muted");
+        listPlaceholderSub.setWrapText(true);
+        listPlaceholderSub.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        VBox placeholderBox = new VBox(6, listPlaceholderTitle, listPlaceholderSub);
+        placeholderBox.setAlignment(Pos.CENTER);
+        placeholderBox.setPadding(new Insets(28, 16, 16, 16));
+        listView.setPlaceholder(placeholderBox);
+
         listView.setStyle("-fx-focus-color: transparent; -fx-faint-focus-color: transparent;");
         listView.setCellFactory(lv -> new ConversationCell());
         listView.getSelectionModel().selectedItemProperty().addListener((obs, oldV, selected) -> {
@@ -852,14 +849,10 @@ public class MainWorkspaceView extends StackPane {
     }
 
     private void switchNav(NavSection target) {
-        NavSection effectiveTarget = (target == NavSection.KNOWLEDGE && session.isCustomer())
-                ? NavSection.POLICIES
-                : target;
+        NavSection effectiveTarget = target == null ? NavSection.CHAT : target;
         javafx.scene.Node view = switch (effectiveTarget) {
             case AI -> aiView;
-            case KNOWLEDGE -> kbView != null ? kbView : chatPane;
-            case POLICIES -> policiesView;
-            case INVOICES -> invoicesView;
+            case KNOWLEDGE -> kbView;
             case SETTINGS -> settingsView;
             default -> chatPane;
         };
@@ -878,10 +871,8 @@ public class MainWorkspaceView extends StackPane {
         if (changed) {
             UiKit.animateViewEnter(view);
         }
-        if (effectiveTarget == NavSection.KNOWLEDGE && kbView != null) {
+        if (effectiveTarget == NavSection.KNOWLEDGE) {
             kbView.reloadAll();
-        } else if (effectiveTarget == NavSection.INVOICES) {
-            invoicesView.reload();
         } else if (effectiveTarget == NavSection.SETTINGS) {
             settingsView.onShown();
         }
@@ -889,37 +880,7 @@ public class MainWorkspaceView extends StackPane {
 
     private void openSupportChatWithDraft(String draft) {
         switchNav(NavSection.CHAT);
-        if (session.isCustomer()) {
-            String supportId = "support_" + session.canonicalKey();
-            ConversationItem existing = allConversations.stream()
-                    .filter(c -> supportId.equals(c.id()))
-                    .findFirst()
-                    .orElse(null);
-            if (existing == null) {
-                existing = new ConversationItem(
-                        supportId,
-                        "Hỗ trợ CSKH",
-                        "Kênh hỗ trợ trực tuyến 24/7",
-                        session.canonicalKey(),
-                        session.bestDisplayName(),
-                        false,
-                        "",
-                        List.of(session.canonicalKey()),
-                        "Hỗ trợ khách hàng",
-                        false,
-                        "",
-                        0,
-                        0,
-                        "Bắt đầu trò chuyện với tư vấn viên",
-                        "",
-                        null
-                );
-                allConversations.add(0, existing);
-                applyFilter();
-            }
-            chatPane.showConversation(existing);
-            selectConversationById(supportId);
-        } else if (chatPane.getCurrentConversation() == null && !allConversations.isEmpty()) {
+        if (chatPane.getCurrentConversation() == null && !allConversations.isEmpty()) {
             ConversationItem first = allConversations.get(0);
             chatPane.showConversation(first);
             selectConversationById(first.id());
@@ -927,6 +888,12 @@ public class MainWorkspaceView extends StackPane {
         if (draft != null && !draft.isBlank()) {
             chatPane.insertDraftText(draft);
         }
+    }
+
+    public static boolean shouldShowInConversationList(ConversationItem c) {
+        if (c == null || c.id() == null || c.id().isBlank()) return false;
+        if (c.isGroup() || c.spam() || c.unreadCount() > 0) return true;
+        return c.lastMessage() != null && !c.lastMessage().isBlank();
     }
 
     public void refreshData() {
@@ -962,24 +929,8 @@ public class MainWorkspaceView extends StackPane {
                     updated = updated.withSpam(s.spam(), s.reason(), s.spamScore());
                 }
                 updated = enrichConversationDisplay(updated, freshUserMap);
-                merged.put(updated.id(), updated);
-            }
-
-            for (RegisteredUserDto u : users) {
-                String otherKey = u.canonicalKey();
-                if (otherKey.equalsIgnoreCase(session.canonicalKey())) continue;
-                String dmId = buildDirectId(session.canonicalKey(), otherKey);
-                if (!merged.containsKey(dmId)) {
-                    ConversationItem dm = new ConversationItem(
-                            dmId, u.bestDisplayName(), buildUserSubtitle(u),
-                            otherKey, u.bestDisplayName(), false, "", List.of(session.canonicalKey(), otherKey),
-                            "Trò chuyện riêng", false, "", 0, 0, "Bắt đầu trao đổi riêng", "", null
-                    );
-                    if (spamMap.containsKey(dmId)) {
-                        var s = spamMap.get(dmId);
-                        dm = dm.withSpam(s.spam(), s.reason(), s.spamScore());
-                    }
-                    merged.put(dmId, dm);
+                if (shouldShowInConversationList(updated)) {
+                    merged.put(updated.id(), updated);
                 }
             }
 
@@ -1143,10 +1094,30 @@ public class MainWorkspaceView extends StackPane {
                             convId, u.bestDisplayName(), buildUserSubtitle(u),
                             otherKey, u.bestDisplayName(), false, "",
                             List.of(session.canonicalKey(), otherKey),
-                            "Trò chuyện riêng", false, "", 0, 0, "Bắt đầu trao đổi riêng", "", null
+                            "Trò chuyện riêng", false, "", 0, 0, "Nhấn để bắt đầu nhắn tin", "", null
                     ));
                 }
                 seenIds.add(convId);
+            }
+        }
+
+        if (!cleanQuery.isEmpty()) {
+            listPlaceholderTitle.setText("Không tìm thấy kết quả");
+            listPlaceholderSub.setText("Thử tìm theo tên, email hoặc @username.");
+        } else {
+            switch (activeTab) {
+                case GROUPS -> {
+                    listPlaceholderTitle.setText("Chưa tham gia nhóm nào");
+                    listPlaceholderSub.setText("Bấm nút tạo nhóm hoặc tham gia bằng mã phòng.");
+                }
+                case SPAM -> {
+                    listPlaceholderTitle.setText("Không có hội thoại Spam");
+                    listPlaceholderSub.setText("Các đoạn chat bị chặn hoặc đánh dấu Spam sẽ hiện ở đây.");
+                }
+                case CHATS -> {
+                    listPlaceholderTitle.setText("Chưa có đoạn chat nào");
+                    listPlaceholderSub.setText("Tìm tên hoặc @username ở ô phía trên để bắt đầu nhắn tin.");
+                }
             }
         }
 
@@ -1683,6 +1654,10 @@ public class MainWorkspaceView extends StackPane {
                 Label g = new Label("Nhóm • " + Math.max(1, item.memberIds().size()) + " TV");
                 g.getStyleClass().add("chip-group");
                 chips.getChildren().add(g);
+            } else if (item.lastTimestamp() == null || item.lastTimestamp().isBlank()) {
+                Label nc = new Label("Liên hệ mới");
+                nc.getStyleClass().add("chip-slate");
+                chips.getChildren().add(nc);
             }
 
             if (handleLbl != null) {

@@ -34,11 +34,10 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * Màn hình Cài đặt & Tùy chọn hệ thống toàn diện theo mô hình 4 tab:
- * 1. Tài khoản & Bảo mật (Hồ sơ, sửa tên/@username, đổi mật khẩu, ca trực CSKH, tiện ích KH, đăng xuất).
- * 2. Giao diện & Tin nhắn (Enter gửi, AI Copilot tự động, âm báo, cỡ chữ + xem trước, thư mục tải xuống, ghim/im lặng).
- * 3. Kết nối & Máy chủ (4 thẻ sức khỏe thời gian thực, form validation, LAN discovery, khôi phục mặc định).
- * 4. Quản trị hệ thống (chỉ Admin: nhúng trực tiếp AdminDashboardView).
+ * Màn hình Cài đặt & Tùy chọn hệ thống thống nhất 3 tab cho mọi người dùng:
+ * 1. Tài khoản & Bảo mật (Hồ sơ, sửa tên/@username, đổi mật khẩu, chính sách & hướng dẫn, đăng xuất).
+ * 2. Giao diện & Tin nhắn (Chủ đề kính lỏng, tỉ lệ chữ, Enter gửi, gợi ý AI tự động, âm báo, thư mục tải xuống).
+ * 3. Kết nối & Máy chủ (thẻ sức khỏe thời gian thực, form validation, LAN discovery, khôi phục mặc định).
  */
 public class SettingsView extends BorderPane {
 
@@ -48,7 +47,6 @@ public class SettingsView extends BorderPane {
     private final PulseTcpClient tcpClient;
     private final Consumer<UserSession> onSessionUpdated;
     private final Runnable onPreferencesChanged;
-    private final Consumer<String> onOpenConversation;
     private final Runnable onOpenPolicies;
     private final Runnable onLogout;
 
@@ -68,13 +66,6 @@ public class SettingsView extends BorderPane {
     private final PasswordField newPwdField = new PasswordField();
     private final PasswordField confirmPwdField = new PasswordField();
     private final Label pwdFeedback = new Label("");
-
-    private final ComboBox<String> shiftCodeBox = new ComboBox<>();
-    private final Button shiftOnBtn = new Button("Đang trực");
-    private final Button shiftBreakBtn = new Button("Giải lao");
-    private final Button shiftOffBtn = new Button("Nghỉ ca");
-    private final Label shiftPill = new Label("");
-    private final Label shiftFeedback = new Label("");
 
     // Tab 2: Appearance & Messaging
     private final GridPane themeSwatchGrid = new GridPane();
@@ -105,9 +96,6 @@ public class SettingsView extends BorderPane {
     private final Label mlCardVal = new Label("—");
     private final Label rmiCardVal = new Label("—");
 
-    // Tab 4: Admin
-    private AdminDashboardView adminDashboardView;
-
     // Realtime listeners
     private final Consumer<HealthStatusDto> healthListener;
     private final PulseTcpClient.TcpListener tcpListener;
@@ -129,7 +117,6 @@ public class SettingsView extends BorderPane {
         this.tcpClient = tcpClient;
         this.onSessionUpdated = onSessionUpdated != null ? onSessionUpdated : s -> {};
         this.onPreferencesChanged = onPreferencesChanged != null ? onPreferencesChanged : () -> {};
-        this.onOpenConversation = onOpenConversation != null ? onOpenConversation : id -> {};
         this.onOpenPolicies = onOpenPolicies != null ? onOpenPolicies : () -> {};
         this.onLogout = onLogout != null ? onLogout : () -> {};
 
@@ -144,18 +131,6 @@ public class SettingsView extends BorderPane {
                 wrapTab("Giao diện & Tin nhắn", buildPreferencesTab()),
                 wrapTab("Kết nối & Máy chủ", buildConnectionTab())
         );
-
-        if (session.isAdmin()) {
-            adminDashboardView = new AdminDashboardView(
-                    ownerStage,
-                    session,
-                    apiClient,
-                    this.onOpenConversation,
-                    null
-            );
-            Tab adminTab = new Tab("Quản trị hệ thống", adminDashboardView);
-            tabs.getTabs().add(adminTab);
-        }
 
         tabs.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> {
             if (n != null && n.getContent() != null) UiKit.animateViewEnter(n.getContent());
@@ -190,9 +165,6 @@ public class SettingsView extends BorderPane {
         fillFields();
         updateHealthCards(ServerBootstrapManager.getInstance().getCurrentStatus());
         ServerBootstrapManager.getInstance().checkHealthNow(res -> Platform.runLater(() -> updateHealthCards(res)));
-        if (adminDashboardView != null) {
-            adminDashboardView.reloadAll();
-        }
     }
 
     public void dispose() {
@@ -200,15 +172,10 @@ public class SettingsView extends BorderPane {
         tcpClient.removeListener(tcpListener);
         GlassThemeManager.removeListener(themeListener);
         GlassThemeManager.removeScaleListener(scaleListener);
-        if (adminDashboardView != null) {
-            adminDashboardView.dispose();
-        }
     }
 
     public void onRealtimeShiftOrLockChanged() {
-        if (adminDashboardView != null) {
-            adminDashboardView.onRealtimeShiftOrLockChanged();
-        }
+        // Tab Quản trị hệ thống đã được gỡ bỏ; giữ hàm rỗng để tương thích sự kiện TCP từ MainWorkspaceView.
     }
 
     private HBox buildHeader() {
@@ -343,59 +310,19 @@ public class SettingsView extends BorderPane {
         pwdCard.getChildren().addAll(pwdTitle, pwdGrid, new HBox(10, savePwdBtn), pwdFeedback);
         root.getChildren().add(pwdCard);
 
-        // Shift status card (Staff / Admin)
-        if (session.isStaffOrAdmin()) {
-            VBox shiftCard = new VBox(10);
-            shiftCard.getStyleClass().add("card");
-            shiftCard.setPadding(new Insets(16));
-
-            HBox sHead = new HBox(10);
-            sHead.setAlignment(Pos.CENTER_LEFT);
-            Label sTitle = new Label("Trạng thái ca trực CSKH");
-            sTitle.getStyleClass().add("title-md");
-            Region sp = new Region();
-            HBox.setHgrow(sp, Priority.ALWAYS);
-            sHead.getChildren().addAll(sTitle, sp, shiftPill);
-
-            shiftCodeBox.getItems().setAll("Ca Sáng", "Ca Chiều", "Ca Tối");
-            shiftCodeBox.setValue(shiftLabelFromCode(session.shiftCode()));
-
-            HBox segBar = new HBox(6, shiftOnBtn, shiftBreakBtn, shiftOffBtn);
-            segBar.getStyleClass().add("seg-group");
-            for (Button b : List.of(shiftOnBtn, shiftBreakBtn, shiftOffBtn)) {
-                b.setMaxWidth(Double.MAX_VALUE);
-                HBox.setHgrow(b, Priority.ALWAYS);
-            }
-            shiftOnBtn.setOnAction(e -> updateShift("ON_DUTY"));
-            shiftBreakBtn.setOnAction(e -> updateShift("BREAK"));
-            shiftOffBtn.setOnAction(e -> updateShift("OFF_DUTY"));
-            syncShiftUi();
-
-            HBox shiftRow = new HBox(12, fieldLbl("Ca làm việc:"), shiftCodeBox, segBar);
-            shiftRow.setAlignment(Pos.CENTER_LEFT);
-            HBox.setHgrow(segBar, Priority.ALWAYS);
-
-            shiftFeedback.setWrapText(true);
-            shiftFeedback.getStyleClass().add("caption");
-            shiftCard.getChildren().addAll(sHead, shiftRow, shiftFeedback);
-            root.getChildren().add(shiftCard);
-        }
-
-        // Customer shortcuts card
-        if (session.isCustomer()) {
-            VBox custCard = new VBox(10);
-            custCard.getStyleClass().add("card");
-            custCard.setPadding(new Insets(16));
-            Label cTitle = new Label("Tiện ích khách hàng");
-            cTitle.getStyleClass().add("title-md");
-            Label cSub = new Label("Tra cứu chính sách, quy định & hướng dẫn sử dụng hệ thống.");
-            cSub.getStyleClass().add("muted");
-            Button policyBtn = new Button("Chính sách & Hướng dẫn");
-            policyBtn.getStyleClass().add("btn-secondary");
-            policyBtn.setOnAction(e -> onOpenPolicies.run());
-            custCard.getChildren().addAll(cTitle, cSub, new HBox(10, policyBtn));
-            root.getChildren().add(custCard);
-        }
+        // Policies & guide shortcut card (shared for all users)
+        VBox policyCard = new VBox(10);
+        policyCard.getStyleClass().add("card");
+        policyCard.setPadding(new Insets(16));
+        Label cTitle = new Label("Chính sách & Hướng dẫn");
+        cTitle.getStyleClass().add("title-md");
+        Label cSub = new Label("Tra cứu chính sách, quy định & hướng dẫn sử dụng hệ thống.");
+        cSub.getStyleClass().add("muted");
+        Button policyBtn = new Button("Chính sách & Hướng dẫn");
+        policyBtn.getStyleClass().add("btn-secondary");
+        policyBtn.setOnAction(e -> onOpenPolicies.run());
+        policyCard.getChildren().addAll(cTitle, cSub, new HBox(10, policyBtn));
+        root.getChildren().add(policyCard);
 
         // Session / Logout card
         VBox sessCard = new VBox(8);
@@ -513,9 +440,8 @@ public class SettingsView extends BorderPane {
         profileStaffIdLbl.setVisible(hasStaff);
         profileStaffIdLbl.setManaged(hasStaff);
 
-        String roleText = session.isAdmin() ? "Quản trị viên" : (session.isStaff() ? "Nhân viên CSKH" : "Thành viên");
-        profileRoleChip.setText(roleText);
-        profileRoleChip.getStyleClass().setAll(session.isAdmin() ? "chip-blue" : (session.isStaff() ? "chip-green" : "chip-slate"));
+        profileRoleChip.setText("Thành viên PulseDesk");
+        profileRoleChip.getStyleClass().setAll("chip-blue");
 
         editNameField.setText(session.bestDisplayName());
         editUsernameField.setText(session.username() == null ? "" : session.username());
@@ -576,46 +502,6 @@ public class SettingsView extends BorderPane {
                 }
             });
         }, "pulsedesk-pwd-change").start();
-    }
-
-    private void updateShift(String newStatus) {
-        String code = shiftCodeFromLabel(shiftCodeBox.getValue());
-        shiftFeedback.setText("Đang cập nhật trạng thái ca trực...");
-        new Thread(() -> {
-            var res = apiClient.updateShift(session, newStatus, code);
-            Platform.runLater(() -> {
-                if (res.success()) {
-                    tcpClient.sendShiftStatus(session, newStatus, code);
-                    this.session = session.withShift(newStatus, code);
-                    syncShiftUi();
-                    setFeedback(shiftFeedback, "Đã cập nhật ca trực: " + shiftStatusLabel(newStatus) + " (" + shiftLabelFromCode(code) + ").", false);
-                    onSessionUpdated.accept(this.session);
-                } else {
-                    setFeedback(shiftFeedback, res.message(), true);
-                }
-            });
-        }, "pulsedesk-shift-save").start();
-    }
-
-    private void syncShiftUi() {
-        String st = session.shiftStatus() == null ? "OFF_DUTY" : session.shiftStatus().toUpperCase(Locale.ROOT);
-        applySegActive(shiftOnBtn, "ON_DUTY".equals(st));
-        applySegActive(shiftBreakBtn, "BREAK".equals(st));
-        applySegActive(shiftOffBtn, "OFF_DUTY".equals(st));
-        shiftPill.setText("● " + shiftStatusLabel(st));
-        shiftPill.getStyleClass().setAll(switch (st) {
-            case "ON_DUTY" -> "shift-pill-on";
-            case "BREAK" -> "shift-pill-break";
-            default -> "shift-pill-off";
-        });
-    }
-
-    private static void applySegActive(Button btn, boolean active) {
-        if (active) {
-            btn.getStyleClass().setAll("button", "seg-btn", "seg-btn-active");
-        } else {
-            btn.getStyleClass().setAll("button", "seg-btn");
-        }
     }
 
     // ================= TAB 2: APPEARANCE & MESSAGING =================
@@ -1168,33 +1054,6 @@ public class SettingsView extends BorderPane {
         } catch (NumberFormatException ignored) {
             return null;
         }
-    }
-
-    private static String shiftLabelFromCode(String code) {
-        if (code == null) return "Ca Sáng";
-        return switch (code.toUpperCase(Locale.ROOT)) {
-            case "CA_CHIEU" -> "Ca Chiều";
-            case "CA_TOI" -> "Ca Tối";
-            default -> "Ca Sáng";
-        };
-    }
-
-    private static String shiftCodeFromLabel(String label) {
-        if (label == null) return "CA_SANG";
-        return switch (label) {
-            case "Ca Chiều" -> "CA_CHIEU";
-            case "Ca Tối" -> "CA_TOI";
-            default -> "CA_SANG";
-        };
-    }
-
-    private static String shiftStatusLabel(String status) {
-        if (status == null) return "Nghỉ ca";
-        return switch (status.toUpperCase(Locale.ROOT)) {
-            case "ON_DUTY" -> "Đang trực";
-            case "BREAK" -> "Giải lao";
-            default -> "Nghỉ ca";
-        };
     }
 
     private static String formatSourceLabel(EndpointSource src) {

@@ -99,32 +99,15 @@ public class UdpMulticastClient {
     }
 
     public static List<String> groupsForRole(String role) {
-        String r = role == null ? "CUSTOMER" : role.trim().toUpperCase(Locale.ROOT);
-        if ("ADMIN".equals(r)) {
-            return List.of(GROUP_ALL, GROUP_STAFF, GROUP_ADMIN);
-        }
-        if ("STAFF".equals(r)) {
-            return List.of(GROUP_ALL, GROUP_STAFF);
-        }
         return List.of(GROUP_ALL);
     }
 
     public static boolean isAllowedForRole(String channel, String groupAddress, String role) {
         if (groupAddress != null && !groupAddress.isBlank()) {
-            List<String> allowedGroups = groupsForRole(role);
-            if (!allowedGroups.contains(groupAddress.trim())) {
-                return false;
-            }
+            return GROUP_ALL.equals(groupAddress.trim());
         }
-        String r = role == null ? "CUSTOMER" : role.trim().toUpperCase(Locale.ROOT);
         String ch = channel == null ? "" : channel.trim().toUpperCase(Locale.ROOT);
-        if ("ADMIN".equals(r)) {
-            return true;
-        }
-        if ("STAFF".equals(r)) {
-            return "ALL".equals(ch) || "STAFF".equals(ch);
-        }
-        return "ALL".equals(ch);
+        return ch.isEmpty() || "ALL".equals(ch);
     }
 
     public static int resolvePort() {

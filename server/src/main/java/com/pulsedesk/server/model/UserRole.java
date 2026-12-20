@@ -4,12 +4,15 @@ import java.util.Locale;
 import java.util.Optional;
 
 /**
- * Các vai trò người dùng trong hệ thống PulseDesk.
+ * Vai trò người dùng trong hệ thống PulseDesk.
+ * Hệ thống đã hủy phân quyền cấp hệ thống: mọi tài khoản đều là USER ("Người dùng").
+ * Các hằng số cũ (CUSTOMER, STAFF, ADMIN) chỉ giữ tạm để tương thích mã kiểm thử cũ.
  */
 public enum UserRole {
-    CUSTOMER("Khách hàng"),
-    STAFF("Nhân viên tư vấn CSKH"),
-    ADMIN("Quản trị viên hệ thống");
+    USER("Người dùng"),
+    CUSTOMER("Người dùng"),
+    STAFF("Người dùng"),
+    ADMIN("Người dùng");
 
     private final String description;
 
@@ -22,11 +25,7 @@ public enum UserRole {
     }
 
     public String getStaffIdPrefix() {
-        return switch (this) {
-            case ADMIN -> "admin_";
-            case STAFF -> "staff_";
-            case CUSTOMER -> "user_";
-        };
+        return "user_";
     }
 
     public static Optional<UserRole> parseRole(String raw) {
@@ -34,39 +33,19 @@ public enum UserRole {
             return Optional.empty();
         }
         String upper = raw.trim().toUpperCase(Locale.ROOT);
-        for (UserRole role : values()) {
-            if (role.name().equals(upper)) {
-                return Optional.of(role);
-            }
-        }
-        if (upper.contains("ADMIN") || upper.contains("QUẢN TRỊ")) {
-            return Optional.of(ADMIN);
-        }
-        if (upper.contains("STAFF") || upper.contains("NHÂN VIÊN")) {
-            return Optional.of(STAFF);
-        }
-        if (upper.contains("CUSTOMER") || upper.contains("KHÁCH")) {
-            return Optional.of(CUSTOMER);
+        if ("USER".equals(upper) || upper.contains("NGƯỜI DÙNG")
+                || upper.contains("ADMIN") || upper.contains("QUẢN TRỊ")
+                || upper.contains("STAFF") || upper.contains("NHÂN VIÊN")
+                || upper.contains("CUSTOMER") || upper.contains("KHÁCH")) {
+            return Optional.of(USER);
         }
         return Optional.empty();
     }
 
     /**
-     * Kiểm tra tài khoản đăng nhập có khớp với vai trò cổng đăng nhập đang chọn hay không.
-     * Trả về null nếu hợp lệ hoặc chưa truyền expectedRole; trả về thông báo lỗi tiếng Việt nếu sai vai trò.
+     * Đã hủy phân quyền hệ thống: không chặn đăng nhập theo expectedRole.
      */
     public static String validateExpectedRole(UserRole actualRole, String userEmail, String expectedRoleRaw) {
-        if (expectedRoleRaw == null || expectedRoleRaw.isBlank()) {
-            return null;
-        }
-        Optional<UserRole> expected = parseRole(expectedRoleRaw);
-        if (expected.isPresent() && expected.get() == actualRole) {
-            return null;
-        }
-        String actualLabel = actualRole != null ? actualRole.getDescription() : "UNKNOWN";
-        String expectedLabel = expected.isPresent() ? expected.get().getDescription() : expectedRoleRaw.trim();
-        String accountLabel = userEmail != null && !userEmail.isBlank() ? userEmail : "tài khoản";
-        return "Sai phân quyền! Tài khoản '" + accountLabel + "' thuộc vai trò [" + actualLabel
-                + "], không được phép đăng nhập ở cổng [" + expectedLabel + "]!";
+        return null;
     }
 }

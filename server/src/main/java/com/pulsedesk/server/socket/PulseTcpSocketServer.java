@@ -906,23 +906,9 @@ public class PulseTcpSocketServer {
             databaseService.authenticateAsync(identifier, password).thenAccept(userOpt -> {
                 if (userOpt.isPresent()) {
                     UserDocument user = userOpt.get();
-                    String roleMismatchError = UserRole.validateExpectedRole(
-                            user.getRole(),
-                            user.getEmail(),
-                            expectedRole
-                    );
-                    if (roleMismatchError != null) {
-                        sendJson(Map.of(
-                                "type", "AUTH_RESPONSE",
-                                "status", "FAILED",
-                                "code", "ROLE_MISMATCH",
-                                "error", roleMismatchError
-                        ));
-                        return;
-                    }
                     authenticatedUserId = user.getId();
                     authenticatedEmail = user.getEmail();
-                    authenticatedRole = user.getRole().name();
+                    authenticatedRole = UserRole.USER.name();
                     String canonicalId = (user.getEmail() != null && !user.getEmail().isBlank())
                             ? user.getEmail()
                             : user.getId();
@@ -961,14 +947,8 @@ public class PulseTcpSocketServer {
             var session = sessionOpt.get();
             authenticatedUserId = session.userId();
             authenticatedEmail = session.email();
-            authenticatedRole = session.role().name();
+            authenticatedRole = UserRole.USER.name();
             bindSessionIdentity(session.preferredSenderId(), session.preferredDisplayName(), authenticatedRole);
-            if (isStaffOrAdminClient(this)) {
-                var restored = shiftAndLockService.recordHeartbeat(session.preferredSenderId());
-                if (restored != null) {
-                    broadcastShiftState(restored);
-                }
-            }
             sendJson(Map.of(
                     "type", "AUTH_TOKEN_OK",
                     "status", "SUCCESS",
@@ -1303,7 +1283,8 @@ public class PulseTcpSocketServer {
                 }
             }
 
-            boolean isCustomerSender = "CUSTOMER".equalsIgnoreCase(authenticatedRole);
+            boolean isCustomerSender = "CUSTOMER".equalsIgnoreCase(authenticatedRole)
+                    || "USER".equalsIgnoreCase(authenticatedRole);
             boolean isSupportChannel = SupportShiftAndLockService.isSupportConversation(convId);
             String senderId = resolvedSocketUserId();
             String requestedName = root.path("senderName").asText("").trim();

@@ -93,6 +93,15 @@ public class SqliteDatabaseManager {
         }
     }
 
+    private void migrateUsersRoleToUniformUser(Statement st) throws SQLException {
+        int updated = st.executeUpdate(
+                "UPDATE users SET role = 'USER' WHERE role IS NULL OR UPPER(TRIM(role)) != 'USER'"
+        );
+        if (updated > 0) {
+            log.info("Đã đồng bộ {} tài khoản trong SQLite ({}) về vai trò thống nhất USER.", updated, databaseName);
+        }
+    }
+
     public boolean ping() {
         try {
             return withReadConnection(conn -> {
@@ -135,7 +144,7 @@ public class SqliteDatabaseManager {
                         username TEXT,
                         full_name TEXT,
                         password_hash TEXT NOT NULL,
-                        role TEXT NOT NULL,
+                        role TEXT NOT NULL DEFAULT 'USER',
                         active INTEGER NOT NULL DEFAULT 1,
                         avatar_url TEXT,
                         created_at INTEGER,
@@ -143,6 +152,7 @@ public class SqliteDatabaseManager {
                     );
                 """);
                 migrateUsersUsernameColumn(conn, st);
+                migrateUsersRoleToUniformUser(st);
                 st.execute("CREATE INDEX IF NOT EXISTS idx_users_staff_id ON users(staff_id);");
 
                 st.execute("""

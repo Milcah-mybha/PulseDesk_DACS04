@@ -82,7 +82,7 @@ public class SecurityAuthRemoteServiceImpl extends UnicastRemoteObject implement
                     user.getId() != null ? user.getId() : "",
                     user.getEmail() != null ? user.getEmail() : "",
                     user.getFullName() != null ? user.getFullName() : "",
-                    user.getRole() != null ? user.getRole().name() : "CUSTOMER",
+                    "USER",
                     expiresAt
             );
 
@@ -103,24 +103,7 @@ public class SecurityAuthRemoteServiceImpl extends UnicastRemoteObject implement
 
     @Override
     public boolean verifySession(String sessionToken, String requiredRole) throws RemoteException {
-        UserAuthToken token = resolveSession(sessionToken);
-        if (token == null) {
-            return false;
-        }
-
-        if (requiredRole == null || requiredRole.isBlank()) {
-            return true;
-        }
-
-        if ("ADMIN".equalsIgnoreCase(requiredRole)) {
-            return "ADMIN".equalsIgnoreCase(token.role());
-        }
-        if ("STAFF".equalsIgnoreCase(requiredRole)) {
-            return "ADMIN".equalsIgnoreCase(token.role())
-                    || "STAFF".equalsIgnoreCase(token.role())
-                    || "SUPERVISOR".equalsIgnoreCase(token.role());
-        }
-        return true;
+        return resolveSession(sessionToken) != null;
     }
 
     @Override

@@ -108,11 +108,8 @@ public final class PulseRmiClient {
                     true
             );
 
-            int recentAuditCount = -1;
-            if (session.isStaffOrAdmin()) {
-                List<AuditEntryDto> audits = auditService.getRecentAudits(token, 5);
-                recentAuditCount = audits != null ? audits.size() : 0;
-            }
+            List<AuditEntryDto> audits = auditService.getRecentAudits(token, 5);
+            int recentAuditCount = audits != null ? audits.size() : 0;
 
             long latencyMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
             return new RmiDiagnosticResult(true, latencyMs, banner, true, totalVisibleDocs, matchedTitles, recentAuditCount, "");

@@ -422,7 +422,7 @@ public class PulseTcpClient {
                     .put("conversationId", conversationId)
                     .put("senderId", sender.serverUserId())
                     .put("senderName", sender.bestDisplayName())
-                    .put("sender", sender.isCustomer() ? "CUSTOMER" : (sender.isAdmin() ? "ADMIN" : "AGENT"))
+                    .put("sender", "USER")
                     .put("shiftCode", sender.shiftCode() == null ? "CA_SANG" : sender.shiftCode())
                     .put("message", text == null ? "" : text);
             if (replyToMessageId != null && !replyToMessageId.isBlank()) {

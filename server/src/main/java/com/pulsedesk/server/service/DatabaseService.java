@@ -135,7 +135,8 @@ public class DatabaseService {
             if (userOpt.isPresent()) {
                 UserDocument user = userOpt.get();
                 if (user.isActive() && passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
-                    log.info("Xác thực thành công cho user: {} ({})", user.getEmail(), user.getRole());
+                    user.setRole(UserRole.USER);
+                    log.info("Xác thực thành công cho user: {} (USER)", user.getEmail());
                     return Optional.of(user);
                 }
             }
@@ -146,10 +147,9 @@ public class DatabaseService {
 
     public CompletableFuture<Optional<UserDocument>> updateUserRoleAsync(String identifier, UserRole newRole) {
         return supplyDbAsync(() -> {
-            if (newRole == null) return Optional.empty();
             Optional<UserDocument> userOpt = findUserByIdentifier(identifier);
             if (userOpt.isEmpty()) return Optional.empty();
-            return Optional.of(applyRoleAndPrefix(userOpt.get(), newRole, true));
+            return Optional.of(applyRoleAndPrefix(userOpt.get(), UserRole.USER, true));
         });
     }
 
@@ -336,11 +336,11 @@ public class DatabaseService {
                 finalUsername = generateUniqueUsername(null, staffId, email);
             }
             String hashed = passwordEncoder.encode(rawPassword);
-            UserDocument newUser = new UserDocument(email, staffId, fullName, hashed, role);
+            UserDocument newUser = new UserDocument(email, staffId, fullName, hashed, UserRole.USER);
             newUser.setUsername(finalUsername);
             UserDocument saved = userRepository.save(newUser);
-            log.info("🎉 Đã tạo và lưu người dùng mới vào SQLite Server: {} (@{}, Role: {})",
-                    saved.getEmail(), saved.getUsername(), saved.getRole());
+            log.info("Đã tạo và lưu người dùng mới vào SQLite Server: {} (@{}, Role: USER)",
+                    saved.getEmail(), saved.getUsername());
             return saved;
         });
     }
@@ -354,8 +354,7 @@ public class DatabaseService {
     }
 
     public CompletableFuture<Boolean> hasAnyAdminUserAsync() {
-        return supplyDbAsync(() -> userRepository.findByRoleAndActiveTrue(UserRole.ADMIN).stream()
-                .anyMatch(u -> u.getEmail() == null || !AUTO_SEEDED_EMAILS.contains(u.getEmail().toLowerCase())));
+        return CompletableFuture.completedFuture(true);
     }
 
     public CompletableFuture<MessageDocument> saveIncomingMessageAsync(

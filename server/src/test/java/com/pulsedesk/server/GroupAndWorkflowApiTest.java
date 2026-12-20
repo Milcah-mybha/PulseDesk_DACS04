@@ -77,20 +77,20 @@ class GroupAndWorkflowApiTest {
 
     @Test
     void bootstrapStatusAndRolelessLoginWorkCorrectly() throws Exception {
-        // DB chưa có admin -> allowAdminBootstrap = true
+        // Hệ thống đã hủy phân quyền: bootstrap-status luôn trả hasAdmin=true, allowAdminBootstrap=false
         MvcResult beforeRes = mockMvc.perform(get("/api/auth/bootstrap-status"))
                 .andExpect(request().asyncStarted())
                 .andReturn();
         mockMvc.perform(asyncDispatch(beforeRes))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.hasAdmin").value(false))
-                .andExpect(jsonPath("$.allowAdminBootstrap").value(true));
+                .andExpect(jsonPath("$.hasAdmin").value(true))
+                .andExpect(jsonPath("$.allowAdminBootstrap").value(false));
 
-        // Đăng ký Admin đầu tiên (tránh email legacy AUTO_SEEDED_EMAILS "admin@pulsedesk.vn")
+        // Đăng ký tài khoản với role bất kỳ -> luôn được đồng bộ về USER
         UserDocument admin = dbService.registerUserAsync("Admin One", "quantri@pulsedesk.vn", "admin_1", "123456", UserRole.ADMIN).get();
         assertNotNull(admin.getId());
+        assertEquals(UserRole.USER, admin.getRole());
 
-        // Đã có admin -> allowAdminBootstrap = false
         MvcResult afterRes = mockMvc.perform(get("/api/auth/bootstrap-status"))
                 .andExpect(request().asyncStarted())
                 .andReturn();
@@ -108,7 +108,7 @@ class GroupAndWorkflowApiTest {
         mockMvc.perform(asyncDispatch(loginRes))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCESS"))
-                .andExpect(jsonPath("$.role").value("ADMIN"));
+                .andExpect(jsonPath("$.role").value("USER"));
     }
 
     @Test

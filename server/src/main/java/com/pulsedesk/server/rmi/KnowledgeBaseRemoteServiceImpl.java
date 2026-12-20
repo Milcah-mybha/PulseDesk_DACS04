@@ -48,8 +48,6 @@ public class KnowledgeBaseRemoteServiceImpl extends UnicastRemoteObject implemen
             throw new SecurityException("Phiên làm việc không hợp lệ hoặc đã hết hạn!");
         }
 
-        UserAuthToken session = authService.resolveSession(sessionToken);
-        boolean isStaffOrAdmin = isStaffOrAdminRole(session);
         int limit = Math.max(1, Math.min(topK <= 0 ? 5 : topK, 20));
 
         try {
@@ -63,9 +61,6 @@ public class KnowledgeBaseRemoteServiceImpl extends UnicastRemoteObject implemen
             List<KnowledgeEntryDto> result = new ArrayList<>();
             for (KnowledgeBaseDocument doc : docs) {
                 if (doc == null) {
-                    continue;
-                }
-                if (doc.isInternalOnly() && !isStaffOrAdmin) {
                     continue;
                 }
                 result.add(new KnowledgeEntryDto(
@@ -93,8 +88,8 @@ public class KnowledgeBaseRemoteServiceImpl extends UnicastRemoteObject implemen
 
     @Override
     public boolean syncKnowledgeItem(String sessionToken, KnowledgeEntryDto item) throws RemoteException {
-        if (!authService.verifySession(sessionToken, "STAFF")) {
-            throw new SecurityException("Bạn không có quyền cập nhật cơ sở tri thức!");
+        if (!authService.verifySession(sessionToken, null)) {
+            throw new SecurityException("Phiên làm việc không hợp lệ hoặc đã hết hạn!");
         }
         if (item == null || item.title() == null || item.title().isBlank()) {
             throw new IllegalArgumentException("Thông tin tài liệu tri thức không hợp lệ.");
@@ -124,10 +119,8 @@ public class KnowledgeBaseRemoteServiceImpl extends UnicastRemoteObject implemen
         if (!authService.verifySession(sessionToken, null)) {
             throw new SecurityException("Phiên làm việc không hợp lệ hoặc đã hết hạn!");
         }
-        UserAuthToken session = authService.resolveSession(sessionToken);
-        boolean isStaffOrAdmin = isStaffOrAdminRole(session);
         long count = knowledgeBaseRepository.findAll().stream()
-                .filter(doc -> doc != null && (isStaffOrAdmin || !doc.isInternalOnly()))
+                .filter(doc -> doc != null)
                 .count();
         return (int) count;
     }
