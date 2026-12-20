@@ -34,6 +34,8 @@ public class PulseApiClient {
     public record SpamEntry(String conversationId, boolean spam, String reason, int spamScore) {}
     public record PolishResult(String question, String answer, String category, String department, List<String> tags, String suggestedScope, int piiRedactedCount) {}
     public record SimulationResult(String answer, double confidence, String routingDecision, int matchedMemoryCount, int matchedDocCount) {}
+    public record PublicKeyInfo(boolean success, String publicKeyBase64, String fingerprint, String algorithm, String errorMessage) {}
+    public record FileHeadInfo(int statusCode, boolean unmodified, String fileName, String mimeType, long contentLength, String sha256) {}
 
     public static String defaultShiftCodeByHour() {
         int hour = LocalTime.now().getHour();
@@ -1661,7 +1663,7 @@ public class PulseApiClient {
                 o.optString("requestedByName", ""), o.optString("reviewedByName", ""),
                 o.optString("rejectReason", ""), o.optString("invoiceNumber", ""), o.optString("pdfFileName", ""),
                 o.optString("pdfFileId", ""), o.optString("pdfSha256", ""), o.optLong("pdfSizeBytes", 0L),
-                o.optLong("requestedAt", 0L)
+                o.optLong("requestedAt", 0L), o.optString("digitalSignature", ""), o.optString("signerKeyFingerprint", "")
         );
     }
 
@@ -1712,6 +1714,105 @@ public class PulseApiClient {
                     ok ? "Đã từ chối yêu cầu hóa đơn." : json.optString("error", "Không thể từ chối yêu cầu."), null);
         } catch (Exception ex) {
             return new ActionResponse(false, "ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    // ================= SECURITY PUBLIC KEY, MULTICAST & HTTP HEAD =================
+
+    public PublicKeyInfo fetchServerPublicKey() {
+        try {
+            HttpResponse<String> resp = http.send(req("/security/public-key", 5).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new PublicKeyInfo(
+                        true,
+                        json.optString("publicKey", ""),
+                        json.optString("fingerprint", ""),
+                        json.optString("algorithm", "RSA-2048"),
+                        ""
+                );
+            }
+            return new PublicKeyInfo(false, "", "", "", json.optString("error", "Không lấy được khóa công khai."));
+        } catch (Exception ex) {
+            return new PublicKeyInfo(false, "", "", "", "Lỗi kết nối: " + ex.getMessage());
+        }
+    }
+
+    public ActionResponse sendMulticastAnnouncement(String channel, String priority, String title, String message) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("channel", channel == null ? "ALL" : channel)
+                    .put("priority", priority == null ? "INFO" : priority)
+                    .put("title", title == null ? "" : title.trim())
+                    .put("message", message == null ? "" : message.trim());
+            HttpResponse<String> resp = http.send(req("/multicast/announce", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, ok ? "SENT" : "ERROR",
+                    json.optString(ok ? "message" : "error", ok ? "Đã phát thông báo UDP Multicast." : "Không thể phát thông báo."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    public List<UdpMulticastClient.MulticastAnnouncementItem> fetchMulticastAnnouncements() {
+        List<UdpMulticastClient.MulticastAnnouncementItem> list = new ArrayList<>();
+        try {
+            HttpResponse<String> resp = http.send(req("/multicast/announcements", 5).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return list;
+            JSONArray arr = parseJsonObj(resp.body()).optJSONArray("items");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    list.add(new UdpMulticastClient.MulticastAnnouncementItem(
+                            o.optString("id", ""),
+                            o.optString("channel", "ALL"),
+                            o.optString("groupAddress", UdpMulticastClient.GROUP_ALL),
+                            o.optInt("port", UdpMulticastClient.DEFAULT_MULTICAST_PORT),
+                            o.optString("priority", "INFO"),
+                            o.optString("title", ""),
+                            o.optString("message", ""),
+                            o.optString("senderName", ""),
+                            o.optString("senderRole", ""),
+                            o.optLong("timestamp", 0L)
+                    ));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return list;
+    }
+
+    public FileHeadInfo headFileMetadata(String fileId, String cachedSha256) {
+        if (fileId == null || fileId.isBlank()) {
+            return new FileHeadInfo(400, false, "", "", 0L, "");
+        }
+        try {
+            HttpRequest.Builder b = req("/files/" + enc(fileId), 5)
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody());
+            if (cachedSha256 != null && !cachedSha256.isBlank()) {
+                b.header("If-None-Match", "\"" + cachedSha256.trim().toLowerCase(Locale.ROOT) + "\"");
+            }
+            HttpResponse<Void> resp = http.send(b.build(), HttpResponse.BodyHandlers.discarding());
+            int code = resp.statusCode();
+            String sha = resp.headers().firstValue("X-File-Sha256").orElse("");
+            if (sha.isBlank()) {
+                sha = resp.headers().firstValue("ETag").orElse("").replace("\"", "");
+            }
+            String fileName = resp.headers().firstValue("X-File-Name").orElse("");
+            String mimeType = resp.headers().firstValue("Content-Type").orElse("application/octet-stream");
+            long len = resp.headers().firstValue("Content-Length").map(s -> {
+                try { return Long.parseLong(s.trim()); } catch (Exception ignored) { return 0L; }
+            }).orElse(0L);
+            return new FileHeadInfo(code, code == 304, fileName, mimeType, len, sha);
+        } catch (Exception ex) {
+            return new FileHeadInfo(0, false, "", "", 0L, "");
         }
     }
 

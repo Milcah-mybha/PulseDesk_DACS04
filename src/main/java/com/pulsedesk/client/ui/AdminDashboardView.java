@@ -5,8 +5,10 @@ import com.pulsedesk.client.model.InvoiceRequestDto;
 import com.pulsedesk.client.model.RegisteredUserDto;
 import com.pulsedesk.client.model.SupportLockDto;
 import com.pulsedesk.client.model.UserSession;
+import com.pulsedesk.client.service.ClientDigitalSignatureVerifier;
 import com.pulsedesk.client.service.FileTransferClient;
 import com.pulsedesk.client.service.PulseApiClient;
+import com.pulsedesk.client.service.UdpMulticastClient;
 import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -51,6 +53,7 @@ public class AdminDashboardView extends BorderPane {
     private final Tab monitorTab = new Tab("Giám sát ca trực & Hàng đợi");
     private final Tab invoicesTab = new Tab("Duyệt Hóa đơn PDF");
     private final Tab usersTab = new Tab("Tài khoản & Phân quyền");
+    private final Tab multicastTab = new Tab("Thông báo Multicast LAN");
 
     private final VBox rosterBox = new VBox(8);
     private final VBox queueBox = new VBox(8);
@@ -67,8 +70,15 @@ public class AdminDashboardView extends BorderPane {
     private final ComboBox<String> userRoleFilter = new ComboBox<>();
     private final VBox usersListBox = new VBox(8);
 
+    private final ComboBox<String> mcChannelBox = new ComboBox<>();
+    private final ComboBox<String> mcPriorityBox = new ComboBox<>();
+    private final TextField mcTitleField = new TextField();
+    private final TextArea mcMessageArea = new TextArea();
+    private final VBox mcHistoryBox = new VBox(8);
+
     private List<RegisteredUserDto> cachedUsers = List.of();
     private List<InvoiceRequestDto> cachedInvoices = List.of();
+    private List<UdpMulticastClient.MulticastAnnouncementItem> cachedMulticasts = List.of();
 
     private final ScheduledExecutorService debounceExec = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "pulsedesk-admin-debounce");
@@ -216,7 +226,86 @@ public class AdminDashboardView extends BorderPane {
         usersRoot.getChildren().addAll(userControls, userScroll);
         usersTab.setContent(usersRoot);
 
-        tabPane.getTabs().addAll(monitorTab, invoicesTab, usersTab);
+        // Tab 4: Thông báo UDP Multicast LAN (cổng 8892)
+        multicastTab.setContent(buildMulticastTabContent());
+
+        tabPane.getTabs().addAll(monitorTab, invoicesTab, usersTab, multicastTab);
+    }
+
+    private VBox buildMulticastTabContent() {
+        VBox root = new VBox(12);
+        root.setPadding(new Insets(14, 18, 18, 18));
+
+        VBox form = new VBox(8);
+        form.getStyleClass().add("card");
+        form.setPadding(new Insets(14));
+
+        Label formTitle = new Label("Phát thông báo LAN qua UDP Multicast (IP lớp D, cổng 8892)");
+        formTitle.getStyleClass().add("title-md");
+        Label formSub = new Label("Chỉ gửi 1 gói UDP Multicast có ký HMAC-SHA256 — các máy khách trong nhóm nhận đồng loạt.");
+        formSub.getStyleClass().add("caption");
+        formSub.setWrapText(true);
+
+        mcChannelBox.getItems().setAll(
+                "ALL (239.255.10.1)",
+                "STAFF (239.255.10.2)",
+                "ADMIN (239.255.10.3)"
+        );
+        mcChannelBox.setValue("ALL (239.255.10.1)");
+
+        mcPriorityBox.getItems().setAll("INFO", "WARNING", "URGENT");
+        mcPriorityBox.setValue("INFO");
+
+        HBox selectRow = new HBox(10,
+                new Label("Nhóm nhận:"), mcChannelBox,
+                new Label("Mức độ:"), mcPriorityBox
+        );
+        selectRow.setAlignment(Pos.CENTER_LEFT);
+
+        mcTitleField.setPromptText("Tiêu đề thông báo (VD: Bảo trì hệ thống thanh toán lúc 22:00)");
+        VietnameseTelexIme.install(mcTitleField);
+        mcMessageArea.setPromptText("Nội dung chi tiết thông báo gửi tới mạng LAN...");
+        mcMessageArea.setPrefRowCount(3);
+        mcMessageArea.setWrapText(true);
+        VietnameseTelexIme.install(mcMessageArea);
+
+        Button sendMcBtn = new Button("Phát thông báo Multicast (UDP 8892)");
+        sendMcBtn.getStyleClass().add("btn-primary");
+        sendMcBtn.setOnAction(e -> {
+            String rawCh = mcChannelBox.getValue() == null ? "ALL" : mcChannelBox.getValue();
+            String channel = rawCh.split(" ", 2)[0].trim();
+            String priority = mcPriorityBox.getValue() == null ? "INFO" : mcPriorityBox.getValue();
+            String title = mcTitleField.getText() == null ? "" : mcTitleField.getText().trim();
+            String msg = mcMessageArea.getText() == null ? "" : mcMessageArea.getText().trim();
+            if (title.isEmpty() || msg.isEmpty()) {
+                showFeedback("Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo Multicast.", true);
+                return;
+            }
+            sendMcBtn.setDisable(true);
+            new Thread(() -> {
+                var res = apiClient.sendMulticastAnnouncement(channel, priority, title, msg);
+                Platform.runLater(() -> {
+                    sendMcBtn.setDisable(false);
+                    showFeedback(res.message(), !res.success());
+                    if (res.success()) {
+                        mcTitleField.clear();
+                        mcMessageArea.clear();
+                        reloadMulticastOnly();
+                    }
+                });
+            }, "pulsedesk-admin-mc-send").start();
+        });
+
+        form.getChildren().addAll(formTitle, formSub, selectRow, mcTitleField, mcMessageArea, sendMcBtn);
+
+        Label histTitle = new Label("Lịch sử thông báo Multicast đã phát gần đây");
+        histTitle.getStyleClass().add("title-md");
+        ScrollPane histScroll = new ScrollPane(mcHistoryBox);
+        histScroll.setFitToWidth(true);
+        VBox.setVgrow(histScroll, Priority.ALWAYS);
+
+        root.getChildren().addAll(form, histTitle, histScroll);
+        return root;
     }
 
     public void reloadAll() {
@@ -225,19 +314,64 @@ public class AdminDashboardView extends BorderPane {
             PulseApiClient.SupportSnapshot sup = apiClient.fetchSupportState();
             List<ConversationItem> convs = apiClient.fetchConversations();
             List<InvoiceRequestDto> allInvoices = apiClient.fetchInvoices(null, "ALL");
+            List<UdpMulticastClient.MulticastAnnouncementItem> multicasts = apiClient.fetchMulticastAnnouncements();
             long pendingCount = allInvoices.stream()
                     .filter(i -> "PENDING_ADMIN".equalsIgnoreCase(i.status()))
                     .count();
             Platform.runLater(() -> {
                 this.cachedUsers = users;
                 this.cachedInvoices = allInvoices;
+                this.cachedMulticasts = multicasts;
                 updateInvoicePendingBadge(pendingCount);
                 renderMonitor(users, sup, convs);
                 renderInvoices();
                 renderUsers();
+                renderMulticasts();
                 kpiUsers.setText(String.valueOf(users.size()));
             });
         }, "pulsedesk-admin-load-all").start();
+    }
+
+    private void reloadMulticastOnly() {
+        new Thread(() -> {
+            List<UdpMulticastClient.MulticastAnnouncementItem> multicasts = apiClient.fetchMulticastAnnouncements();
+            Platform.runLater(() -> {
+                this.cachedMulticasts = multicasts;
+                renderMulticasts();
+            });
+        }, "pulsedesk-admin-mc-load").start();
+    }
+
+    private void renderMulticasts() {
+        mcHistoryBox.getChildren().clear();
+        if (cachedMulticasts == null || cachedMulticasts.isEmpty()) {
+            mcHistoryBox.getChildren().add(muted("Chưa có thông báo UDP Multicast nào được phát trong phiên này."));
+            return;
+        }
+        for (var m : cachedMulticasts) {
+            VBox card = new VBox(4);
+            card.getStyleClass().add("card");
+            card.setPadding(new Insets(10, 12, 10, 12));
+            HBox top = new HBox(8);
+            top.setAlignment(Pos.CENTER_LEFT);
+            Label t = new Label("[" + m.channel() + " • " + m.groupAddress() + ":" + m.port() + "] " + m.title());
+            t.setStyle("-fx-font-weight: bold;");
+            Region sp = new Region();
+            HBox.setHgrow(sp, Priority.ALWAYS);
+            Label pri = new Label(m.priority());
+            pri.getStyleClass().add(switch (m.priority()) {
+                case "URGENT" -> "chip-red";
+                case "WARNING" -> "chip-amber";
+                default -> "chip-blue";
+            });
+            top.getChildren().addAll(t, sp, pri);
+            Label msgLbl = new Label(m.message());
+            msgLbl.setWrapText(true);
+            Label meta = new Label("Người phát: " + m.senderName() + " (" + m.senderRole() + ")");
+            meta.getStyleClass().add("caption");
+            card.getChildren().addAll(top, msgLbl, meta);
+            mcHistoryBox.getChildren().add(card);
+        }
     }
 
     private void reloadMonitorOnly() {
@@ -541,6 +675,30 @@ public class AdminDashboardView extends BorderPane {
                 dlBtn.getStyleClass().add("btn-secondary");
                 dlBtn.setOnAction(e -> downloadAndOpenPdf(item.pdfFileId(), fn, dlBtn));
                 actions.getChildren().add(dlBtn);
+
+                if (item.digitalSignature() != null && !item.digitalSignature().isBlank()) {
+                    String fp = item.signerKeyFingerprint().isBlank() ? "RSA" : item.signerKeyFingerprint();
+                    Label sigChip = new Label("RSA-2048 • " + fp);
+                    sigChip.getStyleClass().add("chip-blue");
+
+                    Button verifyBtn = new Button("Kiểm tra chữ ký số");
+                    verifyBtn.getStyleClass().add("btn-ghost");
+                    verifyBtn.setOnAction(e -> {
+                        verifyBtn.setDisable(true);
+                        File localPdf = new File(FileTransferClient.defaultDownloadDir(), FileTransferClient.sanitizeFileName(fn));
+                        new Thread(() -> {
+                            var keyInfo = apiClient.fetchServerPublicKey();
+                            var vr = keyInfo.success()
+                                    ? ClientDigitalSignatureVerifier.verifyInvoice(item, keyInfo.publicKeyBase64(), localPdf)
+                                    : new ClientDigitalSignatureVerifier.VerificationResult(false, false, false, "", keyInfo.errorMessage());
+                            Platform.runLater(() -> {
+                                verifyBtn.setDisable(false);
+                                showFeedback("Hóa đơn " + item.invoiceNumber() + ": " + vr.summary(), !vr.valid());
+                            });
+                        }, "pulsedesk-admin-inv-verify").start();
+                    });
+                    actions.getChildren().addAll(sigChip, verifyBtn);
+                }
             }
             if ("REJECTED".equals(st) && !item.rejectReason().isBlank()) {
                 Label r = new Label("Lý do từ chối: " + item.rejectReason());

@@ -34,6 +34,16 @@ pulsedesk:
     port: ${PULSEDESK_DISCOVERY_PORT:8891}
     server-name: ${PULSEDESK_SERVER_NAME:PulseDesk-Server}
 
+  multicast:
+    enabled: ${MULTICAST_ENABLED:true}
+    port: ${MULTICAST_PORT:8892}
+    ttl: ${MULTICAST_TTL:2}
+    secret: ${PULSEDESK_MULTICAST_SECRET:PulseDesk-Multicast-Key-2026!}
+
+  security:
+    http-rate-limit:
+      enabled: ${HTTP_RATE_LIMIT_ENABLED:true}
+
   ml-service:
     enabled: ${ML_SERVICE_ENABLED:true}
     url: ${ML_SERVICE_URL:http://127.0.0.1:5001}

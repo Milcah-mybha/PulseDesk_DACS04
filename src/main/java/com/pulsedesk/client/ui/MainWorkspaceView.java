@@ -9,6 +9,7 @@ import com.pulsedesk.client.service.LocalClientConfig;
 import com.pulsedesk.client.service.PulseApiClient;
 import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerEndpointConfig;
+import com.pulsedesk.client.service.UdpMulticastClient;
 import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
@@ -82,6 +83,11 @@ public class MainWorkspaceView extends StackPane {
     private final SettingsView settingsView;
 
     private final PulseTcpClient.TcpListener tcpListener;
+    private final UdpMulticastClient multicastClient;
+    private final java.util.function.Consumer<UdpMulticastClient.MulticastAnnouncementItem> multicastListener =
+            item -> Platform.runLater(() -> showMulticastBanner(item));
+    private final HBox multicastBanner = new HBox(10);
+    private final Label multicastBannerLabel = new Label("");
 
     public MainWorkspaceView(
             Stage ownerStage,
@@ -90,10 +96,22 @@ public class MainWorkspaceView extends StackPane {
             PulseTcpClient tcpClient,
             Runnable onLogout
     ) {
+        this(ownerStage, session, apiClient, tcpClient, null, onLogout);
+    }
+
+    public MainWorkspaceView(
+            Stage ownerStage,
+            UserSession session,
+            PulseApiClient apiClient,
+            PulseTcpClient tcpClient,
+            UdpMulticastClient multicastClient,
+            Runnable onLogout
+    ) {
         this.ownerStage = ownerStage;
         this.session = session;
         this.apiClient = apiClient;
         this.tcpClient = tcpClient;
+        this.multicastClient = multicastClient;
         this.onLogout = onLogout;
 
         this.chatPane = new ChatPaneView(
@@ -142,10 +160,17 @@ public class MainWorkspaceView extends StackPane {
         HBox.setHgrow(rightStage, Priority.ALWAYS);
 
         shell.getChildren().addAll(zaloRail, convPanel, rightStage);
-        getChildren().add(UiKit.wrapAmbientBackdrop(shell));
+        VBox.setVgrow(shell, Priority.ALWAYS);
+
+        configureMulticastBanner();
+        VBox rootWrap = new VBox(6, multicastBanner, shell);
+        getChildren().add(UiKit.wrapAmbientBackdrop(rootWrap));
 
         this.tcpListener = createTcpListener();
         tcpClient.addListener(tcpListener);
+        if (this.multicastClient != null) {
+            this.multicastClient.addListener(multicastListener);
+        }
         VietnameseTelexIme.addEnabledListener(imeListener);
         addEventFilter(KeyEvent.KEY_PRESSED, ev -> {
             if (ev.isAltDown() && !ev.isControlDown() && !ev.isMetaDown() && ev.getCode() == KeyCode.V) {
@@ -160,8 +185,59 @@ public class MainWorkspaceView extends StackPane {
 
     public void dispose() {
         tcpClient.removeListener(tcpListener);
+        if (multicastClient != null) {
+            multicastClient.removeListener(multicastListener);
+        }
         VietnameseTelexIme.removeEnabledListener(imeListener);
         settingsView.dispose();
+    }
+
+    private void configureMulticastBanner() {
+        multicastBanner.setAlignment(Pos.CENTER_LEFT);
+        multicastBanner.setPadding(new Insets(8, 14, 8, 14));
+        multicastBanner.setVisible(false);
+        multicastBanner.setManaged(false);
+        VBox.setMargin(multicastBanner, new Insets(8, 10, 0, 10));
+
+        multicastBannerLabel.setWrapText(true);
+        multicastBannerLabel.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(multicastBannerLabel, Priority.ALWAYS);
+
+        Button closeBtn = new Button("Đóng");
+        closeBtn.getStyleClass().add("btn-ghost");
+        closeBtn.setOnAction(e -> {
+            multicastBanner.setVisible(false);
+            multicastBanner.setManaged(false);
+        });
+        multicastBanner.getChildren().setAll(multicastBannerLabel, closeBtn);
+    }
+
+    private void showMulticastBanner(UdpMulticastClient.MulticastAnnouncementItem item) {
+        if (item == null) return;
+        String pri = item.priority() == null ? "INFO" : item.priority().toUpperCase(Locale.ROOT);
+        String bg;
+        String border;
+        String fg;
+        if ("URGENT".equals(pri)) {
+            bg = "#FEF2F2";
+            border = "#EF4444";
+            fg = "#991B1B";
+        } else if ("WARNING".equals(pri)) {
+            bg = "#FFFBEB";
+            border = "#F59E0B";
+            fg = "#92400E";
+        } else {
+            bg = "#EFF6FF";
+            border = "#3B82F6";
+            fg = "#1E3A8A";
+        }
+        multicastBanner.setStyle("-fx-background-color: " + bg + "; -fx-border-color: " + border
+                + "; -fx-border-width: 1; -fx-background-radius: 10; -fx-border-radius: 10;");
+        multicastBannerLabel.setStyle("-fx-font-size: 12.5px; -fx-font-weight: bold; -fx-text-fill: " + fg + ";");
+        String sender = item.senderName() == null || item.senderName().isBlank() ? "Hệ thống" : item.senderName();
+        multicastBannerLabel.setText("[UDP Multicast " + item.groupAddress() + "] " + item.title() + ": " + item.message() + " — " + sender);
+        multicastBanner.setVisible(true);
+        multicastBanner.setManaged(true);
     }
 
     private void handleSessionUpdated(UserSession updated) {

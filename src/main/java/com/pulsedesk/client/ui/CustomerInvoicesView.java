@@ -1,6 +1,7 @@
 package com.pulsedesk.client.ui;
 
 import com.pulsedesk.client.model.InvoiceRequestDto;
+import com.pulsedesk.client.service.ClientDigitalSignatureVerifier;
 import com.pulsedesk.client.service.FileTransferClient;
 import com.pulsedesk.client.service.PulseApiClient;
 import javafx.application.Platform;
@@ -189,6 +190,25 @@ public class CustomerInvoicesView extends BorderPane {
                 HBox fileRow = new HBox(10, pdfBtn, fileInfo);
                 fileRow.setAlignment(Pos.CENTER_LEFT);
                 card.getChildren().add(fileRow);
+
+                if (item.digitalSignature() != null && !item.digitalSignature().isBlank()) {
+                    String fp = item.signerKeyFingerprint().isBlank() ? "RSA" : item.signerKeyFingerprint();
+                    Label sigChip = new Label("Đã ký số RSA-2048 • Key: " + fp);
+                    sigChip.getStyleClass().add("chip-blue");
+
+                    Label verifyLbl = new Label("");
+                    verifyLbl.setWrapText(true);
+                    verifyLbl.setVisible(false);
+                    verifyLbl.setManaged(false);
+
+                    Button verifyBtn = new Button("Xác thực chữ ký số");
+                    verifyBtn.getStyleClass().add("btn-secondary");
+                    verifyBtn.setOnAction(e -> verifyInvoiceSignatureAsync(item, existing, verifyBtn, verifyLbl));
+
+                    HBox sigRow = new HBox(10, sigChip, verifyBtn);
+                    sigRow.setAlignment(Pos.CENTER_LEFT);
+                    card.getChildren().addAll(sigRow, verifyLbl);
+                }
             }
 
             listBox.getChildren().add(card);
@@ -234,6 +254,27 @@ public class CustomerInvoicesView extends BorderPane {
                 });
             }
         }, "pulsedesk-my-inv-dl").start();
+    }
+
+    private void verifyInvoiceSignatureAsync(InvoiceRequestDto item, File localFile, Button btn, Label resultLbl) {
+        btn.setDisable(true);
+        resultLbl.setText("Đang tải khóa công khai RSA-2048 và xác thực chữ ký...");
+        resultLbl.setStyle("-fx-text-fill: #1D4ED8; -fx-font-size: 12px;");
+        resultLbl.setVisible(true);
+        resultLbl.setManaged(true);
+
+        new Thread(() -> {
+            var keyInfo = apiClient.fetchServerPublicKey();
+            ClientDigitalSignatureVerifier.VerificationResult vr = keyInfo.success()
+                    ? ClientDigitalSignatureVerifier.verifyInvoice(item, keyInfo.publicKeyBase64(), localFile)
+                    : new ClientDigitalSignatureVerifier.VerificationResult(false, false, false, "", keyInfo.errorMessage());
+            Platform.runLater(() -> {
+                btn.setDisable(false);
+                resultLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12px; -fx-text-fill: "
+                        + (vr.valid() ? "#059669" : "#B91C1C") + ";");
+                resultLbl.setText((vr.valid() ? "✔ " : "✖ ") + vr.summary());
+            });
+        }, "pulsedesk-inv-verify").start();
     }
 
     private static Label mutedLabel(String text) {

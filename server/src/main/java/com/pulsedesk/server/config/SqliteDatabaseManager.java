@@ -332,9 +332,12 @@ public class SqliteDatabaseManager {
                         pdf_file_id TEXT,
                         pdf_file_name TEXT,
                         pdf_sha256 TEXT,
-                        pdf_size_bytes INTEGER
+                        pdf_size_bytes INTEGER,
+                        digital_signature TEXT,
+                        signer_key_fingerprint TEXT
                     );
                 """);
+                migrateInvoiceSignatureColumns(conn, st);
                 st.execute("CREATE INDEX IF NOT EXISTS idx_invoice_conv ON invoice_requests(conversation_id);");
 
                 st.execute("""
@@ -462,6 +465,12 @@ public class SqliteDatabaseManager {
         addColumnIfMissing(st, cols, "messages", "recalled", "INTEGER NOT NULL DEFAULT 0");
         addColumnIfMissing(st, cols, "messages", "recalled_by", "TEXT");
         addColumnIfMissing(st, cols, "messages", "pinned", "INTEGER NOT NULL DEFAULT 0");
+    }
+
+    private void migrateInvoiceSignatureColumns(Connection conn, Statement st) throws SQLException {
+        Set<String> cols = readTableColumns(st, "invoice_requests");
+        addColumnIfMissing(st, cols, "invoice_requests", "digital_signature", "TEXT");
+        addColumnIfMissing(st, cols, "invoice_requests", "signer_key_fingerprint", "TEXT");
     }
 
     private Set<String> readTableColumns(Statement st, String tableName) throws SQLException {
