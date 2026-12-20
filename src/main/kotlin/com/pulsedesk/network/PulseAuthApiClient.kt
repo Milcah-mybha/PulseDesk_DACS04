@@ -33,8 +33,10 @@ data class AuthResult(
  * Client kết nối REST API của Spring Boot Server (kết nối trực tiếp tới MongoDB Atlas).
  */
 object PulseAuthApiClient {
-    private const val BASE_URL = "http://localhost:8080/api/auth"
-    private const val API_ROOT_URL = "http://localhost:8080/api"
+    private val BASE_URL: String
+        get() = ServerEndpointConfig.authBaseUrl
+    private val API_ROOT_URL: String
+        get() = ServerEndpointConfig.apiRoot
     private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
 
     @Volatile
@@ -93,7 +95,7 @@ object PulseAuthApiClient {
             BackendStatus.FAILED ->
                 "Không thể tự động khởi động Backend Server: ${snap.detailMessage ?: ex?.message ?: "Lỗi không xác định"}"
             else ->
-                "Không thể kết nối Backend Server (http://localhost:8080)${ex?.message?.let { ": $it" } ?: ""}"
+                "Không thể kết nối Backend Server (${ServerEndpointConfig.httpOrigin})${ex?.message?.let { ": $it" } ?: ""}"
         }
         return AuthResult(success = false, errorMessage = message)
     }

@@ -21,8 +21,6 @@ import javax.crypto.spec.SecretKeySpec
  */
 object PulseUdpHeartbeatClient {
 
-    private const val SERVER_HOST = "127.0.0.1"
-    private const val SERVER_PORT = 8889
     private const val PACKET_SIZE_V2 = 91
 
     private val sequenceCounter = AtomicInteger(1)
@@ -48,10 +46,11 @@ object PulseUdpHeartbeatClient {
             try {
                 socket = DatagramSocket()
                 socket.soTimeout = 2500
-                val serverAddress = InetAddress.getByName(SERVER_HOST)
 
                 while (isActive && isRunning) {
                     try {
+                        val ep = ServerEndpointConfig.current
+                        val serverAddress = InetAddress.getByName(ep.host)
                         val seq = sequenceCounter.getAndIncrement()
                         val packetBytes = buildSecurePresencePacket(
                             type = TYPE_HEARTBEAT,
@@ -60,7 +59,7 @@ object PulseUdpHeartbeatClient {
                             status = STATUS_ONLINE
                         )
 
-                        val sendPacket = DatagramPacket(packetBytes, packetBytes.size, serverAddress, SERVER_PORT)
+                        val sendPacket = DatagramPacket(packetBytes, packetBytes.size, serverAddress, ep.udpPort)
                         socket.send(sendPacket)
 
                         // Chờ nhận gói tin ACK 91 bytes xác nhận từ Server

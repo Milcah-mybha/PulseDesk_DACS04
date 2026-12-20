@@ -33,8 +33,10 @@ data class AiQueryResult(
  */
 object PulseAiApiClient {
 
-    private const val API_ROOT = "http://localhost:8080/api"
-    private const val BACKEND_URL = "$API_ROOT/ai/query"
+    private val API_ROOT: String
+        get() = ServerEndpointConfig.apiRoot
+    private val BACKEND_URL: String
+        get() = "${ServerEndpointConfig.apiRoot}/ai/query"
 
     private val httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(6))

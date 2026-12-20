@@ -42,6 +42,7 @@ import com.pulsedesk.network.AuthResult
 import com.pulsedesk.network.BackendStatus
 import com.pulsedesk.network.EmbeddedServerManager
 import com.pulsedesk.network.PulseAuthApiClient
+import com.pulsedesk.network.ServerEndpointConfig
 import com.pulsedesk.ui.components.AppLogo
 import com.pulsedesk.ui.components.PulseDeskRootBackground
 import com.pulsedesk.ui.components.glassmorphism
@@ -170,6 +171,9 @@ fun AuthScreen(
     var isAuthenticating by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     val serverState by EmbeddedServerManager.state.collectAsState()
+    val serverEndpoint by ServerEndpointConfig.endpoint.collectAsState()
+    var showServerConfig by remember { mutableStateOf(false) }
+    var serverHostInput by remember(serverEndpoint.host) { mutableStateOf(serverEndpoint.host) }
     val scope = rememberCoroutineScope()
 
     PulseDeskRootBackground {
@@ -333,7 +337,7 @@ fun AuthScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Không thể kết nối máy chủ hệ thống.",
+                                text = serverState.summaryText.ifBlank { "Không thể kết nối máy chủ hệ thống." },
                                 color = Color(0xFFB91C1C),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -512,6 +516,115 @@ fun AuthScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // 8. Thanh trạng thái & chuyển nhanh IP máy chủ (hỗ trợ triển khai nhiều máy / LAN)
+                val dotColor = when (serverState.status) {
+                    BackendStatus.READY_CLOUD -> NeonGreen
+                    BackendStatus.READY_DB_OFFLINE -> AmberVip
+                    BackendStatus.STARTING -> NeonCyan
+                    BackendStatus.FAILED -> StatusError
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFF1F5F9))
+                        .border(0.8.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Máy chủ: ${serverEndpoint.host}",
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = if (showServerConfig) "Ẩn" else "Đổi máy chủ",
+                        color = Color(0xFF0284C7),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showServerConfig = !showServerConfig }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (showServerConfig) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF8FAFC))
+                            .border(0.8.dp, Color(0xFFCBD5E1), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AuthInputField(
+                            label = "Địa chỉ IP / tên miền máy chủ",
+                            value = serverHostInput,
+                            onValueChange = { serverHostInput = it },
+                            placeholder = "VD: 192.168.1.50",
+                            leadingIcon = Icons.Default.Router
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Brush.horizontalGradient(listOf(Color(0xFF0284C7), Color(0xFF22A06B))))
+                                    .clickable {
+                                        val trimmed = serverHostInput.trim()
+                                        if (trimmed.isNotBlank()) {
+                                            statusMessage = null
+                                            EmbeddedServerManager.connectToRemote(rawHost = trimmed, persist = true)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Kết nối", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFFE0F2FE))
+                                    .border(0.8.dp, Color(0xFF7DD3FC), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        statusMessage = null
+                                        EmbeddedServerManager.rediscoverLanAndConnect()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Tìm LAN", color = Color(0xFF0369A1), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }

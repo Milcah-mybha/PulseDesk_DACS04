@@ -35,7 +35,7 @@ public class PulseDeskServerApplication {
      * Phiên bản trả về void để Kotlin Client gọi mà không cần phụ thuộc spring-context lúc compile.
      */
     public static void ensureEmbeddedStarted() {
-        startEmbedded();
+        startEmbedded("--pulsedesk.discovery.enabled=false");
     }
 
     /**

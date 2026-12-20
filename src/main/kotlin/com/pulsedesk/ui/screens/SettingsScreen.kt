@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pulsedesk.network.BackendStatus
 import com.pulsedesk.network.EmbeddedServerManager
+import com.pulsedesk.network.ServerEndpointConfig
 import com.pulsedesk.ui.components.glassmorphism
 import com.pulsedesk.ui.theme.*
 import kotlinx.coroutines.launch
@@ -106,7 +107,7 @@ fun SettingsScreen(
         if (!isAdmin) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "🔒 Chế độ Nhân viên: Chỉ Quản trị viên (Admin) mới được phép thay đổi địa chỉ IP/Port Server lõi. Bạn vẫn có thể kiểm tra độ trễ kết nối (Ping).",
+                text = "ℹ️ Bạn có thể tự tìm máy chủ trong mạng LAN hoặc nhập IP máy chủ PulseDesk để kết nối từ máy trạm này.",
                 color = TextMuted,
                 fontSize = 11.5.sp,
                 lineHeight = 15.sp
@@ -125,8 +126,8 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 SettingsTextField(
                     value = serverHost,
-                    onValueChange = { if (isAdmin) serverHost = it },
-                    readOnly = !isAdmin
+                    onValueChange = { serverHost = it },
+                    readOnly = false
                 )
             }
 
@@ -136,8 +137,8 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 SettingsTextField(
                     value = serverPort,
-                    onValueChange = { if (isAdmin) serverPort = it },
-                    readOnly = !isAdmin
+                    onValueChange = { serverPort = it },
+                    readOnly = false
                 )
             }
         }
@@ -188,6 +189,39 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFE0F2FE))
+                    .border(0.8.dp, Color(0xFF7DD3FC), RoundedCornerShape(12.dp))
+                    .clickable {
+                        testResult = "Đang tìm máy chủ PulseDesk trong mạng LAN..."
+                        isTestSuccess = true
+                        EmbeddedServerManager.rediscoverLanAndConnect { found ->
+                            java.awt.EventQueue.invokeLater {
+                                if (found != null) {
+                                    serverHost = found.host
+                                    serverPort = found.tcpPort.toString()
+                                    isTestSuccess = true
+                                    testResult = "Đã tìm thấy & kết nối máy chủ ${found.host}:${found.tcpPort}"
+                                } else {
+                                    isTestSuccess = false
+                                    testResult = "Chưa tìm thấy PulseDesk Server trong mạng LAN."
+                                }
+                            }
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Tự tìm trong LAN",
+                    color = Color(0xFF0369A1),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             testResult?.let { res ->

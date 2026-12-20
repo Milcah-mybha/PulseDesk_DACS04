@@ -41,6 +41,7 @@ import com.pulsedesk.network.EmbeddedServerManager
 import com.pulsedesk.network.PulseAuthApiClient
 import com.pulsedesk.network.PulseSocketClient
 import com.pulsedesk.network.PulseUdpHeartbeatClient
+import com.pulsedesk.network.ServerEndpointConfig
 import com.pulsedesk.ui.components.AppLogo
 import com.pulsedesk.ui.components.AvatarProfileDialog
 import com.pulsedesk.ui.components.extractInitials
@@ -1045,7 +1046,22 @@ fun PulseDeskApp(
                 PulseUdpHeartbeatClient.startHeartbeat(staffId)
             }
         }
-        socketClient.connect(host = "127.0.0.1", port = 8888)
+        val ep = ServerEndpointConfig.current
+        socketClient.connect(host = ep.host, port = ep.tcpPort)
+    }
+
+    var activeSocketTarget by remember {
+        val ep = ServerEndpointConfig.current
+        mutableStateOf(ep.host to ep.tcpPort)
+    }
+    LaunchedEffect(Unit) {
+        ServerEndpointConfig.endpoint.collect { ep ->
+            val target = ep.host to ep.tcpPort
+            if (target != activeSocketTarget) {
+                activeSocketTarget = target
+                socketClient.connect(host = ep.host, port = ep.tcpPort)
+            }
+        }
     }
 
     LaunchedEffect(staffId) {
@@ -2180,11 +2196,21 @@ fun PulseDeskApp(
                         )
                     }
                     DesktopNavTab.SETTINGS -> {
+                        val currentEndpoint by ServerEndpointConfig.endpoint.collectAsState()
                         SettingsScreen(
+                            initialHost = currentEndpoint.host,
+                            initialPort = currentEndpoint.tcpPort.toString(),
                             isAdmin = isAdminRole,
                             isTcpOnline = isTcpOnline,
                             onSaveSettings = { host, port ->
-                                socketClient.connect(host, port.toIntOrNull() ?: 8888)
+                                val tcpPort = port.toIntOrNull() ?: 8888
+                                EmbeddedServerManager.connectToRemote(
+                                    rawHost = host,
+                                    tcpPort = tcpPort,
+                                    persist = true
+                                )
+                                activeSocketTarget = ServerEndpointConfig.current.host to tcpPort
+                                socketClient.connect(ServerEndpointConfig.current.host, tcpPort)
                             },
                             modifier = Modifier.fillMaxSize()
                         )
