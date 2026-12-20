@@ -36,10 +36,10 @@ public class CustomerInvoicesView extends BorderPane {
     public CustomerInvoicesView(PulseApiClient apiClient, Consumer<String> onRequestInvoiceInChat) {
         this.apiClient = apiClient;
         this.onRequestInvoiceInChat = onRequestInvoiceInChat;
-        setStyle("-fx-background-color: #F4F7FB;");
+        setStyle("-fx-background-color: transparent;");
 
         HBox header = new HBox(10);
-        header.getStyleClass().add("topbar");
+        header.getStyleClass().add("glass-header");
         header.setAlignment(Pos.CENTER_LEFT);
         header.setPadding(new Insets(14, 18, 12, 18));
 

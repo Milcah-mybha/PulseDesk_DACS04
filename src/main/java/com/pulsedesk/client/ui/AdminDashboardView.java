@@ -7,6 +7,7 @@ import com.pulsedesk.client.model.SupportLockDto;
 import com.pulsedesk.client.model.UserSession;
 import com.pulsedesk.client.service.FileTransferClient;
 import com.pulsedesk.client.service.PulseApiClient;
+import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -198,6 +199,7 @@ public class AdminDashboardView extends BorderPane {
         VBox usersRoot = new VBox(10);
         usersRoot.setPadding(new Insets(14, 18, 18, 18));
         userSearchField.setPromptText("Tìm theo tên, email, mã nhân viên...");
+        VietnameseTelexIme.install(userSearchField);
         HBox.setHgrow(userSearchField, Priority.ALWAYS);
         userSearchField.textProperty().addListener((o, ov, nv) -> renderUsers());
         userRoleFilter.getItems().addAll("Tất cả vai trò", "CUSTOMER", "STAFF", "ADMIN");
@@ -654,6 +656,7 @@ public class AdminDashboardView extends BorderPane {
 
         TextField nameF = new TextField();
         nameF.setPromptText("VD: Nguyễn Văn Bình");
+        VietnameseTelexIme.install(nameF);
         TextField usernameF = new TextField();
         usernameF.setPromptText("VD: staff_binh (để trống tự tạo)");
         TextField emailF = new TextField();

@@ -2064,7 +2064,7 @@ public class PulseDeskApiController {
         if (sessionOpt.isEmpty()) {
             return CompletableFuture.completedFuture(unauthorizedResponse());
         }
-        boolean allowInternal = true;
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER;
         return databaseService.searchKnowledgeBaseAsync(q, limit)
                 .<ResponseEntity<?>>handle((list, ex) -> {
                     if (ex != null) {
@@ -2547,7 +2547,7 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
         }
-        boolean allowInternal = true;
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER;
         String effectiveStatus = status;
         List<Map<String, Object>> items = orgKnowledgeService.listMemories(effectiveStatus, allowInternal).stream()
                 .map(this::toMemoryMap)
@@ -2567,6 +2567,9 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được lưu tri thức chung.");
+        }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
                     "status", "FAILED",
@@ -2646,6 +2649,9 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được duyệt tri thức chung.");
+        }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
         }
@@ -2679,6 +2685,9 @@ public class PulseDeskApiController {
             return unauthorizedResponse();
         }
         ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (session.role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được nạp tài liệu quy chuẩn.");
+        }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
         }
@@ -2709,6 +2718,9 @@ public class PulseDeskApiController {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
+        }
+        if (sessionOpt.get().role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được xem thống kê tri thức.");
         }
         var snapshot = orgKnowledgeService.getAnalyticsSnapshot();
         Map<String, Object> res = new HashMap<>();
@@ -2793,7 +2805,7 @@ public class PulseDeskApiController {
                     ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Vui lòng nhập câu hỏi thử nghiệm."))
             );
         }
-        boolean allowInternal = !"CUSTOMER".equals(simulateRole);
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER && !"CUSTOMER".equals(simulateRole);
         return CompletableFuture.supplyAsync(() -> {
             var sim = orgKnowledgeService.simulateQuery(question, allowInternal);
             Map<String, Object> out = new HashMap<>();
@@ -2819,7 +2831,7 @@ public class PulseDeskApiController {
         if (orgKnowledgeService == null) {
             return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
         }
-        boolean allowInternal = true;
+        boolean allowInternal = sessionOpt.get().role() != UserRole.CUSTOMER;
         List<Map<String, Object>> items = orgKnowledgeService.listOfficialDocs(allowInternal).stream()
                 .map(this::toOfficialDocMap)
                 .toList();
@@ -2833,6 +2845,9 @@ public class PulseDeskApiController {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
+        }
+        if (sessionOpt.get().role() == UserRole.CUSTOMER) {
+            return forbiddenResponse("Chỉ Nhân viên hoặc Quản trị viên mới được xóa tài liệu quy chuẩn.");
         }
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));

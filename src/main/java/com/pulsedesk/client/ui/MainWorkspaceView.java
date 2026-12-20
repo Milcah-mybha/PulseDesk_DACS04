@@ -36,7 +36,7 @@ import java.util.*;
 public class MainWorkspaceView extends StackPane {
 
     private enum SidebarTab { CHATS, GROUPS, SPAM }
-    private enum NavSection { CHAT, AI, KNOWLEDGE, POLICIES, SETTINGS }
+    private enum NavSection { CHAT, AI, KNOWLEDGE, POLICIES, INVOICES, SETTINGS }
 
     private final Stage ownerStage;
     private UserSession session;
@@ -66,6 +66,7 @@ public class MainWorkspaceView extends StackPane {
     private final Button railAi = new Button();
     private final Button railKb = new Button();
     private final Button railPolicy = new Button();
+    private final Button railInvoices = new Button();
     private final Button railSettings = new Button();
     private final Button railImeBtn = new Button();
     private final StackPane railAvatarSlot = new StackPane();
@@ -77,6 +78,7 @@ public class MainWorkspaceView extends StackPane {
     private final AiAssistantView aiView;
     private final KnowledgeHubView kbView;
     private final CustomerPoliciesView policiesView;
+    private final CustomerInvoicesView invoicesView;
     private final SettingsView settingsView;
 
     private final PulseTcpClient.TcpListener tcpListener;
@@ -105,12 +107,15 @@ public class MainWorkspaceView extends StackPane {
                 this::handleConversationRemoved,
                 () -> new ArrayList<>(allConversations)
         );
-        this.aiView = new AiAssistantView(session, apiClient);
-        this.kbView = new KnowledgeHubView(ownerStage, session, apiClient, draft -> {
-            switchNav(NavSection.CHAT);
-            chatPane.insertDraftText(draft);
-        });
+        this.aiView = new AiAssistantView(session, apiClient, this::openSupportChatWithDraft);
+        this.kbView = session.isStaffOrAdmin()
+                ? new KnowledgeHubView(ownerStage, session, apiClient, draft -> {
+                    switchNav(NavSection.CHAT);
+                    chatPane.insertDraftText(draft);
+                })
+                : null;
         this.policiesView = new CustomerPoliciesView(apiClient);
+        this.invoicesView = new CustomerInvoicesView(apiClient, this::openSupportChatWithDraft);
         this.settingsView = new SettingsView(
                 ownerStage,
                 session,
@@ -206,6 +211,7 @@ public class MainWorkspaceView extends StackPane {
         configureRailButton(railAi, UiKit.ICON_AI_SPARKLE, "Trợ lý AI 24/7", () -> switchNav(NavSection.AI));
         configureRailButton(railKb, UiKit.ICON_KNOWLEDGE, "Trung tâm Tri thức AI", () -> switchNav(NavSection.KNOWLEDGE));
         configureRailButton(railPolicy, UiKit.ICON_POLICY, "Chính sách & Hướng dẫn", () -> switchNav(NavSection.POLICIES));
+        configureRailButton(railInvoices, UiKit.ICON_INVOICE, "Hóa đơn của tôi", () -> switchNav(NavSection.INVOICES));
         configureRailButton(railSettings, UiKit.ICON_SETTINGS, "Cài đặt hệ thống", () -> switchNav(NavSection.SETTINGS));
 
         Button railLogout = new Button();
@@ -220,7 +226,13 @@ public class MainWorkspaceView extends StackPane {
         railImeBtn.setOnAction(e -> VietnameseTelexIme.toggleEnabled());
         syncImeButton();
 
-        rail.getChildren().addAll(railAvatarSlot, new Region() {{ setMinHeight(6); }}, railChat, railAi, railKb, spacer, railImeBtn, railSettings, railLogout);
+        if (session.isCustomer()) {
+            rail.getChildren().addAll(railAvatarSlot, new Region() {{ setMinHeight(6); }},
+                    railChat, railAi, railPolicy, railInvoices, spacer, railImeBtn, railSettings, railLogout);
+        } else {
+            rail.getChildren().addAll(railAvatarSlot, new Region() {{ setMinHeight(6); }},
+                    railChat, railAi, railKb, spacer, railImeBtn, railSettings, railLogout);
+        }
 
         syncRailButtons();
         return rail;
@@ -247,6 +259,7 @@ public class MainWorkspaceView extends StackPane {
         setRailActive(railAi, activeNav == NavSection.AI);
         setRailActive(railKb, activeNav == NavSection.KNOWLEDGE);
         setRailActive(railPolicy, activeNav == NavSection.POLICIES);
+        setRailActive(railInvoices, activeNav == NavSection.INVOICES);
         setRailActive(railSettings, activeNav == NavSection.SETTINGS);
     }
 
@@ -391,20 +404,68 @@ public class MainWorkspaceView extends StackPane {
     }
 
     private void switchNav(NavSection target) {
-        activeNav = target;
+        NavSection effectiveTarget = (target == NavSection.KNOWLEDGE && session.isCustomer())
+                ? NavSection.POLICIES
+                : target;
+        activeNav = effectiveTarget;
         syncRailButtons();
-        javafx.scene.Node view = switch (target) {
+        javafx.scene.Node view = switch (effectiveTarget) {
             case AI -> aiView;
             case KNOWLEDGE -> kbView != null ? kbView : chatPane;
             case POLICIES -> policiesView;
+            case INVOICES -> invoicesView;
             case SETTINGS -> settingsView;
             default -> chatPane;
         };
         rightStage.getChildren().setAll(view);
-        if (target == NavSection.KNOWLEDGE && kbView != null) {
+        if (effectiveTarget == NavSection.KNOWLEDGE && kbView != null) {
             kbView.reloadAll();
-        } else if (target == NavSection.SETTINGS) {
+        } else if (effectiveTarget == NavSection.INVOICES) {
+            invoicesView.reload();
+        } else if (effectiveTarget == NavSection.SETTINGS) {
             settingsView.onShown();
+        }
+    }
+
+    private void openSupportChatWithDraft(String draft) {
+        switchNav(NavSection.CHAT);
+        if (session.isCustomer()) {
+            String supportId = "support_" + session.canonicalKey();
+            ConversationItem existing = allConversations.stream()
+                    .filter(c -> supportId.equals(c.id()))
+                    .findFirst()
+                    .orElse(null);
+            if (existing == null) {
+                existing = new ConversationItem(
+                        supportId,
+                        "Hỗ trợ CSKH",
+                        "Kênh hỗ trợ trực tuyến 24/7",
+                        session.canonicalKey(),
+                        session.bestDisplayName(),
+                        false,
+                        "",
+                        List.of(session.canonicalKey()),
+                        "Hỗ trợ khách hàng",
+                        false,
+                        "",
+                        0,
+                        0,
+                        "Bắt đầu trò chuyện với tư vấn viên",
+                        "",
+                        null
+                );
+                allConversations.add(0, existing);
+                applyFilter();
+            }
+            chatPane.showConversation(existing);
+            selectConversationById(supportId);
+        } else if (chatPane.getCurrentConversation() == null && !allConversations.isEmpty()) {
+            ConversationItem first = allConversations.get(0);
+            chatPane.showConversation(first);
+            selectConversationById(first.id());
+        }
+        if (draft != null && !draft.isBlank()) {
+            chatPane.insertDraftText(draft);
         }
     }
 
@@ -971,8 +1032,14 @@ public class MainWorkspaceView extends StackPane {
             public void onLockChanged(SupportLockDto lock) {
                 Platform.runLater(() -> {
                     chatPane.updateConversationLock(lock);
+                    settingsView.onRealtimeShiftOrLockChanged();
                     refreshData();
                 });
+            }
+
+            @Override
+            public void onShiftChanged(String userId, String internalName, String role, String shiftStatus, String shiftCode, boolean online) {
+                Platform.runLater(settingsView::onRealtimeShiftOrLockChanged);
             }
 
             @Override

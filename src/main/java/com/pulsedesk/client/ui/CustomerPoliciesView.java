@@ -2,6 +2,7 @@ package com.pulsedesk.client.ui;
 
 import com.pulsedesk.client.model.OfficialDocDto;
 import com.pulsedesk.client.service.PulseApiClient;
+import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
@@ -34,6 +35,7 @@ public class CustomerPoliciesView extends BorderPane {
         Label title = new Label("Chính sách & Hướng dẫn");
         title.getStyleClass().add("title-md");
         searchField.setPromptText("Tìm kiếm chính sách bảo hành, hoàn tiền, hóa đơn...");
+        VietnameseTelexIme.install(searchField);
         HBox.setHgrow(searchField, Priority.ALWAYS);
         Button findBtn = new Button("Tìm");
         findBtn.getStyleClass().add("btn-primary");
