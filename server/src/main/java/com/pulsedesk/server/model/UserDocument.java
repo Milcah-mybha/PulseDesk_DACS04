@@ -1,29 +1,19 @@
 package com.pulsedesk.server.model;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import org.springframework.data.annotation.CreatedDate;
-import org.springframework.data.annotation.Id;
-import org.springframework.data.annotation.LastModifiedDate;
-import org.springframework.data.mongodb.core.index.Indexed;
-import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
 /**
- * MongoDB Document đại diện cho người dùng (Nhân viên, Khách hàng, Quản trị viên).
+ * Model đại diện cho người dùng (Nhân viên, Khách hàng, Quản trị viên) lưu trong bảng SQLite 'users'.
  * Lưu mật khẩu đã được băm (BCrypt), tuyệt đối không lưu plaintext.
  */
-@Document(collection = "users")
 public class UserDocument {
 
-    @Id
     private String id;
 
-    @Indexed(unique = true)
     private String email;
 
-    @Indexed
     private String staffId; // Ví dụ: "staff_01", "admin_01" (null đối với khách hàng)
 
     private String fullName;
@@ -38,10 +28,8 @@ public class UserDocument {
 
     private String avatarUrl;
 
-    @CreatedDate
     private Instant createdAt = Instant.now();
 
-    @LastModifiedDate
     private Instant updatedAt = Instant.now();
 
     public UserDocument() {

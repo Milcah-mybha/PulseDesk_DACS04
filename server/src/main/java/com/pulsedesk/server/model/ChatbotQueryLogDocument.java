@@ -1,25 +1,16 @@
 package com.pulsedesk.server.model;
 
-import org.springframework.data.annotation.CreatedDate;
-import org.springframework.data.annotation.Id;
-import org.springframework.data.mongodb.core.index.Indexed;
-import org.springframework.data.mongodb.core.mapping.Document;
-
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * MongoDB Document ghi nhận nhật ký truy vấn Chatbot RAG (phục vụ đo lường Deflection Rate,
- * phát hiện Knowledge Gaps và vòng lặp đánh giá 👍 / 👎).
+ * Model ghi nhận nhật ký truy vấn Chatbot RAG lưu trong bảng SQLite 'chatbot_query_logs'.
  */
-@Document(collection = "chatbot_query_logs")
 public class ChatbotQueryLogDocument {
 
-    @Id
     private String id;
 
-    @Indexed
     private String userId;
 
     private String userRole;
@@ -30,7 +21,6 @@ public class ChatbotQueryLogDocument {
 
     private double confidenceScore = 0.0;
 
-    @Indexed
     private String routingDecision = "AUTO_ANSWERED"; // AUTO_ANSWERED | COPILOT_ASSIST | ESCALATED_TO_HUMAN | SECURITY_BLOCKED
 
     private List<String> matchedMemoryIds = new ArrayList<>();
@@ -41,8 +31,6 @@ public class ChatbotQueryLogDocument {
 
     private String feedback = "NONE"; // NONE | HELPFUL | UNHELPFUL
 
-    @CreatedDate
-    @Indexed
     private Instant createdAt = Instant.now();
 
     public ChatbotQueryLogDocument() {

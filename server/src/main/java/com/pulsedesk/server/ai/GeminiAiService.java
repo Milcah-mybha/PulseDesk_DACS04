@@ -23,7 +23,7 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Service tích hợp trực tiếp Google Gemini 1.5/2.0 Flash & text-embedding-004:
  * 1. Gọi REST API sinh nội dung (Content Generation) có tiếp nạp ngữ cảnh RAG (Retrieval-Augmented Generation).
- * 2. Vector hóa nội dung văn bản (Text Embedding) để lưu vào MongoDB Atlas Vector Search.
+ * 2. Vector hóa nội dung văn bản (Text Embedding) để lưu vào SQLite phía Server.
  * 3. Tự động fallback mượt mà về động cơ nội bộ nếu chưa nhập API Key hoặc khi mất mạng.
  */
 @Service
@@ -57,7 +57,7 @@ public class GeminiAiService {
     }
 
     /**
-     * Sinh câu trả lời RAG qua Google Gemini dựa trên ngữ cảnh tri thức đã xác thực từ MongoDB.
+     * Sinh câu trả lời RAG qua Google Gemini dựa trên ngữ cảnh tri thức đã xác thực từ SQLite.
      */
     public CompletableFuture<String> generateRagResponseAsync(String userQuestion, List<KnowledgeBaseDocument> contextDocs) {
         if (!isConfigured()) {

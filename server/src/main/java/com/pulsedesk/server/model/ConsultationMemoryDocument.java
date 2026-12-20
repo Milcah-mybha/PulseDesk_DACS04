@@ -1,54 +1,38 @@
 package com.pulsedesk.server.model;
 
-import org.springframework.data.annotation.CreatedDate;
-import org.springframework.data.annotation.Id;
-import org.springframework.data.annotation.LastModifiedDate;
-import org.springframework.data.mongodb.core.index.Indexed;
-import org.springframework.data.mongodb.core.mapping.Document;
-
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * MongoDB Document lưu trữ tri thức tư vấn được kế thừa từ toàn bộ tư vấn viên trong tổ chức/công ty.
- * Hỗ trợ: Ẩn danh PII, Phân quyền PUBLIC_CUSTOMER / INTERNAL_ONLY, Phát hiện xung đột phiên bản (v1 -> v2),
- * Vector Embedding và vòng lặp phản hồi chất lượng (👍 / 👎).
+ * Model lưu trữ tri thức tư vấn được kế thừa trong bảng SQLite 'consultation_memories'.
  */
-@Document(collection = "org_consultation_memory")
 public class ConsultationMemoryDocument {
 
-    @Id
     private String id;
 
     private String canonicalQuestion;
 
     private String verifiedAnswer;
 
-    @Indexed
     private String category = "Tư vấn CSKH";
 
     private String department = "Tổ CSKH";
 
-    @Indexed
     private List<String> tags = new ArrayList<>();
 
-    @Indexed
     private String contributorId;
 
     private String contributorName;
 
     private String contributorRole;
 
-    @Indexed
     private String sourceConversationId;
 
     private String sourceMessageId;
 
-    @Indexed
     private String scope = "PUBLIC_CUSTOMER"; // PUBLIC_CUSTOMER | INTERNAL_ONLY
 
-    @Indexed
     private String approvalStatus = "PENDING_REVIEW"; // PENDING_REVIEW | APPROVED | REJECTED | NEEDS_REVIEW | SUPERSEDED
 
     private int version = 1;
@@ -73,10 +57,8 @@ public class ConsultationMemoryDocument {
 
     private Instant reviewedAt;
 
-    @CreatedDate
     private Instant createdAt = Instant.now();
 
-    @LastModifiedDate
     private Instant updatedAt = Instant.now();
 
     public ConsultationMemoryDocument() {

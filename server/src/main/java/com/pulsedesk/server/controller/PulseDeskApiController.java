@@ -1,6 +1,7 @@
 package com.pulsedesk.server.controller;
 
 import com.pulsedesk.server.ai.GeminiAiService;
+import com.pulsedesk.server.ai.MlClassifierClient;
 import com.pulsedesk.server.ai.OrgKnowledgeInheritanceService;
 import com.pulsedesk.server.model.*;
 import com.pulsedesk.server.repository.ConversationRepository;
@@ -29,8 +30,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * REST API Controller phục vụ tích hợp đa kênh (Omnichannel Web, Mobile, CRM)
- * và kết nối trực tiếp với cơ sở dữ liệu MongoDB Atlas.
+ * REST API Controller phục vụ tích hợp đa kênh (JavaFX Desktop, Omnichannel)
+ * và kết nối trực tiếp với cơ sở dữ liệu SQLite phía Server.
  */
 @RestController
 @RequestMapping("/api")
@@ -65,6 +66,13 @@ public class PulseDeskApiController {
 
     @Autowired(required = false)
     private GeminiAiService geminiAiService;
+
+    @Autowired(required = false)
+    private MlClassifierClient mlClassifierClient;
+
+    public void setMlClassifierClient(MlClassifierClient mlClassifierClient) {
+        this.mlClassifierClient = mlClassifierClient;
+    }
 
     public void setOrgKnowledgeService(OrgKnowledgeInheritanceService orgKnowledgeService) {
         this.orgKnowledgeService = orgKnowledgeService;
@@ -128,17 +136,11 @@ public class PulseDeskApiController {
     @Value("${pulsedesk.tcp-server.port:8888}")
     private int tcpPort = 8888;
 
-    @Value("${pulsedesk.tcp-server.protocol-port:8887}")
-    private int protocolPort = 8887;
-
     @Value("${pulsedesk.udp-server.port:8889}")
     private int udpPort = 8889;
 
     @Value("${pulsedesk.file-server.port:8890}")
     private int filePort = 8890;
-
-    @Value("${pulsedesk.rmi.port:1099}")
-    private int rmiPort = 1099;
 
     public PulseDeskApiController(
             DatabaseService databaseService,
@@ -158,25 +160,28 @@ public class PulseDeskApiController {
     }
 
     /**
-     * 1a. Fast Health Check của Backend Server (không block bởi MongoDB timeout)
+     * 1a. Fast Health Check của Backend Server
      */
     @GetMapping("/health/server")
     public ResponseEntity<Map<String, Object>> checkServerHealth() {
         DatabaseService.MongoHealthSnapshot health = databaseService.getCachedMongoHealth();
-        boolean mongoConnected = health != null && health.connected();
+        boolean dbConnected = health != null && health.connected();
         long latencyMs = health != null ? health.latencyMs() : 0L;
-        String dbName = (health != null && health.databaseName() != null) ? health.databaseName() : "pulsedesk";
+        String dbName = (health != null && health.databaseName() != null) ? health.databaseName() : "pulsedesk_server.db";
         String dbMessage = (health != null && health.message() != null) ? health.message() : "";
 
         Map<String, Object> body = new HashMap<>();
         body.put("status", "UP");
         body.put("httpPort", serverPort);
         body.put("tcpPort", tcpPort);
-        body.put("protocolPort", protocolPort);
         body.put("udpPort", udpPort);
         body.put("filePort", filePort);
-        body.put("rmiPort", rmiPort);
-        body.put("mongoConnected", mongoConnected);
+        body.put("databaseEngine", "SQLite");
+        body.put("sqliteConnected", dbConnected);
+        body.put("sqliteDatabase", dbName);
+        body.put("mlServiceOnline", mlClassifierClient != null && mlClassifierClient.isHealthy());
+        body.put("mlServiceUrl", mlClassifierClient != null ? mlClassifierClient.getBaseUrl() : "");
+        body.put("mongoConnected", dbConnected);
         body.put("mongoLatencyMs", latencyMs);
         body.put("mongoDatabase", dbName);
         body.put("mongoMessage", dbMessage);
@@ -184,7 +189,7 @@ public class PulseDeskApiController {
     }
 
     /**
-     * 1b. Health check trực tiếp cơ sở dữ liệu MongoDB Atlas
+     * 1b. Health check trực tiếp cơ sở dữ liệu SQLite phía Server
      */
     @GetMapping("/health/db")
     public CompletableFuture<ResponseEntity<DatabaseService.PingResult>> checkDbHealth() {
@@ -198,7 +203,7 @@ public class PulseDeskApiController {
         if (DatabaseService.isMongoConnectivityException(ex)) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
                     "status", "FAILED",
-                    "code", "MONGODB_UNAVAILABLE",
+                    "code", "SQLITE_UNAVAILABLE",
                     "error", DatabaseService.buildMongoUnavailableMessage(ex)
             ));
         }
@@ -213,7 +218,7 @@ public class PulseDeskApiController {
     }
 
     /**
-     * 2. API Đăng nhập xác thực với MongoDB Atlas (hỗ trợ Staff & Admin)
+     * 2. API Đăng nhập xác thực với SQLite Server (hỗ trợ Customer, Staff & Admin)
      */
     @PostMapping("/auth/login")
     public CompletableFuture<ResponseEntity<?>> login(@RequestBody Map<String, String> request) {
@@ -277,7 +282,7 @@ public class PulseDeskApiController {
     }
 
     /**
-     * 3. API Đăng ký người dùng mới và lưu trực tiếp vào MongoDB Atlas
+     * 3. API Đăng ký người dùng mới và lưu trực tiếp vào SQLite Server
      */
     @PostMapping("/auth/register")
     public CompletableFuture<ResponseEntity<Map<String, Object>>> register(
@@ -349,7 +354,7 @@ public class PulseDeskApiController {
                 .<ResponseEntity<Map<String, Object>>>handle((user, ex) -> {
                     if (ex != null) {
                         if (DatabaseService.isMongoConnectivityException(ex)) {
-                            return buildDatabaseErrorResponse(ex, "Lỗi kết nối MongoDB Atlas");
+                            return buildDatabaseErrorResponse(ex, "Lỗi kết nối cơ sở dữ liệu SQLite");
                         }
                         String errMsg = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
                         return ResponseEntity.badRequest().body(Map.of(
@@ -360,7 +365,7 @@ public class PulseDeskApiController {
                     ApiSessionManager.ApiSession session = getApiSessionManager().issueSession(user);
                     return ResponseEntity.ok(Map.of(
                             "status", "SUCCESS",
-                            "message", "Đăng ký thành công và đã lưu vào MongoDB Atlas!",
+                            "message", "Đăng ký thành công và đã lưu vào CSDL SQLite!",
                             "id", user.getId() != null ? user.getId() : "",
                             "email", user.getEmail() != null ? user.getEmail() : "",
                             "staffId", user.getStaffId() != null ? user.getStaffId() : "",
@@ -412,7 +417,7 @@ public class PulseDeskApiController {
     }
 
     /**
-     * 2c. Cập nhật phân quyền vai trò (ADMIN / STAFF / CUSTOMER) cho tài khoản trên MongoDB Atlas
+     * 2c. Cập nhật phân quyền vai trò (ADMIN / STAFF / CUSTOMER) cho tài khoản trên SQLite Server
      */
     @PostMapping("/users/role")
     public CompletableFuture<ResponseEntity<?>> updateUserRole(
@@ -516,7 +521,7 @@ public class PulseDeskApiController {
     }
 
     /**
-     * 4. Lấy lịch sử tin nhắn của một cuộc hội thoại từ MongoDB Atlas
+     * 4. Lấy lịch sử tin nhắn của một cuộc hội thoại từ SQLite Server
      */
     @GetMapping("/conversations/{conversationId}/messages")
     public CompletableFuture<ResponseEntity<?>> getMessages(
@@ -538,7 +543,7 @@ public class PulseDeskApiController {
     }
 
     /**
-     * 5. Gửi tin nhắn mới và lưu trực tiếp vào MongoDB Atlas
+     * 5. Gửi tin nhắn mới và lưu trực tiếp vào SQLite Server
      */
     @PostMapping("/conversations/{conversationId}/messages")
     public CompletableFuture<ResponseEntity<?>> sendMessage(
@@ -642,6 +647,17 @@ public class PulseDeskApiController {
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
             }
             tcpSocketServer.broadcastChatMessageFromHttp(msg);
+            if (isCustomer && SupportShiftAndLockService.isSupportConversation(conversationId) && !moderatedContent.isBlank()) {
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        MlClassifierClient.TopicPrediction pred = mlClassifierClient != null
+                                ? mlClassifierClient.classifyTopicWithFallback(moderatedContent)
+                                : MlClassifierClient.classifyTopicRuleFallback(moderatedContent);
+                        databaseService.updateConversationIssueTypeAsync(conversationId, pred.topic());
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
             return ResponseEntity.ok(msg);
         });
     }
@@ -1450,7 +1466,7 @@ public class PulseDeskApiController {
             List<ConversationDocument> allConvs = conversationRepository.findAll();
             getSpamDetectionService().hydrateFromConversations(allConvs);
         } catch (Exception ignored) {
-            // Fallback dùng bộ nhớ trong trường hợp MongoDB chưa sẵn sàng
+            // Fallback dùng bộ nhớ trong trường hợp SQLite chưa sẵn sàng
         }
         List<Map<String, Object>> items = getSpamDetectionService().getAllSpamRecords().stream()
                 .map(SpamDetectionService.SpamRecord::toMap)
@@ -1520,7 +1536,7 @@ public class PulseDeskApiController {
                 conversationRepository.save(conv);
             });
         } catch (Exception ignored) {
-            // Không chặn luồng chính nếu MongoDB tạm thời offline
+            // Không chặn luồng chính nếu SQLite tạm thời offline
         }
     }
 

@@ -1,5 +1,8 @@
 package com.pulsedesk.server.service;
 
+import com.pulsedesk.server.repository.InvoiceRequestRepository;
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
@@ -40,6 +43,50 @@ public class InvoiceWorkflowService {
 
     private final ConcurrentHashMap<String, InvoiceRequestRecord> requests = new ConcurrentHashMap<>();
     private final AtomicInteger sequence = new AtomicInteger(1000);
+
+    @Autowired(required = false)
+    private InvoiceRequestRepository invoiceRequestRepository;
+
+    public void setInvoiceRequestRepository(InvoiceRequestRepository invoiceRequestRepository) {
+        this.invoiceRequestRepository = invoiceRequestRepository;
+    }
+
+    @PostConstruct
+    public void loadPersistedRequests() {
+        if (invoiceRequestRepository == null) return;
+        try {
+            List<InvoiceRequestRecord> persisted = invoiceRequestRepository.findAllOrderByRequestedAtDesc();
+            int maxSeq = 1000;
+            for (InvoiceRequestRecord r : persisted) {
+                if (r == null || r.id() == null || r.id().isBlank()) continue;
+                requests.put(r.id(), r);
+                maxSeq = Math.max(maxSeq, extractNumericSuffix(r.id()));
+                if (r.invoiceNumber() != null) {
+                    maxSeq = Math.max(maxSeq, extractNumericSuffix(r.invoiceNumber()));
+                }
+            }
+            sequence.set(Math.max(sequence.get(), maxSeq));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static int extractNumericSuffix(String text) {
+        if (text == null || text.isBlank()) return 0;
+        Matcher m = Pattern.compile("(\\d+)$").matcher(text.trim());
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private void persistRequest(InvoiceRequestRecord record) {
+        if (invoiceRequestRepository != null && record != null) {
+            invoiceRequestRepository.save(record);
+        }
+    }
 
     public record InvoiceDraft(
             String orderCode,
@@ -257,6 +304,7 @@ public class InvoiceWorkflowService {
                 0L
         );
         requests.put(id, record);
+        persistRequest(record);
         return record;
     }
 
@@ -314,6 +362,7 @@ public class InvoiceWorkflowService {
                 pdfSizeBytes
         );
         requests.put(updated.id(), updated);
+        persistRequest(updated);
         return updated;
     }
 
@@ -346,6 +395,7 @@ public class InvoiceWorkflowService {
                 0L
         );
         requests.put(updated.id(), updated);
+        persistRequest(updated);
         return Optional.of(updated);
     }
 

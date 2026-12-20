@@ -1,10 +1,10 @@
 package com.pulsedesk.server.net;
 
+import com.pulsedesk.server.config.SqliteDatabaseManager;
 import com.pulsedesk.server.net.file.FileTransferProtocol;
 import com.pulsedesk.server.net.file.PulseFileTransferServer;
-import com.pulsedesk.server.net.handler.ServerDispatcher;
 import com.pulsedesk.server.net.model.FileAttachmentRecord;
-import com.pulsedesk.server.net.storage.InMemoryChatRepository;
+import com.pulsedesk.server.repository.AttachmentRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,8 +33,7 @@ class PulseFileTransferIntegrationTest {
     @TempDir
     Path tempStorageDir;
 
-    private InMemoryChatRepository repository;
-    private ServerDispatcher dispatcher;
+    private AttachmentRepository repository;
     private PulseFileTransferServer fileServer;
     private int serverPort;
 
@@ -43,9 +42,9 @@ class PulseFileTransferIntegrationTest {
 
     @BeforeEach
     void setUp() throws InterruptedException {
-        repository = new InMemoryChatRepository();
-        dispatcher = new ServerDispatcher();
-        fileServer = new PulseFileTransferServer(0, TEST_MAX_FILE_SIZE, tempStorageDir, repository, dispatcher);
+        SqliteDatabaseManager db = new SqliteDatabaseManager(tempStorageDir.resolve("ft_test.db").toString());
+        repository = new AttachmentRepository(db);
+        fileServer = new PulseFileTransferServer(0, TEST_MAX_FILE_SIZE, tempStorageDir, repository);
         fileServer.startServer();
 
         // Đợi ServerSocket bind cổng tự động
@@ -117,8 +116,8 @@ class PulseFileTransferIntegrationTest {
             assertEquals(fileBytes.length, serverReceived);
         }
 
-        // Kiểm tra metadata đã được lưu vào Repository
-        Optional<FileAttachmentRecord> savedRecord = repository.findAttachmentById(uploadedFileId);
+        // Kiểm tra metadata đã được lưu vào SQLite Repository
+        Optional<FileAttachmentRecord> savedRecord = repository.findById(uploadedFileId);
         assertTrue(savedRecord.isPresent());
         assertEquals(expectedSha256, savedRecord.get().getSha256Hash());
 

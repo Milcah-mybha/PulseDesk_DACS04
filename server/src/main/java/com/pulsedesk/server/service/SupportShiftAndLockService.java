@@ -2,17 +2,13 @@ package com.pulsedesk.server.service;
 
 import com.pulsedesk.server.model.ConversationDocument;
 import com.pulsedesk.server.model.ConversationStatus;
+import com.pulsedesk.server.repository.ConversationRepository;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Criteria;
-import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,12 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Dịch vụ quản lý ca trực (Shift & On-Duty) và khóa tiếp nhận hội thoại CSKH (Ticket Claim & Lock)
  * theo cơ chế Thread-Safe / Atomic cho môi trường TCP Server đa luồng.
- *
- * Bảo đảm các nguyên tắc:
- * 1. Một tên hiển thị thống nhất phía khách hàng ("Nhân viên tư vấn khách hàng"), nhiều phiên nội bộ độc lập.
- * 2. Chỉ nhân viên/admin đang ở trạng thái ON_DUTY mới được tiếp nhận hoặc trả lời hội thoại support_*.
- * 3. Tại một thời điểm, chỉ duy nhất 1 nhân viên/admin chiếm được khóa (ASSIGNED) của một hội thoại khách hàng.
- * 4. Tự động nhả khóa về hàng chờ WAITING khi người giữ mất kết nối hoặc rời ca (OFF_DUTY).
+ * Lưu trữ bền vững trạng thái khóa vào bảng SQLite 'conversations'.
  */
 @Service
 public class SupportShiftAndLockService {
@@ -38,10 +29,10 @@ public class SupportShiftAndLockService {
     public static final String CUSTOMER_FACING_SUPPORT_NAME = "Nhân viên tư vấn khách hàng";
 
     @Autowired(required = false)
-    private MongoTemplate mongoTemplate;
+    private ConversationRepository conversationRepository;
 
-    public void setMongoTemplate(MongoTemplate mongoTemplate) {
-        this.mongoTemplate = mongoTemplate;
+    public void setConversationRepository(ConversationRepository conversationRepository) {
+        this.conversationRepository = conversationRepository;
     }
 
     private final ExecutorService persistenceExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -52,15 +43,16 @@ public class SupportShiftAndLockService {
 
     @PostConstruct
     public void loadPersistedLocksAsync() {
-        if (mongoTemplate == null) return;
+        if (conversationRepository == null) return;
         CompletableFuture.runAsync(this::loadPersistedLocksSync, persistenceExecutor);
     }
 
     public void loadPersistedLocksSync() {
-        if (mongoTemplate == null) return;
+        if (conversationRepository == null) return;
         try {
-            Query query = new Query(Criteria.where("lockState").in("WAITING", "ASSIGNED", "RESOLVED"));
-            List<ConversationDocument> docs = mongoTemplate.find(query, ConversationDocument.class);
+            List<ConversationDocument> docs = conversationRepository.findByLockStateIn(
+                    List.of("WAITING", "ASSIGNED", "RESOLVED")
+            );
             if (docs == null) return;
             for (ConversationDocument doc : docs) {
                 if (doc.getId() == null || doc.getId().isBlank() || doc.getLockState() == null) continue;
@@ -85,42 +77,40 @@ public class SupportShiftAndLockService {
                 conversationLocks.putIfAbsent(doc.getId(), rec);
             }
             if (!docs.isEmpty()) {
-                log.info("Đã khôi phục {} trạng thái khóa/giải quyết ticket CSKH từ MongoDB.", docs.size());
+                log.info("Đã khôi phục {} trạng thái khóa/giải quyết ticket CSKH từ SQLite.", docs.size());
             }
         } catch (Exception ex) {
-            log.warn("Không thể tải trạng thái khóa ticket CSKH từ MongoDB lúc khởi động: {}", ex.getMessage());
+            log.warn("Không thể tải trạng thái khóa ticket CSKH từ SQLite lúc khởi động: {}", ex.getMessage());
         }
     }
 
     private void persistLocksAsync(List<ConversationLockRecord> locks) {
-        if (mongoTemplate == null || locks == null || locks.isEmpty()) return;
+        if (conversationRepository == null || locks == null || locks.isEmpty()) return;
         List<ConversationLockRecord> snapshot = new ArrayList<>(locks);
         CompletableFuture.runAsync(() -> persistLocksSync(snapshot), persistenceExecutor);
     }
 
     public void persistLocksSync(List<ConversationLockRecord> locks) {
-        if (mongoTemplate == null || locks == null || locks.isEmpty()) return;
+        if (conversationRepository == null || locks == null || locks.isEmpty()) return;
         for (ConversationLockRecord rec : locks) {
             if (rec == null || rec.conversationId() == null || rec.conversationId().isBlank()) continue;
             try {
-                Query query = new Query(Criteria.where("_id").is(rec.conversationId()));
                 ConversationStatus status = rec.state() == TicketLockState.RESOLVED
                         ? ConversationStatus.RESOLVED
                         : ConversationStatus.ACTIVE;
-                Update update = new Update()
-                        .set("lockState", rec.state().name())
-                        .set("assignedStaffId", rec.assignedUserId() != null ? rec.assignedUserId() : "")
-                        .set("assignedStaffName", rec.assignedInternalName() != null ? rec.assignedInternalName() : "")
-                        .set("assignedRole", rec.assignedRole() != null ? rec.assignedRole() : "")
-                        .set("assignedShiftCode", rec.assignedShiftCode() != null ? rec.assignedShiftCode() : "")
-                        .set("lockVersion", rec.lockVersion())
-                        .set("status", status)
-                        .set("updatedAt", Instant.ofEpochMilli(rec.updatedAtMs()))
-                        .setOnInsert("customerId", rec.conversationId())
-                        .setOnInsert("createdAt", Instant.now());
-                mongoTemplate.upsert(query, update, ConversationDocument.class);
+                conversationRepository.upsertLockState(
+                        rec.conversationId(),
+                        rec.state().name(),
+                        rec.assignedUserId(),
+                        rec.assignedInternalName(),
+                        rec.assignedRole(),
+                        rec.assignedShiftCode(),
+                        rec.lockVersion(),
+                        status,
+                        rec.updatedAtMs()
+                );
             } catch (Exception ex) {
-                log.warn("Không thể lưu trạng thái khóa hội thoại {} vào MongoDB: {}", rec.conversationId(), ex.getMessage());
+                log.warn("Không thể lưu trạng thái khóa hội thoại {} vào SQLite: {}", rec.conversationId(), ex.getMessage());
             }
         }
     }

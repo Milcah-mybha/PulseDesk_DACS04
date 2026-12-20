@@ -6,10 +6,8 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
-import org.springframework.data.mongodb.config.EnableMongoAuditing;
 
 @SpringBootApplication
-@EnableMongoAuditing
 public class PulseDeskServerApplication {
 
     private static volatile ConfigurableApplicationContext embeddedContext;
@@ -31,23 +29,18 @@ public class PulseDeskServerApplication {
         return embeddedContext;
     }
 
-    /**
-     * Phiên bản trả về void để Kotlin Client gọi mà không cần phụ thuộc spring-context lúc compile.
-     */
     public static void ensureEmbeddedStarted() {
         startEmbedded("--pulsedesk.discovery.enabled=false");
     }
 
-    /**
-     * Dừng Backend Server nhúng một cách an toàn khi tắt ứng dụng Desktop.
-     */
     public static synchronized void stopEmbedded() {
         ConfigurableApplicationContext ctx = embeddedContext;
         embeddedContext = null;
         if (ctx != null && ctx.isActive()) {
             try {
                 ctx.close();
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -58,9 +51,6 @@ public class PulseDeskServerApplication {
 
     @Bean
     public CommandLineRunner initDatabase(DatabaseService databaseService) {
-        return args -> {
-            // Khởi tạo / dọn dẹp dữ liệu bất đồng bộ, không làm treo khởi động nếu Atlas chưa kết nối được
-            databaseService.seedInitialDataIfEmptyAsync();
-        };
+        return args -> databaseService.seedInitialDataIfEmptyAsync();
     }
 }

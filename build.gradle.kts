@@ -1,47 +1,41 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
-
 plugins {
-    kotlin("jvm") version "2.0.21"
-    id("org.jetbrains.compose") version "1.7.0"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
+    java
+    application
+    id("org.openjfx.javafxplugin") version "0.1.0"
 }
 
-kotlin {
-    jvmToolchain(17)
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}
+
+javafx {
+    version = "17.0.12"
+    modules("javafx.controls", "javafx.fxml", "javafx.graphics")
+}
+
+application {
+    mainClass.set("com.pulsedesk.client.PulseDeskLauncher")
+    applicationDefaultJvmArgs = listOf(
+        "-Dfile.encoding=UTF-8",
+        "-Dprism.lcdtext=false"
+    )
 }
 
 dependencies {
-    implementation(compose.desktop.currentOs)
-    implementation(compose.material3)
-    implementation(compose.materialIconsExtended)
-
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
-    implementation("org.json:json:20240303")
-    implementation("org.xerial:sqlite-jdbc:3.45.1.0")
     implementation(platform("org.springframework.boot:spring-boot-dependencies:3.2.5"))
     implementation(project(":server"))
+    implementation("org.json:json:20240303")
 
-    testImplementation(kotlin("test"))
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.withType<JavaCompile> {
+    options.encoding = "UTF-8"
 }
 
 tasks.test {
     useJUnitPlatform()
-}
-
-compose.desktop {
-    application {
-        mainClass = "com.pulsedesk.MainKt"
-        jvmArgs(
-            "-Dawt.useSystemAAFontSettings=on",
-            "-Dswing.aatext=true"
-        )
-        nativeDistributions {
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm)
-            packageName = "PulseDesk"
-            packageVersion = "1.0.0"
-            description = "PulseDesk - Enterprise Support Hub"
-            copyright = "© 2026 PulseDesk"
-        }
-    }
 }

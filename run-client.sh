@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Khởi chạy PulseDesk Desktop Client (không tự bật Backend Server cục bộ).
+# Khởi chạy PulseDesk JavaFX Client (không tự bật Backend Server cục bộ).
 # Cách dùng:
 #   ./run-client.sh                 -> Tự động dò tìm PulseDesk Server trong mạng LAN
 #   ./run-client.sh 192.168.1.50    -> Kết nối trực tiếp tới IP / tên miền máy chủ chỉ định
@@ -16,9 +16,9 @@ export PULSEDESK_CLIENT_ONLY=true
 
 if [[ $# -ge 1 && -n "$1" ]]; then
     export PULSEDESK_SERVER_HOST="$1"
-    echo "🔌 Khởi chạy PulseDesk Client -> kết nối máy chủ: $PULSEDESK_SERVER_HOST"
+    echo "Khởi chạy PulseDesk JavaFX Client -> kết nối máy chủ: $PULSEDESK_SERVER_HOST"
 else
-    echo "📡 Khởi chạy PulseDesk Client -> tự động tìm PulseDesk Server trong mạng LAN..."
+    echo "Khởi chạy PulseDesk JavaFX Client -> tự động tìm PulseDesk Server trong mạng LAN..."
 fi
 
 exec ./gradlew run --console=plain

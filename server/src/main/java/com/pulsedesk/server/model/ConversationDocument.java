@@ -1,47 +1,29 @@
 package com.pulsedesk.server.model;
 
-import org.springframework.data.annotation.CreatedDate;
-import org.springframework.data.annotation.Id;
-import org.springframework.data.annotation.LastModifiedDate;
-import org.springframework.data.mongodb.core.index.CompoundIndex;
-import org.springframework.data.mongodb.core.index.CompoundIndexes;
-import org.springframework.data.mongodb.core.index.IndexDirection;
-import org.springframework.data.mongodb.core.index.Indexed;
-import org.springframework.data.mongodb.core.mapping.Document;
-
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * MongoDB Document quản lý thông tin phiên hội thoại / ticket tư vấn CSKH.
- * Đánh chỉ mục (Compound Indexes) phục vụ lọc nhanh theo nhân viên phụ trách và trạng thái.
+ * Model quản lý thông tin phiên hội thoại / ticket tư vấn CSKH lưu trong bảng SQLite 'conversations'.
  */
-@Document(collection = "conversations")
-@CompoundIndexes({
-    @CompoundIndex(name = "staff_status_idx", def = "{'assignedStaffId': 1, 'status': 1}"),
-    @CompoundIndex(name = "customer_updated_idx", def = "{'customerId': 1, 'updatedAt': -1}")
-})
 public class ConversationDocument {
 
-    @Id
     private String id;
 
-    @Indexed
     private String customerId;
 
     private String customerName;
 
     private String customerEmail;
 
-    @Indexed
     private String assignedStaffId;
 
     private String assignedStaffName;
 
     private ConversationStatus status = ConversationStatus.ACTIVE;
 
-    private String issueType; // Ví dụ: "Billing Issue #9876", "Product Return Request"
+    private String issueType; // Ví dụ: "Hóa đơn VAT", "Bảo hành & Kỹ thuật"
 
     private String lastMessageSnippet;
 
@@ -51,7 +33,6 @@ public class ConversationDocument {
 
     private boolean isGroup = false;
 
-    @Indexed
     private String groupCode;
 
     private List<String> memberIds = new ArrayList<>();
@@ -74,11 +55,8 @@ public class ConversationDocument {
 
     private String spamMarkedBy;
 
-    @CreatedDate
     private Instant createdAt = Instant.now();
 
-    @LastModifiedDate
-    @Indexed(direction = IndexDirection.DESCENDING)
     private Instant updatedAt = Instant.now();
 
     public ConversationDocument() {

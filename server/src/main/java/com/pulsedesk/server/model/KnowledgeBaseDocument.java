@@ -1,55 +1,35 @@
 package com.pulsedesk.server.model;
 
-import org.springframework.data.annotation.CreatedDate;
-import org.springframework.data.annotation.Id;
-import org.springframework.data.annotation.LastModifiedDate;
-import org.springframework.data.mongodb.core.index.Indexed;
-import org.springframework.data.mongodb.core.index.TextIndexed;
-import org.springframework.data.mongodb.core.mapping.Document;
-
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * MongoDB Document đại diện cho kho tài liệu tri thức (Knowledge Base)
- * phục vụ tìm kiếm thông tin và Retrieval-Augmented Generation (AI RAG).
- * 
- * Hỗ trợ:
- * - Tìm kiếm toàn văn bản (Full-Text Search) qua @TextIndexed
- * - Lưu trữ vector nhúng (embeddingVector) cho Vector Search / Cosine Similarity
+ * Model đại diện cho kho tài liệu tri thức (Knowledge Base) lưu trong bảng SQLite 'knowledge_base'.
  */
-@Document(collection = "knowledge_base")
 public class KnowledgeBaseDocument {
 
-    @Id
     private String id;
 
-    @TextIndexed(weight = 3.0f)
     private String title;
 
-    @TextIndexed(weight = 1.0f)
     private String content;
 
-    private String source; // Ví dụ: "Return Policy v2.1", "FAQ-Billing-2026", "Internal Guide"
+    private String source;
     private String category = "General";
     private String sourceUrl;
     private boolean internalOnly = false;
 
-    @Indexed
     private List<String> tags = new ArrayList<>();
 
-    // Vector nhúng đại diện cho văn bản (ví dụ 768 hoặc 1536 chiều từ OpenAI / Gemini Text Embedding)
     private List<Double> embeddingVector = new ArrayList<>();
 
     private int viewCount = 0;
 
     private int helpfulCount = 0;
 
-    @CreatedDate
     private Instant createdAt = Instant.now();
 
-    @LastModifiedDate
     private Instant updatedAt = Instant.now();
 
     public KnowledgeBaseDocument() {

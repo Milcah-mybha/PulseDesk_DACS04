@@ -19,7 +19,14 @@ import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "pulsedesk.sqlite.path=build/test-sqlite/comprehensive_security.db",
+        "pulsedesk.file-server.port=0",
+        "pulsedesk.file-server.storage-dir=build/test-storage",
+        "pulsedesk.tcp-server.port=0",
+        "pulsedesk.udp-server.port=0",
+        "pulsedesk.discovery.enabled=false"
+})
 public class PulseDeskComprehensiveSecurityTest {
 
     @Autowired
@@ -177,7 +184,8 @@ public class PulseDeskComprehensiveSecurityTest {
         assertTrue(blockedResponse.isSecurityBlocked(), "Phải phát hiện và chặn Prompt Injection!");
         assertEquals("PROMPT_INJECTION_DETECTED", blockedResponse.warningMessage());
 
-        // B. Thắc mắc hợp lệ về chính sách bảo hành / đổi trả
+        // B. Thắc mắc hợp lệ về chính sách bảo hành / đổi trả (đảm bảo KB mặc định đã seed vào SQLite)
+        databaseService.seedInitialDataIfEmptyAsync().get();
         String safeQuery = "chính sách đổi trả sản phẩm quy định như thế nào";
         var safeResponse = secureAiRagEngine.processSecureRagQuery(safeQuery, "CUSTOMER", "cust_test");
         assertFalse(safeResponse.isSecurityBlocked());

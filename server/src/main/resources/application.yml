@@ -8,38 +8,31 @@ spring:
   config:
     import: optional:file:.env[.properties],optional:file:../.env[.properties]
 
-  data:
-    mongodb:
-      uri: ${MONGODB_URI:}
-      database: ${MONGODB_DATABASE:pulsedesk}
-      # Không tự tạo index khi Spring khởi động để backend vẫn chạy dù MongoDB Atlas tạm mất kết nối hoặc chưa mở IP
-      auto-index-creation: false
-
 pulsedesk:
-  mongodb:
-    # Cấu hình Connection Pool & Timeout tối ưu cho hệ thống Real-time TCP Socket
-    min-pool-size: ${MONGODB_MIN_POOL_SIZE:10}
-    max-pool-size: ${MONGODB_MAX_POOL_SIZE:100}
-    max-wait-time-ms: ${MONGODB_MAX_WAIT_TIME_MS:2000}
-    connect-timeout-ms: ${MONGODB_CONNECT_TIMEOUT_MS:3000}
-    socket-timeout-ms: ${MONGODB_SOCKET_TIMEOUT_MS:5000}
-    server-selection-timeout-ms: ${MONGODB_SERVER_SELECTION_TIMEOUT_MS:3000}
-  
+  sqlite:
+    path: ${SQLITE_DB_PATH:pulsedesk_server.db}
+
   tcp-server:
     port: ${TCP_SERVER_PORT:8888}
     worker-threads: ${TCP_WORKER_THREADS:16}
-    protocol-port: ${TCP_PROTOCOL_PORT:8887}
 
   udp-server:
     port: ${UDP_SERVER_PORT:8889}
 
-  rmi:
-    port: ${RMI_PORT:1099}
+  file-server:
+    port: ${FILE_SERVER_PORT:8890}
+    storage-dir: ${FILE_STORAGE_DIR:build/pulsedesk-storage}
+    max-size-bytes: ${FILE_MAX_SIZE_BYTES:26214400}
 
   discovery:
     enabled: ${PULSEDESK_DISCOVERY_ENABLED:true}
     port: ${PULSEDESK_DISCOVERY_PORT:8891}
     server-name: ${PULSEDESK_SERVER_NAME:PulseDesk-Server}
+
+  ml-service:
+    enabled: ${ML_SERVICE_ENABLED:true}
+    url: ${ML_SERVICE_URL:http://127.0.0.1:5001}
+    timeout-ms: ${ML_SERVICE_TIMEOUT_MS:1500}
 
   ai:
     gemini:
@@ -48,7 +41,6 @@ pulsedesk:
       embedding-model: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}
       temperature: 0.2
 
-# Cấu hình Spring Boot Actuator Health Check
 management:
   endpoints:
     web:
@@ -63,5 +55,4 @@ management:
 logging:
   level:
     root: INFO
-    org.springframework.data.mongodb: INFO
     com.pulsedesk: DEBUG

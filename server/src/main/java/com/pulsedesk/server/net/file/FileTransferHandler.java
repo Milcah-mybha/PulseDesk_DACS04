@@ -1,12 +1,6 @@
 package com.pulsedesk.server.net.file;
 
-import com.pulsedesk.server.net.handler.ServerDispatcher;
-import com.pulsedesk.server.net.model.ChatMessageEntity;
 import com.pulsedesk.server.net.model.FileAttachmentRecord;
-import com.pulsedesk.server.net.model.GroupConversation;
-import com.pulsedesk.server.net.protocol.MessageType;
-import com.pulsedesk.server.net.protocol.PulseMessage;
-import com.pulsedesk.server.net.storage.PulseChatRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,12 +16,7 @@ import java.util.UUID;
 
 /**
  * Luồng xử lý truyền & tải tệp độc lập (Dedicated File Transfer Worker).
- * Mỗi phiên gửi hoặc tải tệp hoạt động trên một kết nối TCP riêng biệt, không làm nghẽn kênh Chat.
- *
- * Đảm bảo 3 nguyên lý cốt lõi:
- * 1. Kiểm soát giới hạn dung lượng (Max File Size) cả trước và trong khi truyền luồng byte.
- * 2. Băm SHA-256 trực tiếp trên luồng chunk (Streaming SHA-256) và đối chiếu toàn vẹn sau khi nhận xong.
- * 3. Tự động thu dọn tệp tạm (.part) nếu ngắt kết nối đột ngột hoặc sai mã băm SHA-256.
+ * Kiểm soát dung lượng tối đa, băm SHA-256 theo luồng chunk 8KB và dọn tệp tạm (.part) khi lỗi.
  */
 public class FileTransferHandler implements Runnable {
 
@@ -36,19 +25,16 @@ public class FileTransferHandler implements Runnable {
     private final Socket socket;
     private final Path storageDir;
     private final long maxFileSizeBytes;
-    private final PulseChatRepository repository;
-    private final ServerDispatcher dispatcher;
+    private final PulseFileTransferServer ownerServer;
 
     public FileTransferHandler(Socket socket,
                                Path storageDir,
                                long maxFileSizeBytes,
-                               PulseChatRepository repository,
-                               ServerDispatcher dispatcher) {
+                               PulseFileTransferServer ownerServer) {
         this.socket = socket;
         this.storageDir = storageDir;
         this.maxFileSizeBytes = maxFileSizeBytes;
-        this.repository = repository;
-        this.dispatcher = dispatcher;
+        this.ownerServer = ownerServer;
     }
 
     @Override
@@ -85,15 +71,12 @@ public class FileTransferHandler implements Runnable {
         }
     }
 
-    /**
-     * Xử lý luồng tải tệp lên Server (UPLOAD) kèm kiểm tra dung lượng, băm SHA-256 và dọn tệp dở dang.
-     */
     private void handleUpload(DataInputStream in, DataOutputStream out) throws IOException {
         String conversationId = in.readUTF();
         String senderId = in.readUTF();
         String senderName = in.readUTF();
-        String recipientId = in.readUTF();
-        boolean isGroup = in.readBoolean();
+        in.readUTF(); // recipientId (giữ nguyên tương thích wire protocol)
+        in.readBoolean(); // isGroup (giữ nguyên tương thích wire protocol)
         String originalFileName = in.readUTF();
         String mimeType = in.readUTF();
         long declaredFileSize = in.readLong();
@@ -101,7 +84,6 @@ public class FileTransferHandler implements Runnable {
 
         String safeFileName = FileTransferProtocol.sanitizeFileName(originalFileName);
 
-        // 1. Kiểm tra dung lượng hợp lệ trước khi nhận luồng byte
         if (declaredFileSize <= 0) {
             sendErrorResponse(out, FileTransferProtocol.STATUS_ERR_BAD_REQUEST,
                     "Tệp rỗng hoặc kích thước tệp không hợp lệ (" + declaredFileSize + " bytes).");
@@ -123,7 +105,6 @@ public class FileTransferHandler implements Runnable {
             return;
         }
 
-        // Phản hồi STATUS_READY để Client bắt đầu đẩy các chunk nhị phân
         out.writeInt(FileTransferProtocol.STATUS_READY);
         out.writeUTF("READY_FOR_CHUNKS");
         out.flush();
@@ -137,14 +118,12 @@ public class FileTransferHandler implements Runnable {
         MessageDigest sha256Digest = FileTransferProtocol.newSha256Digest();
 
         try {
-            // 2. Đọc từng chunk byte, ghi vào tệp tạm (.part) và cập nhật SHA-256 song song
             try (OutputStream fileOut = new BufferedOutputStream(Files.newOutputStream(tempPartFile))) {
                 byte[] buffer = new byte[FileTransferProtocol.DEFAULT_CHUNK_SIZE];
                 while (totalReceived < declaredFileSize) {
                     int bytesToRead = (int) Math.min(buffer.length, declaredFileSize - totalReceived);
                     int bytesRead = in.read(buffer, 0, bytesToRead);
                     if (bytesRead == -1) {
-                        // Client bị đứt kết nối giữa chừng khi chưa gửi đủ số byte đã khai báo
                         throw new EOFException(String.format(
                                 "Ngắt kết nối giữa chừng khi truyền tệp [%s]: Đã nhận %d/%d bytes.",
                                 safeFileName, totalReceived, declaredFileSize));
@@ -161,7 +140,6 @@ public class FileTransferHandler implements Runnable {
                 fileOut.flush();
             }
 
-            // 3. Đối chiếu mã băm SHA-256 sau khi nhận đủ 100% số byte
             String actualSha256 = FileTransferProtocol.bytesToHex(sha256Digest.digest());
             if (!actualSha256.equalsIgnoreCase(expectedSha256)) {
                 log.warn("❌ Sai lệch mã băm SHA-256 cho tệp [{}]! Kỳ vọng: {}, Thực tế: {}",
@@ -172,11 +150,9 @@ public class FileTransferHandler implements Runnable {
                 return;
             }
 
-            // 4. Chuyển tệp tạm (.part) sang tệp chính thức (Atomic Move)
             Files.move(tempPartFile, finalStorageFile, StandardCopyOption.REPLACE_EXISTING);
             uploadSuccess = true;
 
-            // 5. Lưu bản ghi Metadata vào attachments và messages
             String messageId = "msg_" + UUID.randomUUID().toString().substring(0, 8);
             FileAttachmentRecord attachmentRecord = new FileAttachmentRecord(
                     fileId,
@@ -190,24 +166,8 @@ public class FileTransferHandler implements Runnable {
                     actualSha256,
                     finalStorageFile.toAbsolutePath().toString()
             );
-            repository.saveAttachment(attachmentRecord);
+            ownerServer.saveAttachment(attachmentRecord);
 
-            ChatMessageEntity fileMessage = new ChatMessageEntity(
-                    messageId,
-                    conversationId,
-                    senderId,
-                    senderName,
-                    recipientId.isBlank() ? null : recipientId,
-                    "[Tệp đính kèm] " + safeFileName,
-                    isGroup,
-                    attachmentRecord
-            );
-            repository.saveMessage(fileMessage);
-
-            // 6. Phát thông báo nhẹ (FILE_NOTIFY) qua kênh Chat nếu người nhận đang trực tuyến
-            notifyConversationPeers(attachmentRecord, isGroup, recipientId);
-
-            // 7. Gửi kết quả thành công về cho Client gửi tệp
             out.writeInt(FileTransferProtocol.STATUS_OK);
             out.writeUTF("Tải tệp lên thành công và đã xác thực toàn vẹn SHA-256.");
             out.writeUTF(fileId);
@@ -220,7 +180,6 @@ public class FileTransferHandler implements Runnable {
                     safeFileName, totalReceived, actualSha256.substring(0, 12) + "...", senderId);
 
         } finally {
-            // 8. Dọn dẹp tệp dở dang (.part) nếu quá trình truyền bị ngắt kết nối hoặc sai SHA-256
             if (!uploadSuccess) {
                 try {
                     if (Files.deleteIfExists(tempPartFile)) {
@@ -233,13 +192,10 @@ public class FileTransferHandler implements Runnable {
         }
     }
 
-    /**
-     * Xử lý luồng tải tệp từ Server về Client (DOWNLOAD) theo từng chunk kèm mã SHA-256 gốc.
-     */
     private void handleDownload(DataInputStream in, DataOutputStream out) throws IOException {
         String requestedFileId = in.readUTF().trim();
 
-        Optional<FileAttachmentRecord> recordOpt = repository.findAttachmentById(requestedFileId);
+        Optional<FileAttachmentRecord> recordOpt = ownerServer.findAttachment(requestedFileId);
         if (recordOpt.isEmpty()) {
             sendErrorResponse(out, FileTransferProtocol.STATUS_ERR_NOT_FOUND,
                     "Không tìm thấy bản ghi tệp đính kèm với mã: " + requestedFileId);
@@ -261,7 +217,6 @@ public class FileTransferHandler implements Runnable {
             return;
         }
 
-        // Gửi Header xác nhận và Metadata tệp
         out.writeInt(FileTransferProtocol.STATUS_OK);
         out.writeUTF("READY_TO_DOWNLOAD");
         out.writeUTF(record.getFileId());
@@ -271,7 +226,6 @@ public class FileTransferHandler implements Runnable {
         out.writeUTF(record.getSha256Hash());
         out.flush();
 
-        // Truyền luồng byte theo từng chunk 8KB xuống Client
         byte[] buffer = new byte[FileTransferProtocol.DEFAULT_CHUNK_SIZE];
         long totalSent = 0L;
         try (InputStream fileIn = new BufferedInputStream(Files.newInputStream(filePath))) {
@@ -285,29 +239,6 @@ public class FileTransferHandler implements Runnable {
 
         log.info("📤 Đã truyền xong tệp [{}] ({} bytes) về Client [{}]",
                 record.getOriginalFileName(), totalSent, socket.getRemoteSocketAddress());
-    }
-
-    private void notifyConversationPeers(FileAttachmentRecord record, boolean isGroup, String recipientId) {
-        if (dispatcher == null) return;
-        String payload = String.join("|",
-                record.getConversationId(),
-                record.getMessageId(),
-                record.getFileId(),
-                record.getSenderId(),
-                record.getSenderName(),
-                record.getOriginalFileName(),
-                String.valueOf(record.getFileSizeBytes()),
-                record.getSha256Hash()
-        );
-        PulseMessage notifyMsg = new PulseMessage(MessageType.FILE_NOTIFY, payload);
-
-        if (isGroup) {
-            repository.findConversationById(record.getConversationId())
-                    .map(GroupConversation::getMemberUserIds)
-                    .ifPresent(members -> dispatcher.multicastToGroup(members, notifyMsg, record.getSenderId()));
-        } else if (recipientId != null && !recipientId.isBlank()) {
-            dispatcher.sendToUser(recipientId, notifyMsg);
-        }
     }
 
     private void sendErrorResponse(DataOutputStream out, int statusCode, String message) throws IOException {

@@ -3,15 +3,24 @@
 build/
 bin/
 
-# Local secrets & SQLite DB
+# Local secrets & server SQLite DB
 .env
 .env.local
 pulsedesk.db
 pulsedesk.db-wal
 pulsedesk.db-shm
+pulsedesk_server.db
+pulsedesk_server.db-wal
+pulsedesk_server.db-shm
 pulsedesk_*.db
 pulsedesk_*.db-wal
 pulsedesk_*.db-shm
+pulsedesk_client_*.properties
+
+# Python ML microservice venv & cache
+ml-service/.venv/
+**/__pycache__/
+*.pyc
 
 # IDE
 .idea/

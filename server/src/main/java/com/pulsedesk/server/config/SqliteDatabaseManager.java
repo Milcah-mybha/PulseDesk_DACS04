@@ -1,0 +1,334 @@
+package com.pulsedesk.server.config;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+
+/**
+ * Quản lý cơ sở dữ liệu SQLite phía Server (pulsedesk_server.db).
+ * Bật WAL mode, busy_timeout 5000ms, foreign_keys ON để phục vụ nhiều luồng REST/TCP đồng thời an toàn.
+ */
+@Configuration
+public class SqliteDatabaseManager {
+
+    private static final Logger log = LoggerFactory.getLogger(SqliteDatabaseManager.class);
+
+    @FunctionalInterface
+    public interface SqlFunction<T, R> {
+        R apply(T connection) throws SQLException;
+    }
+
+    private final String dbPath;
+    private final String jdbcUrl;
+    private final String databaseName;
+    private final Object writeLock = new Object();
+
+    @Autowired
+    public SqliteDatabaseManager(@Value("${pulsedesk.sqlite.path:pulsedesk_server.db}") String dbPath) {
+        this.dbPath = (dbPath == null || dbPath.isBlank()) ? "pulsedesk_server.db" : dbPath.trim();
+        this.jdbcUrl = "jdbc:sqlite:" + this.dbPath;
+        Path p = Path.of(this.dbPath);
+        this.databaseName = p.getFileName() != null ? p.getFileName().toString() : this.dbPath;
+        initSchema();
+    }
+
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder(10);
+    }
+
+    public String getDbPath() {
+        return dbPath;
+    }
+
+    public String getDatabaseName() {
+        return databaseName;
+    }
+
+    public Connection openConnection() throws SQLException {
+        Connection conn = DriverManager.getConnection(jdbcUrl);
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("PRAGMA busy_timeout=5000;");
+            stmt.execute("PRAGMA journal_mode=WAL;");
+            stmt.execute("PRAGMA synchronous=NORMAL;");
+            stmt.execute("PRAGMA foreign_keys=ON;");
+        }
+        return conn;
+    }
+
+    public <T> T withWriteConnection(SqlFunction<Connection, T> action) {
+        synchronized (writeLock) {
+            try (Connection conn = openConnection()) {
+                return action.apply(conn);
+            } catch (SQLException ex) {
+                throw new RuntimeException("Lỗi ghi SQLite (" + databaseName + "): " + ex.getMessage(), ex);
+            }
+        }
+    }
+
+    public <T> T withReadConnection(SqlFunction<Connection, T> action) {
+        try (Connection conn = openConnection()) {
+            return action.apply(conn);
+        } catch (SQLException ex) {
+            throw new RuntimeException("Lỗi đọc SQLite (" + databaseName + "): " + ex.getMessage(), ex);
+        }
+    }
+
+    public boolean ping() {
+        try {
+            return withReadConnection(conn -> {
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery("SELECT 1")) {
+                    return rs.next() && rs.getInt(1) == 1;
+                }
+            });
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    public String getJournalMode() {
+        return withReadConnection(conn -> {
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("PRAGMA journal_mode;")) {
+                return rs.next() ? rs.getString(1) : "unknown";
+            }
+        });
+    }
+
+    private void initSchema() {
+        try {
+            Path p = Path.of(dbPath).toAbsolutePath().getParent();
+            if (p != null) {
+                Files.createDirectories(p);
+            }
+        } catch (Exception ex) {
+            log.warn("Không thể tạo thư mục chứa SQLite DB {}: {}", dbPath, ex.getMessage());
+        }
+
+        withWriteConnection(conn -> {
+            try (Statement st = conn.createStatement()) {
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS users (
+                        id TEXT PRIMARY KEY,
+                        email TEXT UNIQUE NOT NULL,
+                        staff_id TEXT,
+                        full_name TEXT,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        active INTEGER NOT NULL DEFAULT 1,
+                        avatar_url TEXT,
+                        created_at INTEGER,
+                        updated_at INTEGER
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_users_staff_id ON users(staff_id);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS conversations (
+                        id TEXT PRIMARY KEY,
+                        customer_id TEXT,
+                        customer_name TEXT,
+                        customer_email TEXT,
+                        assigned_staff_id TEXT,
+                        assigned_staff_name TEXT,
+                        status TEXT NOT NULL DEFAULT 'ACTIVE',
+                        issue_type TEXT,
+                        last_message_snippet TEXT,
+                        last_message_at INTEGER,
+                        unread_count INTEGER NOT NULL DEFAULT 0,
+                        is_group INTEGER NOT NULL DEFAULT 0,
+                        group_code TEXT,
+                        member_ids_json TEXT,
+                        lock_state TEXT,
+                        assigned_role TEXT,
+                        assigned_shift_code TEXT,
+                        lock_version INTEGER NOT NULL DEFAULT 0,
+                        spam INTEGER NOT NULL DEFAULT 0,
+                        spam_reason TEXT,
+                        spam_score INTEGER NOT NULL DEFAULT 0,
+                        spam_marked_at INTEGER,
+                        spam_marked_by TEXT,
+                        created_at INTEGER,
+                        updated_at INTEGER
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_conv_staff_status ON conversations(assigned_staff_id, status);");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_conv_customer_updated ON conversations(customer_id, updated_at DESC);");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_conv_group_code ON conversations(group_code);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS conversation_members (
+                        conversation_id TEXT NOT NULL,
+                        user_id TEXT NOT NULL,
+                        PRIMARY KEY (conversation_id, user_id),
+                        FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                    );
+                """);
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS messages (
+                        id TEXT PRIMARY KEY,
+                        conversation_id TEXT NOT NULL,
+                        sender_id TEXT,
+                        sender_name TEXT,
+                        sender_type TEXT,
+                        content TEXT,
+                        attachment_json TEXT,
+                        timestamp INTEGER,
+                        FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON messages(conversation_id, timestamp);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS attachments (
+                        file_id TEXT PRIMARY KEY,
+                        conversation_id TEXT,
+                        message_id TEXT,
+                        sender_id TEXT,
+                        sender_name TEXT,
+                        original_file_name TEXT,
+                        mime_type TEXT,
+                        file_size_bytes INTEGER,
+                        sha256_hash TEXT,
+                        storage_path TEXT,
+                        uploaded_at INTEGER
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_attachments_conv ON attachments(conversation_id);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS consultation_memories (
+                        id TEXT PRIMARY KEY,
+                        canonical_question TEXT,
+                        verified_answer TEXT,
+                        category TEXT,
+                        department TEXT,
+                        tags_json TEXT,
+                        contributor_id TEXT,
+                        contributor_name TEXT,
+                        contributor_role TEXT,
+                        source_conversation_id TEXT,
+                        source_message_id TEXT,
+                        scope TEXT,
+                        approval_status TEXT,
+                        version INTEGER,
+                        supersedes_memory_id TEXT,
+                        conflict_with_memory_id TEXT,
+                        conflict_similarity REAL,
+                        embedding_json TEXT,
+                        reuse_count INTEGER,
+                        helpful_count INTEGER,
+                        unhelpful_count INTEGER,
+                        pii_redacted INTEGER,
+                        reviewed_by TEXT,
+                        reviewed_at INTEGER,
+                        created_at INTEGER,
+                        updated_at INTEGER
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_mem_status_updated ON consultation_memories(approval_status, updated_at DESC);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS knowledge_base (
+                        id TEXT PRIMARY KEY,
+                        title TEXT,
+                        content TEXT,
+                        source TEXT,
+                        category TEXT,
+                        source_url TEXT,
+                        internal_only INTEGER,
+                        tags_json TEXT,
+                        embedding_json TEXT,
+                        view_count INTEGER,
+                        helpful_count INTEGER,
+                        created_at INTEGER,
+                        updated_at INTEGER
+                    );
+                """);
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS chatbot_query_logs (
+                        id TEXT PRIMARY KEY,
+                        user_id TEXT,
+                        user_role TEXT,
+                        question TEXT,
+                        answer_preview TEXT,
+                        confidence_score REAL,
+                        routing_decision TEXT,
+                        matched_memory_ids_json TEXT,
+                        matched_kb_ids_json TEXT,
+                        contributor_names_json TEXT,
+                        feedback TEXT,
+                        created_at INTEGER
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_qlog_created ON chatbot_query_logs(created_at DESC);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS invoice_requests (
+                        id TEXT PRIMARY KEY,
+                        conversation_id TEXT,
+                        order_code TEXT,
+                        buyer_name TEXT,
+                        tax_code TEXT,
+                        buyer_email TEXT,
+                        item_summary TEXT,
+                        subtotal_vnd INTEGER,
+                        vat_percent INTEGER,
+                        vat_amount_vnd INTEGER,
+                        total_vnd INTEGER,
+                        status TEXT,
+                        requested_by_id TEXT,
+                        requested_by_name TEXT,
+                        requested_at INTEGER,
+                        reviewed_by_name TEXT,
+                        reviewed_at INTEGER,
+                        reject_reason TEXT,
+                        invoice_number TEXT,
+                        pdf_file_id TEXT,
+                        pdf_file_name TEXT,
+                        pdf_sha256 TEXT,
+                        pdf_size_bytes INTEGER
+                    );
+                """);
+                st.execute("CREATE INDEX IF NOT EXISTS idx_invoice_conv ON invoice_requests(conversation_id);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS moderation_reviews (
+                        id TEXT PRIMARY KEY,
+                        message_id TEXT,
+                        conversation_id TEXT,
+                        sender_id TEXT,
+                        content TEXT,
+                        predicted_label TEXT,
+                        confidence REAL,
+                        model_source TEXT,
+                        review_status TEXT,
+                        reviewed_by TEXT,
+                        created_at INTEGER
+                    );
+                """);
+            }
+            return null;
+        });
+
+        String mode = getJournalMode();
+        log.info("🗄️ SQLite Server DB đã sẵn sàng tại '{}' (journal_mode={}, foreign_keys=ON, busy_timeout=5000ms)",
+                Path.of(dbPath).toAbsolutePath(), mode);
+    }
+}

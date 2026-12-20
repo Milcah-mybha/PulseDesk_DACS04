@@ -1,25 +1,20 @@
 package com.pulsedesk.server;
 
-import com.pulsedesk.server.model.ConversationDocument;
-import com.pulsedesk.server.model.ConversationStatus;
+import com.pulsedesk.server.config.SqliteDatabaseManager;
+import com.pulsedesk.server.repository.ConversationRepository;
 import com.pulsedesk.server.service.SupportShiftAndLockService;
 import com.pulsedesk.server.service.SupportShiftAndLockService.ShiftStatus;
 import com.pulsedesk.server.service.SupportShiftAndLockService.TicketLockState;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.mongodb.core.query.Update;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.time.Instant;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
 
 class SupportShiftAndLockServiceTest {
 
@@ -156,10 +151,12 @@ class SupportShiftAndLockServiceTest {
     }
 
     @Test
-    void persistsAndReloadsAssignedAndResolvedLocksAcrossRestart() {
-        MongoTemplate writerTemplate = mock(MongoTemplate.class);
+    void persistsAndReloadsAssignedAndResolvedLocksAcrossRestart(@TempDir Path tempDir) {
+        SqliteDatabaseManager db = new SqliteDatabaseManager(tempDir.resolve("locks_test.db").toString());
+        ConversationRepository repo = new ConversationRepository(db);
+
         SupportShiftAndLockService writerService = new SupportShiftAndLockService();
-        writerService.setMongoTemplate(writerTemplate);
+        writerService.setConversationRepository(repo);
 
         String assignedConvId = "support_kh1_gmail_com";
         String resolvedConvId = "support_kh2_gmail_com";
@@ -173,48 +170,21 @@ class SupportShiftAndLockServiceTest {
         assertTrue(resolveRes.success());
 
         writerService.persistLocksSync(List.of(claimRes.lockRecord(), resolveRes.lockRecord()));
-        verify(writerTemplate, timeout(2000).atLeast(2)).upsert(any(Query.class), any(Update.class), eq(ConversationDocument.class));
-
-        ConversationDocument docAssigned = new ConversationDocument();
-        docAssigned.setId(assignedConvId);
-        docAssigned.setLockState("ASSIGNED");
-        docAssigned.setAssignedStaffId("staff1@pulsedesk.vn");
-        docAssigned.setAssignedStaffName("Ha My");
-        docAssigned.setAssignedRole("STAFF");
-        docAssigned.setAssignedShiftCode("CA_SANG");
-        docAssigned.setLockVersion(3L);
-        docAssigned.setStatus(ConversationStatus.ACTIVE);
-        docAssigned.setUpdatedAt(Instant.now());
-
-        ConversationDocument docResolved = new ConversationDocument();
-        docResolved.setId(resolvedConvId);
-        docResolved.setLockState("RESOLVED");
-        docResolved.setAssignedStaffId("staff1@pulsedesk.vn");
-        docResolved.setAssignedStaffName("Ha My");
-        docResolved.setAssignedRole("STAFF");
-        docResolved.setAssignedShiftCode("CA_SANG");
-        docResolved.setLockVersion(5L);
-        docResolved.setStatus(ConversationStatus.RESOLVED);
-        docResolved.setUpdatedAt(Instant.now());
-
-        MongoTemplate readerTemplate = mock(MongoTemplate.class);
-        when(readerTemplate.find(any(Query.class), eq(ConversationDocument.class)))
-                .thenReturn(List.of(docAssigned, docResolved));
 
         SupportShiftAndLockService restartedService = new SupportShiftAndLockService();
-        restartedService.setMongoTemplate(readerTemplate);
+        restartedService.setConversationRepository(repo);
         restartedService.loadPersistedLocksSync();
 
         var reloadedAssigned = restartedService.getLock(assignedConvId);
         assertNotNull(reloadedAssigned);
         assertEquals(TicketLockState.ASSIGNED, reloadedAssigned.state());
         assertEquals("Ha My", reloadedAssigned.assignedInternalName());
-        assertEquals(3L, reloadedAssigned.lockVersion());
+        assertEquals(claimRes.lockRecord().lockVersion(), reloadedAssigned.lockVersion());
 
         var reloadedResolved = restartedService.getLock(resolvedConvId);
         assertNotNull(reloadedResolved);
         assertEquals(TicketLockState.RESOLVED, reloadedResolved.state());
         assertEquals("staff1@pulsedesk.vn", reloadedResolved.assignedUserId());
-        assertEquals(5L, reloadedResolved.lockVersion());
+        assertEquals(resolveRes.lockRecord().lockVersion(), reloadedResolved.lockVersion());
     }
 }

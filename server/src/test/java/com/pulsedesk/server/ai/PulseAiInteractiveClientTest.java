@@ -10,7 +10,15 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "pulsedesk.sqlite.path=build/test-sqlite/ai_interactive.db",
+        "pulsedesk.file-server.port=0",
+        "pulsedesk.file-server.storage-dir=build/test-storage-ai",
+        "pulsedesk.tcp-server.port=0",
+        "pulsedesk.udp-server.port=0",
+        "pulsedesk.discovery.enabled=false",
+        "pulsedesk.ai.gemini.api-key="
+})
 public class PulseAiInteractiveClientTest {
 
     @Autowired

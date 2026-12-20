@@ -1,7 +1,9 @@
 package com.pulsedesk.server.security;
 
+import com.pulsedesk.server.ai.MlClassifierClient;
 import com.pulsedesk.server.model.ConversationDocument;
 import com.pulsedesk.server.model.UserRole;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.text.Normalizer;
@@ -83,6 +85,13 @@ public class SpamDetectionService {
     private final ConcurrentHashMap<String, Long> cooldownUntilMap = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, SpamRecord> spamRegistry = new ConcurrentHashMap<>();
 
+    @Autowired(required = false)
+    private MlClassifierClient mlClassifierClient;
+
+    public void setMlClassifierClient(MlClassifierClient mlClassifierClient) {
+        this.mlClassifierClient = mlClassifierClient;
+    }
+
     /**
      * Đánh giá tin nhắn gửi đi có phải spam hay không.
      * Chỉ áp dụng chống spam tự động cho Khách hàng (CUSTOMER) để không cản trở nhân viên CSKH.
@@ -153,6 +162,30 @@ public class SpamDetectionService {
                     (int) (COOLDOWN_MS / 1000L),
                     95
             );
+        }
+
+        // 2b. Nếu luật cứng Java chưa bắt, tham khảo microservice ML (TF-IDF + LogisticRegression) khi đang bật
+        if (mlClassifierClient != null && rawText.length() >= 8) {
+            var mlOpt = mlClassifierClient.predictSpam(rawText);
+            if (mlOpt.isPresent()) {
+                var pred = mlOpt.get();
+                if (pred.isSpam() && pred.confidence() >= 0.80) {
+                    int score = (int) Math.min(99, Math.max(80, Math.round(pred.confidence() * 100.0)));
+                    String mlReason = "ML TF-IDF phát hiện tin rác (" + score + "%)";
+                    boolean newlyMarked = markInternal(conversationId, mlReason, score, "ML_TFIDF_ANTI_SPAM", nowMs);
+                    cooldownUntilMap.put(trackerKey, nowMs + COOLDOWN_MS);
+                    return new SpamCheckResult(
+                            true,
+                            newlyMarked,
+                            true,
+                            CODE_SPAM_BLOCKED,
+                            mlReason,
+                            "Tin nhắn bị chặn do mô hình phân loại nhận diện là Spam (" + mlReason + "). Hội thoại đã được chuyển vào mục Spam.",
+                            (int) (COOLDOWN_MS / 1000L),
+                            score
+                    );
+                }
+            }
         }
 
         // 3. Kiểm tra tốc độ gửi (Flood) và lặp nội dung (Duplicate)

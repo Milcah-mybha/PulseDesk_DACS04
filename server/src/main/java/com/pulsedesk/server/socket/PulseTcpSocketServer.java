@@ -2,6 +2,7 @@ package com.pulsedesk.server.socket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pulsedesk.server.ai.MlClassifierClient;
 import com.pulsedesk.server.ai.OrgKnowledgeInheritanceService;
 import com.pulsedesk.server.ai.SecureAiRagEngine;
 import com.pulsedesk.server.model.FileAttachmentInfo;
@@ -63,6 +64,13 @@ public class PulseTcpSocketServer {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SpamDetectionService spamDetectionService = new SpamDetectionService();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MlClassifierClient mlClassifierClient;
+
+    public void setMlClassifierClient(MlClassifierClient mlClassifierClient) {
+        this.mlClassifierClient = mlClassifierClient;
+    }
 
     public void setApiSessionManager(ApiSessionManager apiSessionManager) {
         this.apiSessionManager = apiSessionManager;
@@ -136,7 +144,7 @@ public class PulseTcpSocketServer {
             isRunning = true;
             log.info("⚡ PulseDesk Real-Time TCP Socket Server started on PORT: {}", port);
             log.info("   - Security Suites: RSA-2048 + AES-256-GCM + Nonce AP 4.0 + SHA-256 Signatures");
-            log.info("   - Network Defense: Rate Limiter + Role-Based Access Control + MongoDB Atlas");
+            log.info("   - Network Defense: Rate Limiter + Role-Based Access Control + SQLite WAL");
 
             while (isRunning && !serverSocket.isClosed()) {
                 Socket clientSocket = serverSocket.accept();
@@ -501,7 +509,7 @@ public class PulseTcpSocketServer {
                 return;
             }
 
-            // 2. Xác thực với MongoDB Atlas (mật khẩu đã băm BCrypt + Salt)
+            // 2. Xác thực với SQLite Server (mật khẩu đã băm BCrypt + Salt)
             databaseService.authenticateAsync(identifier, password).thenAccept(userOpt -> {
                 if (userOpt.isPresent()) {
                     UserDocument user = userOpt.get();
@@ -976,6 +984,18 @@ public class PulseTcpSocketServer {
                     broadcastChatMessage(objectMapper.writeValueAsString(outbound), convId, this);
                 } catch (Exception e) {
                     log.error("Lỗi serialize broadcast: {}", e.getMessage());
+                }
+                if (isCustomerSender && SupportShiftAndLockService.isSupportConversation(convId) && !finalText.isBlank()) {
+                    CompletableFuture.runAsync(() -> {
+                        try {
+                            MlClassifierClient.TopicPrediction pred = mlClassifierClient != null
+                                    ? mlClassifierClient.classifyTopicWithFallback(finalText)
+                                    : MlClassifierClient.classifyTopicRuleFallback(finalText);
+                            databaseService.updateConversationIssueTypeAsync(convId, pred.topic());
+                        } catch (Exception ex) {
+                            log.debug("Không thể gắn chủ đề hội thoại {}: {}", convId, ex.getMessage());
+                        }
+                    });
                 }
             });
         }

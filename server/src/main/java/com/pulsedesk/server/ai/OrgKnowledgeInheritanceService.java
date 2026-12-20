@@ -418,7 +418,7 @@ public class OrgKnowledgeInheritanceService {
             try {
                 memoryRepository.deleteById(doc.getId());
             } catch (Exception ex) {
-                log.debug("Lỗi xóa memory khỏi MongoDB {}: {}", doc.getId(), ex.getMessage());
+                log.debug("Lỗi xóa memory khỏi SQLite {}: {}", doc.getId(), ex.getMessage());
             }
             doc.setApprovalStatus("DELETED");
             return Optional.of(doc);
@@ -741,7 +741,7 @@ public class OrgKnowledgeInheritanceService {
                 deletedRemote = true;
             }
         } catch (Exception ex) {
-            log.warn("Lỗi xóa Official Doc {} trên MongoDB: {}", cleanId, ex.getMessage());
+            log.warn("Lỗi xóa Official Doc {} trên SQLite: {}", cleanId, ex.getMessage());
         }
         return removed != null || deletedRemote;
     }
@@ -1184,7 +1184,7 @@ public class OrgKnowledgeInheritanceService {
                     syncedRemoteMemoryIds.addAll(remoteIds);
                 }
             } catch (Exception ex) {
-                log.warn("Dùng mirror bộ nhớ OrgKnowledge (MongoDB lỗi hoặc offline): {}", ex.getMessage());
+                log.warn("Dùng mirror bộ nhớ OrgKnowledge (SQLite lỗi hoặc offline): {}", ex.getMessage());
             }
         }
         return memoryMirror.values().stream()
@@ -1211,7 +1211,7 @@ public class OrgKnowledgeInheritanceService {
                 return saved;
             }
         } catch (Exception ex) {
-            log.warn("Lưu OrgMemory vào MongoDB thất bại, tạm giữ trong cache: {}", ex.getMessage());
+            log.warn("Lưu OrgMemory vào SQLite thất bại, tạm giữ trong cache: {}", ex.getMessage());
         }
         return doc;
     }
@@ -1239,7 +1239,7 @@ public class OrgKnowledgeInheritanceService {
                     syncedRemoteKbIds.addAll(remoteIds);
                 }
             } catch (Exception ex) {
-                log.warn("Dùng cache Official KB (MongoDB lỗi hoặc offline): {}", ex.getMessage());
+                log.warn("Dùng cache Official KB (SQLite lỗi hoặc offline): {}", ex.getMessage());
             }
         }
         return new ArrayList<>(officialKbMirror.values());
@@ -1258,7 +1258,7 @@ public class OrgKnowledgeInheritanceService {
                 return saved;
             }
         } catch (Exception ex) {
-            log.warn("Lưu Official KB vào MongoDB thất bại, tạm giữ trong cache: {}", ex.getMessage());
+            log.warn("Lưu Official KB vào SQLite thất bại, tạm giữ trong cache: {}", ex.getMessage());
         }
         return doc;
     }
@@ -1278,7 +1278,7 @@ public class OrgKnowledgeInheritanceService {
                     trimQueryLogMirrorIfNeeded();
                 }
             } catch (Exception ex) {
-                log.warn("Dùng cache QueryLog (MongoDB lỗi hoặc offline): {}", ex.getMessage());
+                log.warn("Dùng cache QueryLog (SQLite lỗi hoặc offline): {}", ex.getMessage());
             }
         }
         return queryLogMirror.values().stream()
@@ -1319,7 +1319,7 @@ public class OrgKnowledgeInheritanceService {
                 return saved;
             }
         } catch (Exception ex) {
-            log.warn("Lưu QueryLog vào MongoDB thất bại, tạm giữ trong cache: {}", ex.getMessage());
+            log.warn("Lưu QueryLog vào SQLite thất bại, tạm giữ trong cache: {}", ex.getMessage());
         }
         return doc;
     }
