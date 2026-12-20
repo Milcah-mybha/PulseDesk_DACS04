@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "PulseDesk"
-include("server")
+rootProject.name = 'PulseDesk'
+include 'server'

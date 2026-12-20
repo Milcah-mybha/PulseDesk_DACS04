@@ -1,5 +1,6 @@
 # Build & Gradle
 .gradle/
+.kotlin/
 build/
 bin/
 
