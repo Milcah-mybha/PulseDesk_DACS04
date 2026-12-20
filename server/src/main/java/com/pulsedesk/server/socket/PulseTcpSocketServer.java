@@ -117,6 +117,47 @@ public class PulseTcpSocketServer {
         this.spamDetectionService = spamDetectionService;
     }
 
+    public int getBoundPort() {
+        return serverSocket != null ? serverSocket.getLocalPort() : port;
+    }
+
+    private void persistUserSpamBestEffort(SpamDetectionService.SpamRecord record) {
+        if (record == null || record.conversationId() == null || record.conversationId().isBlank()) return;
+        String ownerKey = record.ownerKey();
+        if (ownerKey == null || ownerKey.isBlank()) return;
+        if (conversationRepository != null) {
+            try {
+                if (record.spam()) {
+                    conversationRepository.upsertUserSpam(
+                            ownerKey,
+                            record.conversationId(),
+                            record.reason(),
+                            record.spamScore(),
+                            record.markedAtEpochMs(),
+                            record.markedBy()
+                    );
+                } else {
+                    conversationRepository.deleteUserSpam(ownerKey, record.conversationId());
+                }
+            } catch (Exception ignored) {
+                // Không chặn luồng chính nếu SQLite tạm thời offline
+            }
+        } else if (databaseService != null) {
+            if (record.spam()) {
+                databaseService.upsertUserSpamBestEffort(
+                        ownerKey,
+                        record.conversationId(),
+                        record.reason(),
+                        record.spamScore(),
+                        record.markedAtEpochMs(),
+                        record.markedBy()
+                );
+            } else {
+                databaseService.deleteUserSpamBestEffort(ownerKey, record.conversationId());
+            }
+        }
+    }
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private ServerSocket serverSocket;
@@ -464,12 +505,27 @@ public class PulseTcpSocketServer {
         }
     }
 
+    private boolean clientMatchesSpamOwner(ClientHandler client, String ownerKey) {
+        if (client == null) return false;
+        if (SpamDetectionService.SCOPE_SUPPORT_STAFF.equals(ownerKey)) {
+            return isStaffOrAdminClient(client);
+        }
+        if (ownerKey == null || ownerKey.isBlank()) {
+            return true;
+        }
+        String normOwner = ApiSessionManager.normalizeAccountKey(ownerKey);
+        Set<String> keys = ApiSessionManager.candidateAccountKeys(
+                client.authenticatedEmail, client.boundUserKey, client.authenticatedUserId);
+        return keys.contains(normOwner);
+    }
+
     public void broadcastSpamStatus(SpamDetectionService.SpamRecord record) {
         if (record == null) return;
         try {
             Map<String, Object> packet = new HashMap<>();
             packet.put("type", "SPAM_STATUS_UPDATE");
             packet.put("conversationId", record.conversationId());
+            packet.put("ownerKey", record.ownerKey() != null ? record.ownerKey() : "");
             packet.put("spam", record.spam());
             packet.put("reason", record.reason());
             packet.put("spamScore", record.spamScore());
@@ -477,7 +533,8 @@ public class PulseTcpSocketServer {
             packet.put("timestamp", System.currentTimeMillis());
             String payload = objectMapper.writeValueAsString(packet);
             for (ClientHandler client : activeClients) {
-                if (canClientReceiveConversation(client, record.conversationId())) {
+                if (clientMatchesSpamOwner(client, record.ownerKey())
+                        && canClientReceiveConversation(client, record.conversationId())) {
                     client.sendRaw(payload);
                 }
             }
@@ -1237,9 +1294,22 @@ public class PulseTcpSocketServer {
             }
             text = moderation.processedContent();
 
-            var spamCheck = getSpamDetectionService().evaluateIncomingMessage(convId, senderId, socketUserRole, text);
+            Set<String> senderKeys = new LinkedHashSet<>(ApiSessionManager.candidateAccountKeys(
+                    authenticatedEmail, boundUserKey, authenticatedUserId));
+            if (senderId != null && !senderId.isBlank()) {
+                senderKeys.add(ApiSessionManager.normalizeAccountKey(senderId));
+            }
+            var spamCheck = getSpamDetectionService().evaluateIncomingMessage(
+                    convId, senderId, senderKeys, socketUserRole, text);
             if (spamCheck.blocked()) {
                 log.warn("🚫 Chặn tin nhắn Spam từ [{}] tại [{}]: {}", senderId, convId, spamCheck.reason());
+                List<SpamDetectionService.SpamRecord> recipientRecords = new ArrayList<>();
+                for (String ownerKey : spamCheck.recipientSpamOwnerKeys()) {
+                    getSpamDetectionService().getSpamRecordForOwner(ownerKey, convId).ifPresent(rec -> {
+                        persistUserSpamBestEffort(rec);
+                        recipientRecords.add(rec);
+                    });
+                }
                 Map<String, Object> spamBlocked = new HashMap<>();
                 spamBlocked.put("type", "SPAM_BLOCKED");
                 spamBlocked.put("code", spamCheck.code());
@@ -1250,7 +1320,9 @@ public class PulseTcpSocketServer {
                 spamBlocked.put("retryAfterSeconds", spamCheck.retryAfterSeconds());
                 spamBlocked.put("movedToSpam", spamCheck.conversationInSpam());
                 sendJson(spamBlocked);
-                getSpamDetectionService().getSpamRecord(convId).ifPresent(PulseTcpSocketServer.this::broadcastSpamStatus);
+                for (SpamDetectionService.SpamRecord rec : recipientRecords) {
+                    PulseTcpSocketServer.this.broadcastSpamStatus(rec);
+                }
                 return;
             }
 

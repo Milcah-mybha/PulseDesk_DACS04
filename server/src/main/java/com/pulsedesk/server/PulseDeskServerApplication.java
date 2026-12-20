@@ -1,5 +1,7 @@
 package com.pulsedesk.server;
 
+import com.pulsedesk.server.repository.ConversationRepository;
+import com.pulsedesk.server.security.SpamDetectionService;
 import com.pulsedesk.server.service.DatabaseService;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.SpringApplication;
@@ -69,7 +71,17 @@ public class PulseDeskServerApplication {
     }
 
     @Bean
-    public CommandLineRunner initDatabase(DatabaseService databaseService) {
-        return args -> databaseService.seedInitialDataIfEmptyAsync();
+    public CommandLineRunner initDatabase(
+            DatabaseService databaseService,
+            ConversationRepository conversationRepository,
+            SpamDetectionService spamDetectionService) {
+        return args -> {
+            databaseService.seedInitialDataIfEmptyAsync();
+            try {
+                spamDetectionService.hydrateFromUserSpamRows(conversationRepository.findAllUserSpams());
+            } catch (Exception ignored) {
+                // Fallback nếu SQLite chưa sẵn sàng
+            }
+        };
     }
 }

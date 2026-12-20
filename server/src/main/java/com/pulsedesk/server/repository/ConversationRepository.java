@@ -377,11 +377,110 @@ public class ConversationRepository {
     public void deleteById(String id) {
         if (id == null || id.isBlank()) return;
         db.withWriteConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM user_spam_conversations WHERE conversation_id = ?")) {
+                ps.setString(1, id);
+                ps.executeUpdate();
+            }
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM conversations WHERE id = ?")) {
                 ps.setString(1, id);
                 ps.executeUpdate();
             }
             return null;
+        });
+    }
+
+    public record UserSpamRow(
+            String ownerKey,
+            String conversationId,
+            boolean spam,
+            String reason,
+            int spamScore,
+            long markedAtEpochMs,
+            String markedBy
+    ) {}
+
+    public void upsertUserSpam(
+            String ownerKey,
+            String conversationId,
+            String reason,
+            int spamScore,
+            long markedAtEpochMs,
+            String markedBy
+    ) {
+        if (ownerKey == null || ownerKey.isBlank() || conversationId == null || conversationId.isBlank()) return;
+        db.withWriteConnection(conn -> {
+            String sql = """
+                INSERT INTO user_spam_conversations (owner_key, conversation_id, spam, reason, spam_score, marked_at, marked_by)
+                VALUES (?, ?, 1, ?, ?, ?, ?)
+                ON CONFLICT(owner_key, conversation_id) DO UPDATE SET
+                    spam = 1,
+                    reason = excluded.reason,
+                    spam_score = excluded.spam_score,
+                    marked_at = excluded.marked_at,
+                    marked_by = excluded.marked_by
+            """;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, ownerKey);
+                ps.setString(2, conversationId);
+                ps.setString(3, reason != null ? reason : "");
+                ps.setInt(4, spamScore);
+                ps.setLong(5, markedAtEpochMs);
+                ps.setString(6, markedBy != null ? markedBy : "SYSTEM_ANTI_SPAM");
+                ps.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    public void deleteUserSpam(String ownerKey, String conversationId) {
+        if (ownerKey == null || ownerKey.isBlank() || conversationId == null || conversationId.isBlank()) return;
+        db.withWriteConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "DELETE FROM user_spam_conversations WHERE owner_key = ? AND conversation_id = ?")) {
+                ps.setString(1, ownerKey);
+                ps.setString(2, conversationId);
+                ps.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    public void deleteAllUserSpamForConversation(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) return;
+        db.withWriteConnection(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "DELETE FROM user_spam_conversations WHERE conversation_id = ?")) {
+                ps.setString(1, conversationId);
+                ps.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    public List<UserSpamRow> findAllUserSpams() {
+        return db.withReadConnection(conn -> {
+            List<UserSpamRow> list = new ArrayList<>();
+            String sql = """
+                SELECT owner_key, conversation_id, spam, reason, spam_score, marked_at, marked_by
+                FROM user_spam_conversations
+                WHERE spam != 0
+                ORDER BY marked_at DESC
+            """;
+            try (PreparedStatement ps = conn.prepareStatement(sql);
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(new UserSpamRow(
+                            rs.getString("owner_key"),
+                            rs.getString("conversation_id"),
+                            rs.getInt("spam") != 0,
+                            rs.getString("reason"),
+                            rs.getInt("spam_score"),
+                            rs.getLong("marked_at"),
+                            rs.getString("marked_by")
+                    ));
+                }
+            }
+            return list;
         });
     }
 

@@ -128,7 +128,7 @@ public class PulseTcpClient {
         }
     }
 
-    private void handleLine(String line) {
+    void handleLine(String line) {
         try {
             JSONObject json = new JSONObject(line);
             String type = json.optString("type", "").toUpperCase();
@@ -203,6 +203,13 @@ public class PulseTcpClient {
                         l.onSecurityError(json.optString("conversationId", ""), msgId, errMsg);
                     }
                 }
+                case "RATE_LIMIT_EXCEEDED" -> {
+                    String msgId = json.optString("messageId", "");
+                    String errMsg = json.optString("error", json.optString("message", "Yêu cầu vượt quá ngưỡng lưu lượng an toàn!"));
+                    for (TcpListener l : listeners) {
+                        l.onSpamBlocked(json.optString("conversationId", ""), msgId, errMsg);
+                    }
+                }
                 case "GROUP_SYNC" -> {
                     List<String> members = new ArrayList<>();
                     JSONArray arr = json.optJSONArray("members");
@@ -247,9 +254,9 @@ public class PulseTcpClient {
                             json.optString("groupCode", ""),
                             members,
                             json.optString("topic", "Nhóm nội bộ"),
-                            false,
-                            "",
-                            0,
+                            json.optBoolean("spam", false),
+                            json.optString("spamReason", ""),
+                            json.optInt("spamScore", 0),
                             0,
                             "Nhóm đồng bộ từ " + json.optString("senderName", "Đồng nghiệp"),
                             nowTime(),

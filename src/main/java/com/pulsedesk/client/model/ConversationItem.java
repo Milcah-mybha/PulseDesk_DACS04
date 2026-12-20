@@ -246,7 +246,7 @@ public record ConversationItem(
     public ConversationItem withAdminMetadataFrom(ConversationItem updated) {
         return new ConversationItem(updated.id, updated.title, updated.subtitle, updated.customerId, updated.customerName,
                 updated.isGroup, updated.groupCode, updated.memberIds, updated.issueType,
-                updated.spam, updated.spamReason, updated.spamScore, updated.unreadCount,
+                this.spam, this.spamReason, this.spamScore, updated.unreadCount,
                 updated.lastMessage, updated.lastTimestamp,
                 updated.lockRecord != null ? updated.lockRecord : this.lockRecord,
                 updated.memberNicknames, updated.ownerId, updated.memberRoles, updated.mutedMemberIds,

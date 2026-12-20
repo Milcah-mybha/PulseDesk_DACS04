@@ -70,6 +70,7 @@ public class ChatPaneView extends BorderPane {
 
     private ConversationItem currentConv;
     private final List<ChatMessageItem> messages = new ArrayList<>();
+    private final Set<String> rejectedMessageIds = new LinkedHashSet<>();
     private final List<VBox> renderedBubbles = new ArrayList<>();
     private final List<Integer> searchMatchIndices = new ArrayList<>();
     private int currentMatchCursor = -1;
@@ -626,6 +627,7 @@ public class ChatPaneView extends BorderPane {
     }
 
     public void appendIncomingMessage(ChatMessageItem msg) {
+        if (msg == null || (msg.id() != null && rejectedMessageIds.contains(msg.id()))) return;
         if (currentConv == null || !currentConv.id().equals(msg.conversationId())) return;
         for (ChatMessageItem existing : messages) {
             if (existing.id() != null && !existing.id().isBlank() && existing.id().equals(msg.id())) {
@@ -643,6 +645,33 @@ public class ChatPaneView extends BorderPane {
         }
     }
 
+    public void rejectOptimisticMessage(String convId, String msgId) {
+        if (msgId == null || msgId.isBlank()) return;
+        rejectedMessageIds.add(msgId);
+        while (rejectedMessageIds.size() > 200) {
+            Iterator<String> it = rejectedMessageIds.iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            } else {
+                break;
+            }
+        }
+        if (currentConv == null) return;
+        if (convId != null && !convId.isBlank() && !currentConv.id().equals(convId)) return;
+        boolean removed = messages.removeIf(m -> msgId.equals(m.id()));
+        if (removed) {
+            if (replyingToMsg != null && msgId.equals(replyingToMsg.id())) {
+                clearReplyTarget();
+            }
+            renderMessages();
+            syncPinnedMessageBanner();
+            if (rightPanelMode == RightPanelMode.INFO) {
+                renderInfoDrawer();
+            }
+        }
+    }
+
     public void updateConversationLock(SupportLockDto lock) {
         if (currentConv == null || !currentConv.id().equals(lock.conversationId())) return;
         currentConv = currentConv.withLock(lock);
@@ -653,6 +682,9 @@ public class ChatPaneView extends BorderPane {
         if (currentConv == null || !currentConv.id().equals(convId)) return;
         currentConv = currentConv.withSpam(isSpam, reason, score);
         renderHeader(currentConv);
+        if (rightPanelMode == RightPanelMode.INFO) {
+            renderInfoDrawer();
+        }
     }
 
     public void updateConversationMetadata(ConversationItem updated) {
@@ -803,7 +835,7 @@ public class ChatPaneView extends BorderPane {
         headerActions.getChildren().add(moreBtn);
 
         if (conv.spam()) {
-            spamBannerText.setText("Hội thoại đang nằm trong Mục Spam"
+            spamBannerText.setText("Hội thoại đang nằm trong Mục Spam của bạn"
                     + (conv.spamReason().isBlank() ? "" : " — Lý do: " + conv.spamReason()));
             setVisibleManaged(spamBanner, true);
         } else {
@@ -1296,10 +1328,12 @@ public class ChatPaneView extends BorderPane {
                     String msgId = "file_" + UUID.randomUUID().toString().substring(0, 8);
                     boolean sentTcp = tcpClient.sendChatMessage(msgId, convSnapshot.id(), session, caption, att,
                             replyId, replySender, replySnip);
+                    PulseApiClient.ActionResponse httpRes = null;
                     if (!sentTcp) {
-                        apiClient.sendMessageHttp(convSnapshot.id(), msgId, session, caption, att,
+                        httpRes = apiClient.sendMessageHttp(convSnapshot.id(), msgId, session, caption, att,
                                 replyId, replySender, replySnip);
                     }
+                    final PulseApiClient.ActionResponse finalHttpRes = httpRes;
                     ChatMessageItem localMsg = new ChatMessageItem(
                             msgId, convSnapshot.id(), session.canonicalKey(), session.bestDisplayName(),
                             session.bestDisplayName(),
@@ -1312,7 +1346,12 @@ public class ChatPaneView extends BorderPane {
                         attachBtn.setDisable(composerLockedByGroup);
                         setVisibleManaged(uploadBar, false);
                         updateSendButtonState();
-                        appendIncomingMessage(localMsg);
+                        if (finalHttpRes != null && !finalHttpRes.success()) {
+                            rejectOptimisticMessage(convSnapshot.id(), msgId);
+                            showTransientError(finalHttpRes.message());
+                        } else {
+                            appendIncomingMessage(localMsg);
+                        }
                         onRefreshSidebar.run();
                     });
                 } catch (Exception ex) {
@@ -1383,8 +1422,7 @@ public class ChatPaneView extends BorderPane {
                         replyId, replySender, replySnip);
                 if (!res.success()) {
                     Platform.runLater(() -> {
-                        messages.removeIf(m -> msgId.equals(m.id()));
-                        renderMessages();
+                        rejectOptimisticMessage(convSnapshot.id(), msgId);
                         showTransientError(res.message());
                     });
                 } else if (mentionsSharedAi) {
@@ -2215,7 +2253,7 @@ public class ChatPaneView extends BorderPane {
                         TextInputDialog dlg = new TextInputDialog("Đánh dấu thủ công");
                         dlg.initOwner(ownerStage);
                         dlg.setTitle("Đánh dấu là Spam");
-                        dlg.setHeaderText("Đưa hội thoại \"" + conv.title() + "\" vào Mục Spam");
+                        dlg.setHeaderText("Đưa hội thoại \"" + conv.title() + "\" vào Mục Spam của bạn (chỉ ẩn trên tài khoản của bạn)");
                         dlg.setContentText("Lý do (tùy chọn):");
                         dlg.showAndWait().ifPresent(reason -> toggleSpam(true, reason.trim()));
                     }
