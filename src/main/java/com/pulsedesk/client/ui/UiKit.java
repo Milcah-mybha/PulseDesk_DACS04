@@ -1,5 +1,6 @@
 package com.pulsedesk.client.ui;
 
+import javafx.animation.Animation;
 import javafx.animation.FadeTransition;
 import javafx.animation.Interpolator;
 import javafx.animation.ParallelTransition;
@@ -8,6 +9,7 @@ import javafx.animation.ScaleTransition;
 import javafx.animation.TranslateTransition;
 import javafx.geometry.Bounds;
 import javafx.geometry.Pos;
+import javafx.scene.CacheHint;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -27,6 +29,7 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.paint.Color;
 import javafx.scene.paint.CycleMethod;
 import javafx.scene.paint.LinearGradient;
+import javafx.scene.paint.RadialGradient;
 import javafx.scene.paint.Stop;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.SVGPath;
@@ -237,6 +240,8 @@ public final class UiKit {
             orb4.centerYProperty().bind(root.heightProperty().multiply(0.82));
 
             orbLayer.getChildren().addAll(orb1, orb2, orb3, orb4);
+            orbLayer.setCache(true);
+            orbLayer.setCacheHint(CacheHint.SPEED);
         }
 
         void apply(GlassThemeManager.ThemeState st) {
@@ -255,7 +260,9 @@ public final class UiKit {
                     }
                 }
                 wallpaperView.setVisible(hasWp);
-                wallpaperView.setEffect(st.reduceTransparency() ? new GaussianBlur(28) : new GaussianBlur(6));
+                wallpaperView.setEffect(st.reduceTransparency() ? new GaussianBlur(22) : new GaussianBlur(5));
+                wallpaperView.setCache(hasWp);
+                wallpaperView.setCacheHint(CacheHint.SPEED);
                 orbLayer.setVisible(false);
                 dimOverlay.setStyle(st.effectiveDark()
                         ? "-fx-background-color: rgba(6, 10, 18, 0.34);"
@@ -263,13 +270,15 @@ public final class UiKit {
             } else {
                 loadedWallpaperPath = "";
                 wallpaperView.setImage(null);
+                wallpaperView.setEffect(null);
+                wallpaperView.setCache(false);
                 wallpaperView.setVisible(false);
                 orbLayer.setVisible(!st.reduceTransparency());
                 dimOverlay.setStyle("-fx-background-color: transparent;");
-                orb1.setFill(Color.web(theme.orb1Hex(), theme.orb1Alpha()));
-                orb2.setFill(Color.web(theme.orb2Hex(), theme.orb2Alpha()));
-                orb3.setFill(Color.web(theme.orb3Hex(), theme.orb3Alpha()));
-                orb4.setFill(Color.web(theme.orb4Hex(), theme.orb4Alpha()));
+                orb1.setFill(orbGradient(Color.web(theme.orb1Hex(), theme.orb1Alpha())));
+                orb2.setFill(orbGradient(Color.web(theme.orb2Hex(), theme.orb2Alpha())));
+                orb3.setFill(orbGradient(Color.web(theme.orb3Hex(), theme.orb3Alpha())));
+                orb4.setFill(orbGradient(Color.web(theme.orb4Hex(), theme.orb4Alpha())));
             }
             root.setStyle("-fx-background-color: linear-gradient(to bottom right, "
                     + theme.baseStartHex() + ", " + theme.baseEndHex() + ");");
@@ -325,15 +334,72 @@ public final class UiKit {
     }
 
     private static Circle makeOrb(double radius, Color color) {
-        Circle c = new Circle(radius, color);
-        c.setEffect(new GaussianBlur(110));
+        Circle c = new Circle(radius * 1.45, orbGradient(color));
         c.setMouseTransparent(true);
         return c;
+    }
+
+    /**
+     * RadialGradient mềm thay cho GaussianBlur(110): giữ hiệu ứng aurora mượt
+     * nhưng không tốn offscreen blur pass mỗi khung hình.
+     */
+    private static RadialGradient orbGradient(Color color) {
+        double r = color.getRed();
+        double g = color.getGreen();
+        double b = color.getBlue();
+        double a = color.getOpacity();
+        return new RadialGradient(
+                0, 0, 0.5, 0.5, 0.5, true, CycleMethod.NO_CYCLE,
+                new Stop(0.0, Color.color(r, g, b, a)),
+                new Stop(0.42, Color.color(r, g, b, a * 0.42)),
+                new Stop(0.76, Color.color(r, g, b, a * 0.10)),
+                new Stop(1.0, Color.color(r, g, b, 0.0))
+        );
     }
 
     private static final String PRESS_INSTALLED_KEY = "pulsedesk.globalPress";
     private static final String SCALE_SHORTCUT_KEY = "pulsedesk.scaleShortcuts";
     private static final String PRESS_NODE_FLAG = "pulsedesk.pressNodeOwned";
+    private static final String ACTIVE_ANIM_KEY = "pulsedesk.activeAnim";
+
+    private static void stopActiveAnim(Node node) {
+        Object prev = node.getProperties().remove(ACTIVE_ANIM_KEY);
+        if (prev instanceof Animation anim) {
+            anim.stop();
+        }
+    }
+
+    private static void playTracked(Node node, Animation anim, boolean cacheDuringAnim) {
+        stopActiveAnim(node);
+        if (cacheDuringAnim) {
+            node.setCache(true);
+            node.setCacheHint(CacheHint.SPEED);
+        }
+        node.getProperties().put(ACTIVE_ANIM_KEY, anim);
+        anim.setOnFinished(e -> {
+            if (node.getProperties().get(ACTIVE_ANIM_KEY) == anim) {
+                node.getProperties().remove(ACTIVE_ANIM_KEY);
+                if (cacheDuringAnim) {
+                    node.setCache(false);
+                    node.setCacheHint(CacheHint.DEFAULT);
+                }
+            }
+        });
+        anim.play();
+    }
+
+    public static void playSlideX(Node node, double targetX, double millis) {
+        if (node == null) return;
+        if (GlassThemeManager.isReduceTransparency()) {
+            stopActiveAnim(node);
+            node.setTranslateX(targetX);
+            return;
+        }
+        TranslateTransition tt = new TranslateTransition(Duration.millis(millis), node);
+        tt.setInterpolator(Interpolator.EASE_OUT);
+        tt.setToX(targetX);
+        playTracked(node, tt, false);
+    }
 
     /**
      * Áp theme Liquid Glass, cỡ chữ toàn cục (font-size em scaling), phím tắt Ctrl +/-/0,
@@ -375,11 +441,11 @@ public final class UiKit {
             if (GlassThemeManager.isReduceTransparency()) return;
             ButtonBase btn = findButtonAncestor(e.getTarget());
             if (btn == null || btn.isDisabled() || Boolean.TRUE.equals(btn.getProperties().get(PRESS_NODE_FLAG))) return;
-            ScaleTransition down = new ScaleTransition(Duration.millis(85), btn);
+            ScaleTransition down = new ScaleTransition(Duration.millis(65), btn);
             down.setInterpolator(Interpolator.EASE_OUT);
-            down.setToX(0.95);
-            down.setToY(0.95);
-            down.playFromStart();
+            down.setToX(0.96);
+            down.setToY(0.96);
+            playTracked(btn, down, false);
         });
         scene.addEventFilter(MouseEvent.MOUSE_RELEASED, e -> {
             ButtonBase btn = findButtonAncestor(e.getTarget());
@@ -403,101 +469,90 @@ public final class UiKit {
     private static void playSpringSettle(Node node) {
         if (node == null) return;
         if (GlassThemeManager.isReduceTransparency()) {
+            stopActiveAnim(node);
             node.setScaleX(1.0);
             node.setScaleY(1.0);
             return;
         }
-        ScaleTransition up = new ScaleTransition(Duration.millis(120), node);
-        up.setInterpolator(Interpolator.EASE_OUT);
-        up.setToX(1.02);
-        up.setToY(1.02);
-        up.setOnFinished(ev -> {
-            ScaleTransition settle = new ScaleTransition(Duration.millis(95), node);
-            settle.setInterpolator(Interpolator.EASE_BOTH);
-            settle.setToX(1.0);
-            settle.setToY(1.0);
-            settle.play();
-        });
-        up.playFromStart();
+        ScaleTransition settle = new ScaleTransition(Duration.millis(95), node);
+        settle.setInterpolator(Interpolator.EASE_OUT);
+        settle.setToX(1.0);
+        settle.setToY(1.0);
+        playTracked(node, settle, false);
     }
 
     public static void animateSceneOpen(Node root) {
         if (root == null || GlassThemeManager.isReduceTransparency()) return;
         root.setOpacity(0.0);
-        root.setScaleX(0.985);
-        root.setScaleY(0.985);
-        FadeTransition ft = new FadeTransition(Duration.millis(210), root);
+        FadeTransition ft = new FadeTransition(Duration.millis(140), root);
         ft.setInterpolator(Interpolator.EASE_OUT);
         ft.setFromValue(0.0);
         ft.setToValue(1.0);
-        ScaleTransition st = new ScaleTransition(Duration.millis(220), root);
-        st.setInterpolator(Interpolator.EASE_OUT);
-        st.setFromX(0.985);
-        st.setFromY(0.985);
-        st.setToX(1.0);
-        st.setToY(1.0);
-        new ParallelTransition(ft, st).play();
+        playTracked(root, ft, true);
     }
 
     public static void animateViewEnter(Node node) {
         if (node == null) return;
         if (GlassThemeManager.isReduceTransparency()) {
+            stopActiveAnim(node);
             node.setOpacity(1.0);
             node.setTranslateY(0.0);
             return;
         }
         node.setOpacity(0.0);
-        node.setTranslateY(10.0);
-        FadeTransition ft = new FadeTransition(Duration.millis(200), node);
+        node.setTranslateY(8.0);
+        FadeTransition ft = new FadeTransition(Duration.millis(140), node);
         ft.setInterpolator(Interpolator.EASE_OUT);
         ft.setFromValue(0.0);
         ft.setToValue(1.0);
-        TranslateTransition tt = new TranslateTransition(Duration.millis(220), node);
+        TranslateTransition tt = new TranslateTransition(Duration.millis(150), node);
         tt.setInterpolator(Interpolator.EASE_OUT);
-        tt.setFromY(10.0);
+        tt.setFromY(8.0);
         tt.setToY(0.0);
-        new ParallelTransition(ft, tt).play();
+        playTracked(node, new ParallelTransition(ft, tt), true);
     }
 
     public static void animateSlideInRight(Node node) {
         if (node == null) return;
         if (GlassThemeManager.isReduceTransparency()) {
+            stopActiveAnim(node);
             node.setOpacity(1.0);
             node.setTranslateX(0.0);
             return;
         }
         node.setOpacity(0.0);
-        node.setTranslateX(22.0);
-        FadeTransition ft = new FadeTransition(Duration.millis(190), node);
+        node.setTranslateX(18.0);
+        FadeTransition ft = new FadeTransition(Duration.millis(145), node);
         ft.setInterpolator(Interpolator.EASE_OUT);
         ft.setFromValue(0.0);
         ft.setToValue(1.0);
-        TranslateTransition tt = new TranslateTransition(Duration.millis(220), node);
+        TranslateTransition tt = new TranslateTransition(Duration.millis(160), node);
         tt.setInterpolator(Interpolator.EASE_OUT);
-        tt.setFromX(22.0);
+        tt.setFromX(18.0);
         tt.setToX(0.0);
-        new ParallelTransition(ft, tt).play();
+        playTracked(node, new ParallelTransition(ft, tt), true);
     }
 
     public static void animatePopupEnter(Node node) {
         if (node == null) return;
         if (GlassThemeManager.isReduceTransparency()) {
+            stopActiveAnim(node);
             node.setOpacity(1.0);
             node.setScaleX(1.0);
             node.setScaleY(1.0);
             return;
         }
         node.setOpacity(0.0);
-        node.setScaleX(0.94);
-        node.setScaleY(0.94);
-        FadeTransition ft = new FadeTransition(Duration.millis(150), node);
+        node.setScaleX(0.96);
+        node.setScaleY(0.96);
+        FadeTransition ft = new FadeTransition(Duration.millis(115), node);
         ft.setInterpolator(Interpolator.EASE_OUT);
         ft.setToValue(1.0);
-        ScaleTransition st = new ScaleTransition(Duration.millis(170), node);
+        ScaleTransition st = new ScaleTransition(Duration.millis(125), node);
         st.setInterpolator(Interpolator.EASE_OUT);
         st.setToX(1.0);
         st.setToY(1.0);
-        new ParallelTransition(ft, st).play();
+        playTracked(node, new ParallelTransition(ft, st), true);
     }
 
     /**
@@ -508,42 +563,51 @@ public final class UiKit {
         node.getProperties().put(PRESS_NODE_FLAG, Boolean.TRUE);
         node.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
             if (GlassThemeManager.isReduceTransparency()) return;
-            ScaleTransition down = new ScaleTransition(Duration.millis(85), node);
+            ScaleTransition down = new ScaleTransition(Duration.millis(65), node);
             down.setInterpolator(Interpolator.EASE_OUT);
-            down.setToX(0.94);
-            down.setToY(0.94);
-            down.playFromStart();
+            down.setToX(0.95);
+            down.setToY(0.95);
+            playTracked(node, down, false);
         });
         node.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> playSpringSettle(node));
         node.addEventHandler(MouseEvent.MOUSE_EXITED, e -> {
             if (node.getScaleX() != 1.0 || node.getScaleY() != 1.0) {
-                ScaleTransition settle = new ScaleTransition(Duration.millis(100), node);
-                settle.setToX(1.0);
-                settle.setToY(1.0);
-                settle.play();
+                playSpringSettle(node);
             }
         });
     }
 
     /**
-     * Hiệu ứng phản sáng viền theo con trỏ chuột (bản desktop của sensorHighlight).
+     * Hiệu ứng phản sáng viền theo con trỏ chuột (có throttle để không re-parse CSS mỗi pixel).
      */
     public static void installMouseSpecular(Region surface) {
         if (surface == null) return;
         String baseStyle = surface.getStyle() == null ? "" : surface.getStyle();
+        long[] lastNs = {0L};
+        int[] lastPos = {-100, -100};
         surface.addEventHandler(MouseEvent.MOUSE_MOVED, e -> {
             if (GlassThemeManager.isReduceTransparency()) return;
+            long now = System.nanoTime();
+            if (now - lastNs[0] < 45_000_000L) return;
             double w = Math.max(1.0, surface.getWidth());
             double h = Math.max(1.0, surface.getHeight());
             int px = (int) Math.round(Math.max(0.0, Math.min(100.0, (e.getX() / w) * 100.0)));
             int py = (int) Math.round(Math.max(0.0, Math.min(100.0, (e.getY() / h) * 100.0)));
+            if (Math.abs(px - lastPos[0]) < 4 && Math.abs(py - lastPos[1]) < 4) return;
+            lastNs[0] = now;
+            lastPos[0] = px;
+            lastPos[1] = py;
             boolean dark = GlassThemeManager.getState().effectiveDark();
             String glow = dark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.52)";
             surface.setStyle(baseStyle
                     + "; -fx-border-color: radial-gradient(focus-angle 0deg, focus-distance 0%, center "
                     + px + "% " + py + "%, radius 75%, " + glow + ", rgba(255,255,255,0.12));");
         });
-        surface.addEventHandler(MouseEvent.MOUSE_EXITED, e -> surface.setStyle(baseStyle));
+        surface.addEventHandler(MouseEvent.MOUSE_EXITED, e -> {
+            lastPos[0] = -100;
+            lastPos[1] = -100;
+            surface.setStyle(baseStyle);
+        });
     }
 
     /**

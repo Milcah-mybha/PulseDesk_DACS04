@@ -342,13 +342,7 @@ public class MainWorkspaceView extends StackPane {
             case SETTINGS, POLICIES -> 3;
         };
         double targetX = idx * DOCK_TAB_WIDTH;
-        if (st.reduceTransparency()) {
-            dockIndicator.setTranslateX(targetX);
-        } else {
-            TranslateTransition tt = new TranslateTransition(Duration.millis(220), dockIndicator);
-            tt.setToX(targetX);
-            tt.play();
-        }
+        UiKit.playSlideX(dockIndicator, targetX, 170);
     }
 
     private void setDockTabActive(Button btn, boolean active, String activeHex, String idleHex) {
@@ -741,12 +735,10 @@ public class MainWorkspaceView extends StackPane {
         double w = segThumb.getWidth();
         if (w <= 0) w = segTrack.getWidth() / 3.0;
         double targetX = idx * Math.max(0, w);
-        if (!animate || GlassThemeManager.isReduceTransparency()) {
+        if (!animate) {
             segThumb.setTranslateX(targetX);
         } else {
-            TranslateTransition tt = new TranslateTransition(Duration.millis(190), segThumb);
-            tt.setToX(targetX);
-            tt.play();
+            UiKit.playSlideX(segThumb, targetX, 150);
         }
     }
 
