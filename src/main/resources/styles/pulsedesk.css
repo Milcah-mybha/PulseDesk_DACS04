@@ -1132,8 +1132,10 @@
 /* Context Menu */
 .context-menu {
     -fx-background-color: -lg-glass-strong;
+    -fx-background-insets: 0;
     -fx-background-radius: 14;
     -fx-border-color: linear-gradient(to bottom right, -lg-rim-top, -lg-hairline);
+    -fx-border-insets: 0;
     -fx-border-radius: 14;
     -fx-border-width: 1;
     -fx-padding: 5;
@@ -1148,6 +1150,46 @@
 .menu-item:focused, .menu-item:hover { -fx-background-color: -lg-accent-soft; }
 .menu-item:focused .label, .menu-item:hover .label { -fx-text-fill: -lg-accent-text; -fx-font-weight: bold; }
 .separator .line { -fx-border-color: -lg-hairline; }
+
+/* In-Scene Liquid Glass Message Context Menu (no OS PopupWindow white corners or Wayland/macOS hover drop) */
+.msg-context-card {
+    -fx-background-color: -lg-glass-strong;
+    -fx-background-insets: 0;
+    -fx-background-radius: 14;
+    -fx-border-color: linear-gradient(to bottom right, -lg-rim-top, -lg-hairline);
+    -fx-border-insets: 0;
+    -fx-border-radius: 14;
+    -fx-border-width: 1;
+    -fx-padding: 6;
+    -fx-effect: dropshadow(two-pass-box, -lg-shadow, 14, 0.16, 0, 6);
+}
+.msg-context-item {
+    -fx-background-color: transparent;
+    -fx-background-radius: 9;
+    -fx-text-fill: -lg-text-primary;
+    -fx-font-size: 0.962em;
+    -fx-padding: 7 11;
+    -fx-cursor: hand;
+}
+.msg-context-item:hover, .msg-context-item:focused {
+    -fx-background-color: -lg-accent-soft;
+    -fx-text-fill: -lg-accent-text;
+    -fx-font-weight: bold;
+}
+.msg-context-item-danger {
+    -fx-text-fill: #EF4444;
+}
+.msg-context-item-danger:hover, .msg-context-item-danger:focused {
+    -fx-background-color: rgba(239, 68, 68, 0.14);
+    -fx-text-fill: #EF4444;
+    -fx-font-weight: bold;
+}
+.msg-context-sep {
+    -fx-background-color: -lg-hairline;
+    -fx-min-height: 1;
+    -fx-pref-height: 1;
+    -fx-max-height: 1;
+}
 
 /* CheckBox & ProgressBar */
 .list-view, .list-view:focused, .tab-pane, .tab-pane:focused, .scroll-pane:focused {

@@ -10,8 +10,10 @@ import com.pulsedesk.client.service.ServerEndpointConfig;
 import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.event.EventHandler;
 import javafx.geometry.Bounds;
 import javafx.geometry.Insets;
+import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
 import javafx.scene.Node;
@@ -21,6 +23,7 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.scene.text.Text;
@@ -174,6 +177,7 @@ public class ChatPaneView extends BorderPane {
     private boolean currentAdvisoryBlocks = false;
     private boolean enterToSend = true;
     private boolean uploadingFile = false;
+    private Runnable activeMessageMenuDismiss = null;
 
     public ChatPaneView(
             Stage ownerStage,
@@ -399,6 +403,7 @@ public class ChatPaneView extends BorderPane {
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scrollPane.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
         scrollPane.setContent(messagesContainer);
+        scrollPane.vvalueProperty().addListener((obs, oldV, newV) -> closeActiveMessageMenu());
 
         Region topFade = UiKit.createScrollEdgeFade(true, 18);
         Region bottomFade = UiKit.createScrollEdgeFade(false, 18);
@@ -610,6 +615,7 @@ public class ChatPaneView extends BorderPane {
     }
 
     public void showConversation(ConversationItem conv) {
+        closeActiveMessageMenu();
         this.currentConv = conv;
         this.showAllDrawerMembers = false;
         closeInChatSearch();
@@ -910,6 +916,7 @@ public class ChatPaneView extends BorderPane {
     }
 
     private void renderMessages(boolean animateLastRow) {
+        closeActiveMessageMenu();
         messagesContainer.getChildren().clear();
         renderedBubbles.clear();
         if (messages.isEmpty()) {
@@ -1053,15 +1060,8 @@ public class ChatPaneView extends BorderPane {
             }
 
             HBox actionBar = buildMessageActionBar(msg, bubble, displaySender);
-            bubble.setOnContextMenuRequested(ev -> {
-                ContextMenu cm = buildMessageContextMenu(msg, displaySender);
-                if (!cm.getItems().isEmpty()) {
-                    cm.show(bubble, ev.getScreenX(), ev.getScreenY());
-                }
-                ev.consume();
-            });
-
             HBox row = new HBox(8);
+            row.setPickOnBounds(true);
             row.setAlignment(isMine ? Pos.BOTTOM_RIGHT : Pos.BOTTOM_LEFT);
             if (!isMine) {
                 StackPane av = isAiMsg
@@ -1071,9 +1071,16 @@ public class ChatPaneView extends BorderPane {
             } else {
                 row.getChildren().addAll(actionBar, bubble);
             }
+            HBox.setMargin(actionBar, new Insets(0, 0, 2, 0));
+            bubble.setOnContextMenuRequested(ev -> {
+                ev.consume();
+                showMessageActionMenu(bubble, ev.getScreenX(), ev.getScreenY(), actionBar, row, msg, displaySender, true);
+            });
             row.hoverProperty().addListener((obs, oldV, hovering) -> {
-                actionBar.setVisible(hovering);
-                actionBar.setOpacity(hovering ? 1.0 : 0.0);
+                boolean menuOpen = Boolean.TRUE.equals(actionBar.getProperties().get("menuOpen"));
+                boolean show = hovering || menuOpen;
+                actionBar.setVisible(show);
+                actionBar.setOpacity(show ? 1.0 : 0.0);
             });
             messagesContainer.getChildren().add(row);
             renderedBubbles.add(bubble);
@@ -3405,99 +3412,311 @@ public class ChatPaneView extends BorderPane {
         clear.playFromStart();
     }
 
+    private record MsgActionEntry(
+            String label,
+            String iconPath,
+            boolean danger,
+            boolean separatorBefore,
+            Runnable action
+    ) {}
+
     private HBox buildMessageActionBar(ChatMessageItem msg, VBox bubble, String displaySender) {
         HBox bar = new HBox(2);
         bar.getStyleClass().add("msg-action-bar");
         bar.setAlignment(Pos.CENTER);
+        bar.setMinSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+        bar.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
         bar.setVisible(false);
         bar.setOpacity(0.0);
 
+        boolean darkTheme = GlassThemeManager.getState().effectiveDark();
+        String actionIconHex = darkTheme ? "#E2E8F0" : "#475569";
+
         if (!msg.recalled()) {
             Button replyBtn = new Button();
-            replyBtn.setGraphic(UiKit.iconBox(UiKit.ICON_REPLY, 13, "#475569"));
+            replyBtn.setGraphic(UiKit.iconBox(UiKit.ICON_REPLY, 13, actionIconHex));
             replyBtn.getStyleClass().add("msg-action-btn");
             UiKit.installTooltip(replyBtn, "Trả lời");
-            replyBtn.setOnAction(e -> setReplyTarget(msg, displaySender));
+            replyBtn.setOnAction(e -> {
+                closeActiveMessageMenu();
+                setReplyTarget(msg, displaySender);
+            });
 
             Button fwdBtn = new Button();
-            fwdBtn.setGraphic(UiKit.iconBox(UiKit.ICON_FORWARD, 13, "#475569"));
+            fwdBtn.setGraphic(UiKit.iconBox(UiKit.ICON_FORWARD, 13, actionIconHex));
             fwdBtn.getStyleClass().add("msg-action-btn");
             UiKit.installTooltip(fwdBtn, "Chuyển tiếp");
-            fwdBtn.setOnAction(e -> openForwardMessageDialog(msg, displaySender));
+            fwdBtn.setOnAction(e -> {
+                closeActiveMessageMenu();
+                openForwardMessageDialog(msg, displaySender);
+            });
             bar.getChildren().addAll(replyBtn, fwdBtn);
         }
 
         Button moreBtn = new Button();
-        moreBtn.setGraphic(UiKit.iconBox(UiKit.ICON_MORE_DOTS, 13, "#475569"));
+        moreBtn.setGraphic(UiKit.iconBox(UiKit.ICON_MORE_DOTS, 13, actionIconHex));
         moreBtn.getStyleClass().add("msg-action-btn");
         UiKit.installTooltip(moreBtn, "Tùy chọn tin nhắn");
         moreBtn.setOnAction(e -> {
-            ContextMenu cm = buildMessageContextMenu(msg, displaySender);
-            if (!cm.getItems().isEmpty()) {
-                cm.show(moreBtn, Side.BOTTOM, 0, 2);
+            e.consume();
+            boolean alreadyOpenForBtn = Boolean.TRUE.equals(bar.getProperties().get("menuOpen"))
+                    && activeMessageMenuDismiss != null;
+            if (alreadyOpenForBtn) {
+                closeActiveMessageMenu();
+                return;
             }
+            HBox rowRef = bar.getParent() instanceof HBox h ? h : null;
+            showMessageActionMenu(moreBtn, 0, 0, bar, rowRef, msg, displaySender, false);
         });
         bar.getChildren().add(moreBtn);
         return bar;
     }
 
-    private ContextMenu buildMessageContextMenu(ChatMessageItem msg, String displaySender) {
-        ContextMenu cm = new ContextMenu();
+    private void closeActiveMessageMenu() {
+        Runnable dismiss = activeMessageMenuDismiss;
+        activeMessageMenuDismiss = null;
+        if (dismiss != null) {
+            dismiss.run();
+        }
+    }
+
+    static double[] computeOverlayMenuPosition(
+            double anchorMinX,
+            double anchorMaxX,
+            double anchorMinY,
+            double anchorMaxY,
+            double menuW,
+            double menuH,
+            double sceneW,
+            double sceneH,
+            boolean fromPoint
+    ) {
+        double safeSceneW = Math.max(menuW + 16.0, sceneW);
+        double safeSceneH = Math.max(menuH + 16.0, sceneH);
+        double x;
+        double y;
+        if (fromPoint) {
+            x = anchorMinX;
+            y = anchorMinY;
+        } else {
+            x = (anchorMinX + menuW <= safeSceneW - 8.0) ? anchorMinX : (anchorMaxX - menuW);
+            double downY = anchorMaxY + 2.0;
+            double upY = anchorMinY - menuH - 4.0;
+            y = (downY + menuH <= safeSceneH - 8.0 || upY < 8.0) ? downY : upY;
+        }
+        x = Math.max(8.0, Math.min(x, safeSceneW - menuW - 8.0));
+        y = Math.max(8.0, Math.min(y, safeSceneH - menuH - 8.0));
+        return new double[]{x, y};
+    }
+
+    private void showMessageActionMenu(
+            Node anchorNode,
+            double screenX,
+            double screenY,
+            HBox actionBar,
+            HBox rowRef,
+            ChatMessageItem msg,
+            String displaySender,
+            boolean fromPoint
+    ) {
+        closeActiveMessageMenu();
+        List<MsgActionEntry> entries = buildMessageActionEntries(msg, displaySender);
+        if (entries.isEmpty()) return;
+
+        Scene sc = (anchorNode != null && anchorNode.getScene() != null) ? anchorNode.getScene() : getScene();
+        if (sc != null && sc.getRoot() instanceof StackPane sceneRoot) {
+            if (actionBar != null) {
+                actionBar.getProperties().put("menuOpen", Boolean.TRUE);
+                actionBar.setVisible(true);
+                actionBar.setOpacity(1.0);
+            }
+
+            boolean darkTheme = GlassThemeManager.getState().effectiveDark();
+            String itemIconHex = darkTheme ? "#CBD5E1" : "#475569";
+
+            Pane layer = new Pane();
+            layer.setStyle("-fx-background-color: transparent;");
+            layer.setPickOnBounds(true);
+
+            VBox card = new VBox(2);
+            card.getStyleClass().add("msg-context-card");
+            card.setManaged(false);
+            card.setMinWidth(210);
+            card.setMaxWidth(260);
+
+            for (MsgActionEntry entry : entries) {
+                if (entry.separatorBefore()) {
+                    Region sep = new Region();
+                    sep.getStyleClass().add("msg-context-sep");
+                    VBox.setMargin(sep, new Insets(3, 4, 3, 4));
+                    card.getChildren().add(sep);
+                }
+                Button itemBtn = new Button(entry.label());
+                itemBtn.getStyleClass().add("msg-context-item");
+                if (entry.danger()) {
+                    itemBtn.getStyleClass().add("msg-context-item-danger");
+                }
+                itemBtn.setGraphic(UiKit.iconBox(entry.iconPath(), 14, entry.danger() ? "#EF4444" : itemIconHex));
+                itemBtn.setGraphicTextGap(9);
+                itemBtn.setMaxWidth(Double.MAX_VALUE);
+                itemBtn.setAlignment(Pos.CENTER_LEFT);
+                itemBtn.setOnAction(ev -> {
+                    closeActiveMessageMenu();
+                    entry.action().run();
+                });
+                card.getChildren().add(itemBtn);
+            }
+
+            layer.getChildren().add(card);
+            sceneRoot.getChildren().add(layer);
+            layer.toFront();
+
+            card.applyCss();
+            card.autosize();
+            double menuW = Math.max(210.0, card.prefWidth(-1));
+            double menuH = Math.max(40.0, card.prefHeight(menuW));
+            card.resize(menuW, menuH);
+
+            double sceneW = sc.getWidth() > 0 ? sc.getWidth() : sceneRoot.getWidth();
+            double sceneH = sc.getHeight() > 0 ? sc.getHeight() : sceneRoot.getHeight();
+
+            double[] pos;
+            if (fromPoint) {
+                Point2D localPt = sceneRoot.screenToLocal(screenX, screenY);
+                double px = localPt != null ? localPt.getX() : sceneW / 2.0;
+                double py = localPt != null ? localPt.getY() : sceneH / 2.0;
+                pos = computeOverlayMenuPosition(px, px, py, py, menuW, menuH, sceneW, sceneH, true);
+            } else {
+                Bounds b = anchorNode != null ? anchorNode.localToScene(anchorNode.getBoundsInLocal()) : null;
+                double minX = b != null ? b.getMinX() : (sceneW - menuW) / 2.0;
+                double maxX = b != null ? b.getMaxX() : minX;
+                double minY = b != null ? b.getMinY() : (sceneH - menuH) / 2.0;
+                double maxY = b != null ? b.getMaxY() : minY;
+                pos = computeOverlayMenuPosition(minX, maxX, minY, maxY, menuW, menuH, sceneW, sceneH, false);
+            }
+            card.relocate(Math.round(pos[0]), Math.round(pos[1]));
+
+            layer.addEventFilter(MouseEvent.MOUSE_PRESSED, ev -> {
+                Point2D pt = card.sceneToLocal(ev.getSceneX(), ev.getSceneY());
+                if (pt == null || !card.contains(pt)) {
+                    ev.consume();
+                    closeActiveMessageMenu();
+                }
+            });
+
+            EventHandler<KeyEvent> escHandler = ev -> {
+                if (ev.getCode() == KeyCode.ESCAPE) {
+                    ev.consume();
+                    closeActiveMessageMenu();
+                }
+            };
+            sc.addEventFilter(KeyEvent.KEY_PRESSED, escHandler);
+
+            activeMessageMenuDismiss = () -> {
+                sc.removeEventFilter(KeyEvent.KEY_PRESSED, escHandler);
+                sceneRoot.getChildren().remove(layer);
+                if (actionBar != null) {
+                    actionBar.getProperties().put("menuOpen", Boolean.FALSE);
+                    boolean stillHover = rowRef != null && rowRef.isHover();
+                    actionBar.setVisible(stillHover);
+                    actionBar.setOpacity(stillHover ? 1.0 : 0.0);
+                }
+            };
+            UiKit.animatePopupEnter(card);
+            return;
+        }
+
+        // Fallback if detached from StackPane root
+        ContextMenu cm = buildMessageContextMenu(entries);
+        if (!cm.getItems().isEmpty() && anchorNode != null) {
+            if (actionBar != null) {
+                actionBar.getProperties().put("menuOpen", Boolean.TRUE);
+                actionBar.setVisible(true);
+                actionBar.setOpacity(1.0);
+            }
+            cm.setOnHidden(e -> {
+                activeMessageMenuDismiss = null;
+                if (actionBar != null) {
+                    actionBar.getProperties().put("menuOpen", Boolean.FALSE);
+                    boolean stillHover = rowRef != null && rowRef.isHover();
+                    actionBar.setVisible(stillHover);
+                    actionBar.setOpacity(stillHover ? 1.0 : 0.0);
+                }
+            });
+            activeMessageMenuDismiss = cm::hide;
+            if (fromPoint) {
+                cm.show(anchorNode, screenX, screenY);
+            } else {
+                cm.show(anchorNode, Side.BOTTOM, 0, 0);
+            }
+        }
+    }
+
+    private List<MsgActionEntry> buildMessageActionEntries(ChatMessageItem msg, String displaySender) {
+        List<MsgActionEntry> entries = new ArrayList<>();
         boolean isMine = isMessageFromMe(msg, session.canonicalKey());
         boolean canMod = canModerateClientMessage(currentConv, msg);
         boolean canPin = currentConv == null || !currentConv.isGroup()
                 || !currentConv.onlyAdminsCanEditInfo() || !"MEMBER".equals(myGroupRole(currentConv));
 
         if (!msg.recalled()) {
-            MenuItem replyItem = new MenuItem("Trả lời");
-            replyItem.setOnAction(e -> setReplyTarget(msg, displaySender));
-            cm.getItems().add(replyItem);
-
-            MenuItem fwdItem = new MenuItem("Chuyển tiếp...");
-            fwdItem.setOnAction(e -> openForwardMessageDialog(msg, displaySender));
-            cm.getItems().add(fwdItem);
+            entries.add(new MsgActionEntry("Trả lời", UiKit.ICON_REPLY, false, false,
+                    () -> setReplyTarget(msg, displaySender)));
+            entries.add(new MsgActionEntry("Chuyển tiếp...", UiKit.ICON_FORWARD, false, false,
+                    () -> openForwardMessageDialog(msg, displaySender)));
 
             if (msg.content() != null && !msg.content().isBlank()) {
-                MenuItem copyItem = new MenuItem("Sao chép nội dung");
-                copyItem.setOnAction(e -> {
+                entries.add(new MsgActionEntry("Sao chép nội dung", UiKit.ICON_COPY, false, false, () -> {
                     copyToClipboard(msg.content());
                     showTransientInfo("Đã sao chép nội dung tin nhắn.");
-                });
-                cm.getItems().add(copyItem);
+                }));
             }
 
             if (canPin) {
                 boolean isCurrentlyPinned = msg.pinned()
                         || (currentConv != null && Objects.equals(msg.id(), currentConv.pinnedMessageId()));
-                MenuItem pinItem = new MenuItem(isCurrentlyPinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn");
-                pinItem.setOnAction(e -> togglePinMessage(msg, !isCurrentlyPinned));
-                cm.getItems().add(pinItem);
+                entries.add(new MsgActionEntry(
+                        isCurrentlyPinned ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn",
+                        UiKit.ICON_PIN, false, false,
+                        () -> togglePinMessage(msg, !isCurrentlyPinned)));
             }
 
             if (msg.content() != null && !msg.content().isBlank()) {
-                MenuItem saveAiItem = new MenuItem("Lưu vào Trí nhớ AI...");
-                saveAiItem.setOnAction(e -> openSaveMemoryFromMessageDialog(msg));
-                cm.getItems().add(saveAiItem);
+                entries.add(new MsgActionEntry("Lưu vào Trí nhớ AI...", UiKit.ICON_AI_SPARKLE, false, false,
+                        () -> openSaveMemoryFromMessageDialog(msg)));
             }
 
+            boolean addedModSeparator = false;
             if (isMine && msg.content() != null && !msg.content().isBlank()) {
-                cm.getItems().add(new SeparatorMenuItem());
-                MenuItem editItem = new MenuItem("Chỉnh sửa...");
-                editItem.setOnAction(e -> openEditMessageDialog(msg));
-                cm.getItems().add(editItem);
+                entries.add(new MsgActionEntry("Chỉnh sửa...", UiKit.ICON_EDIT, false, true,
+                        () -> openEditMessageDialog(msg)));
+                addedModSeparator = true;
             }
-
             if (canMod) {
-                MenuItem recallItem = new MenuItem("Thu hồi tin nhắn");
-                recallItem.setOnAction(e -> confirmRecallMessage(msg));
-                cm.getItems().add(recallItem);
+                entries.add(new MsgActionEntry("Thu hồi tin nhắn", UiKit.ICON_UNDO, true, !addedModSeparator,
+                        () -> confirmRecallMessage(msg)));
+                addedModSeparator = true;
             }
+            if (canMod) {
+                entries.add(new MsgActionEntry("Xóa tin nhắn", UiKit.ICON_TRASH, true, !addedModSeparator,
+                        () -> confirmDeleteMessage(msg)));
+            }
+        } else if (canMod) {
+            entries.add(new MsgActionEntry("Xóa tin nhắn", UiKit.ICON_TRASH, true, false,
+                    () -> confirmDeleteMessage(msg)));
         }
+        return entries;
+    }
 
-        if (canMod) {
-            MenuItem delItem = new MenuItem("Xóa tin nhắn");
-            delItem.setOnAction(e -> confirmDeleteMessage(msg));
-            cm.getItems().add(delItem);
+    private ContextMenu buildMessageContextMenu(List<MsgActionEntry> entries) {
+        ContextMenu cm = new ContextMenu();
+        for (MsgActionEntry entry : entries) {
+            if (entry.separatorBefore()) {
+                cm.getItems().add(new SeparatorMenuItem());
+            }
+            MenuItem item = new MenuItem(entry.label());
+            item.setOnAction(e -> entry.action().run());
+            cm.getItems().add(item);
         }
         return cm;
     }
