@@ -9,12 +9,15 @@ import com.pulsedesk.client.service.ServerEndpointConfig;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
 
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
@@ -28,16 +31,41 @@ public class AuthView extends StackPane {
 
     private String selectedRole = "CUSTOMER";
     private boolean registerMode = false;
+    private boolean submitting = false;
+
+    private String loginEmailDraft = "";
+    private String registerEmailDraft = "";
 
     private final Label serverBadge = new Label("Đang tìm máy chủ...");
     private final Label serverDetail = new Label("");
-    private final Label errorLabel = new Label("");
-    private final Button submitBtn = new Button("Đăng nhập");
+    private final Button toggleServerBtn = new Button("Đổi máy chủ / Tìm LAN");
+
+    private final Label formTitle = new Label("Chào mừng trở lại");
+    private final Label formSubtitle = new Label("Chọn vai trò để tiếp tục truy cập PulseDesk");
+
+    private final Button loginTab = new Button("Đăng nhập");
+    private final Button regTab = new Button("Đăng ký tài khoản");
+    private final Button custBtn = new Button("Khách hàng");
+    private final Button staffBtn = new Button("Nhân viên CSKH");
+    private final Button adminBtn = new Button("Quản trị viên");
+
+    private final Label roleNoticeLabel = new Label("");
+    private final VBox roleNoticeBox = new VBox(roleNoticeLabel);
+
     private final TextField fullNameField = new TextField();
     private final TextField staffIdField = new TextField();
+    private final Label emailLabel = new Label("Email hoặc tài khoản");
     private final TextField emailField = new TextField();
-    private final PasswordField passwordField = new PasswordField();
-    private final VBox registerExtras = new VBox(8);
+    private final PasswordInput passwordInput = new PasswordInput("Nhập mật khẩu");
+    private final PasswordInput confirmPasswordInput = new PasswordInput("Nhập lại mật khẩu");
+
+    private VBox fullNameGroup;
+    private VBox staffIdGroup;
+    private VBox confirmPasswordGroup;
+
+    private final Label errorLabel = new Label("");
+    private final VBox errorBox = new VBox(errorLabel);
+    private final Button submitBtn = new Button("Đăng nhập");
 
     private final TextField hostField = new TextField();
     private final TextField httpPortField = new TextField();
@@ -48,18 +76,31 @@ public class AuthView extends StackPane {
         this.apiClient = apiClient;
         this.onAuthenticated = onAuthenticated;
 
-        setPadding(new Insets(28));
-        setStyle("-fx-background-color: linear-gradient(to bottom right, #EFF6FF, #F8FAFC, #ECFEFF);");
+        getStyleClass().add("auth-root");
 
-        HBox layout = new HBox(28);
+        HBox layout = new HBox(32);
         layout.setAlignment(Pos.CENTER);
-        layout.setMaxWidth(980);
+        layout.setFillHeight(false);
+        layout.setMaxWidth(1040);
 
         VBox brandCard = buildBrandPane();
         VBox formCard = buildFormCard();
-        HBox.setHgrow(brandCard, Priority.ALWAYS);
+        HBox.setHgrow(brandCard, Priority.SOMETIMES);
+        HBox.setHgrow(formCard, Priority.SOMETIMES);
         layout.getChildren().addAll(brandCard, formCard);
-        getChildren().add(layout);
+
+        StackPane viewportCenter = new StackPane(layout);
+        viewportCenter.setPadding(new Insets(18, 28, 18, 28));
+        viewportCenter.setAlignment(Pos.CENTER);
+
+        ScrollPane scrollPane = new ScrollPane(viewportCenter);
+        scrollPane.getStyleClass().add("auth-scroll");
+        scrollPane.setFitToWidth(true);
+        scrollPane.setFitToHeight(true);
+        scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+
+        getChildren().add(scrollPane);
 
         this.healthListener = snap -> Platform.runLater(() -> updateHealthBadge(snap));
         ServerBootstrapManager.getInstance().addListener(healthListener);
@@ -73,8 +114,11 @@ public class AuthView extends StackPane {
     private VBox buildBrandPane() {
         VBox box = new VBox(16);
         box.setAlignment(Pos.CENTER_LEFT);
-        box.setPadding(new Insets(24));
-        box.setMaxWidth(420);
+        box.setPadding(new Insets(12, 8, 12, 8));
+        box.setMinWidth(360);
+        box.setPrefWidth(430);
+        box.setMaxWidth(450);
+        box.setMaxHeight(Region.USE_PREF_SIZE);
 
         HBox header = new HBox(12);
         header.setAlignment(Pos.CENTER_LEFT);
@@ -108,20 +152,29 @@ public class AuthView extends StackPane {
                 bullet("Quy trình duyệt xuất hóa đơn PDF gửi thẳng vào chat")
         );
 
-        VBox statusBox = new VBox(4);
-        statusBox.getStyleClass().add("card");
-        statusBox.setPadding(new Insets(12, 14, 12, 14));
+        VBox statusBox = new VBox(8);
+        statusBox.getStyleClass().add("auth-status-card");
+        statusBox.setPadding(new Insets(14, 16, 14, 16));
+
+        serverBadge.setWrapText(true);
+        serverBadge.setMaxWidth(Double.MAX_VALUE);
         serverBadge.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px;");
+
         serverDetail.getStyleClass().add("caption");
         serverDetail.setWrapText(true);
+        serverDetail.setMaxWidth(Double.MAX_VALUE);
+        serverDetail.setVisible(false);
+        serverDetail.setManaged(false);
 
-        Button toggleServerBtn = new Button("Đổi máy chủ / Tìm LAN");
         toggleServerBtn.getStyleClass().add("btn-ghost");
         toggleServerBtn.setOnAction(e -> {
             boolean show = !serverPanel.isVisible();
             serverPanel.setVisible(show);
             serverPanel.setManaged(show);
-            if (show) fillCurrentEndpointFields();
+            toggleServerBtn.setText(show ? "Ẩn cấu hình máy chủ" : "Đổi máy chủ / Tìm LAN");
+            if (show) {
+                fillCurrentEndpointFields();
+            }
         });
 
         buildServerConfigPanel();
@@ -148,34 +201,61 @@ public class AuthView extends StackPane {
         serverPanel.setManaged(false);
         serverPanel.setPadding(new Insets(8, 0, 0, 0));
 
-        hostField.setPromptText("VD: 192.168.1.50 hoặc 127.0.0.1");
-        httpPortField.setPromptText("8080");
-        httpPortField.setPrefWidth(72);
-        tcpPortField.setPromptText("8888");
-        tcpPortField.setPrefWidth(72);
+        Label hostLabel = new Label("Địa chỉ máy chủ");
+        hostLabel.getStyleClass().add("field-label");
 
-        HBox portsRow = new HBox(8,
-                new Label("HTTP:"), httpPortField,
-                new Label("Chat:"), tcpPortField);
+        hostField.setPromptText("VD: 192.168.1.50 hoặc 127.0.0.1");
+        hostField.setPrefHeight(36);
+        httpPortField.setPromptText("8080");
+        httpPortField.setPrefWidth(76);
+        httpPortField.setPrefHeight(36);
+        tcpPortField.setPromptText("8888");
+        tcpPortField.setPrefWidth(76);
+        tcpPortField.setPrefHeight(36);
+
+        for (TextField tf : new TextField[]{hostField, httpPortField, tcpPortField}) {
+            tf.setOnAction(e -> handleConnectServer());
+            tf.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, e -> {
+                if (e.getCode() == javafx.scene.input.KeyCode.ENTER) {
+                    e.consume();
+                    handleConnectServer();
+                }
+            });
+        }
+
+        Label httpLbl = new Label("HTTP:");
+        httpLbl.getStyleClass().add("field-label");
+        Label chatLbl = new Label("Chat:");
+        chatLbl.getStyleClass().add("field-label");
+
+        HBox portsRow = new HBox(8, httpLbl, httpPortField, chatLbl, tcpPortField);
         portsRow.setAlignment(Pos.CENTER_LEFT);
 
         Button connectBtn = new Button("Kết nối");
         connectBtn.getStyleClass().add("btn-primary");
-        connectBtn.setOnAction(e -> {
-            int hp = parseInt(httpPortField.getText(), 8080);
-            int tp = parseInt(tcpPortField.getText(), 8888);
-            ServerEndpoint cur = ServerEndpointConfig.getCurrent();
-            ServerBootstrapManager.getInstance().connectToRemote(
-                    hostField.getText(), hp, tp, cur.udpPort(), cur.filePort(), true, null);
-        });
+        connectBtn.setPrefHeight(36);
+        connectBtn.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(connectBtn, Priority.ALWAYS);
+        connectBtn.setOnAction(e -> handleConnectServer());
 
         Button lanBtn = new Button("Tự tìm trong LAN");
         lanBtn.getStyleClass().add("btn-secondary");
+        lanBtn.setPrefHeight(36);
+        lanBtn.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(lanBtn, Priority.ALWAYS);
         lanBtn.setOnAction(e -> ServerBootstrapManager.getInstance().rediscoverLanAndConnect(
                 res -> Platform.runLater(this::fillCurrentEndpointFields)));
 
         HBox actions = new HBox(8, connectBtn, lanBtn);
-        serverPanel.getChildren().addAll(new Label("Địa chỉ máy chủ:"), hostField, portsRow, actions);
+        serverPanel.getChildren().addAll(hostLabel, hostField, portsRow, actions);
+    }
+
+    private void handleConnectServer() {
+        int hp = parseInt(httpPortField.getText(), 8080);
+        int tp = parseInt(tcpPortField.getText(), 8888);
+        ServerEndpoint cur = ServerEndpointConfig.getCurrent();
+        ServerBootstrapManager.getInstance().connectToRemote(
+                hostField.getText(), hp, tp, cur.udpPort(), cur.filePort(), true, null);
     }
 
     private void fillCurrentEndpointFields() {
@@ -186,66 +266,69 @@ public class AuthView extends StackPane {
     }
 
     private VBox buildFormCard() {
-        VBox card = new VBox(14);
-        card.getStyleClass().add("card");
-        card.setPadding(new Insets(28));
-        card.setPrefWidth(430);
-        card.setMaxWidth(450);
+        VBox card = new VBox(10);
+        card.getStyleClass().add("auth-card");
+        card.setPadding(new Insets(22, 26, 22, 26));
+        card.setMinWidth(440);
+        card.setPrefWidth(470);
+        card.setMaxWidth(480);
+        card.setMaxHeight(Region.USE_PREF_SIZE);
 
-        // Toggle Login / Register
-        HBox modeBar = new HBox(8);
-        Button loginTab = new Button("Đăng nhập");
-        Button regTab = new Button("Đăng ký tài khoản");
-        loginTab.setMaxWidth(Double.MAX_VALUE);
-        regTab.setMaxWidth(Double.MAX_VALUE);
-        HBox.setHgrow(loginTab, Priority.ALWAYS);
-        HBox.setHgrow(regTab, Priority.ALWAYS);
+        formTitle.getStyleClass().add("title-lg");
+        formSubtitle.getStyleClass().add("muted");
+        formSubtitle.setWrapText(true);
+        VBox headerBlock = new VBox(3, formTitle, formSubtitle);
+
+        // Mode switcher (Đăng nhập / Đăng ký)
+        HBox modeBar = new HBox(4);
+        modeBar.getStyleClass().add("seg-group");
+        configureSegButton(loginTab);
+        configureSegButton(regTab);
         modeBar.getChildren().addAll(loginTab, regTab);
 
         // Role selector
-        HBox roleBar = new HBox(6);
-        Button custBtn = new Button("Khách hàng");
-        Button staffBtn = new Button("Nhân viên CSKH");
-        Button adminBtn = new Button("Quản trị viên");
-        for (Button b : new Button[]{custBtn, staffBtn, adminBtn}) {
-            b.setMaxWidth(Double.MAX_VALUE);
-            HBox.setHgrow(b, Priority.ALWAYS);
-        }
+        HBox roleBar = new HBox(4);
+        roleBar.getStyleClass().add("seg-group");
+        configureSegButton(custBtn);
+        configureSegButton(staffBtn);
+        configureSegButton(adminBtn);
         roleBar.getChildren().addAll(custBtn, staffBtn, adminBtn);
+        VBox roleGroup = fieldGroup(new Label("Vai trò"), roleBar);
 
-        Runnable syncTabs = () -> {
-            loginTab.getStyleClass().setAll(registerMode ? "seg-btn" : "seg-btn-active");
-            regTab.getStyleClass().setAll(registerMode ? "seg-btn-active" : "seg-btn");
-            custBtn.getStyleClass().setAll("CUSTOMER".equals(selectedRole) ? "seg-btn-active" : "seg-btn");
-            staffBtn.getStyleClass().setAll("STAFF".equals(selectedRole) ? "seg-btn-active" : "seg-btn");
-            adminBtn.getStyleClass().setAll("ADMIN".equals(selectedRole) ? "seg-btn-active" : "seg-btn");
-            registerExtras.setVisible(registerMode);
-            registerExtras.setManaged(registerMode);
-            submitBtn.setText(registerMode ? "Tạo tài khoản & Vào hệ thống" : "Đăng nhập");
-            errorLabel.setText("");
-        };
+        roleNoticeLabel.getStyleClass().add("auth-info-text");
+        roleNoticeLabel.setWrapText(true);
+        roleNoticeLabel.setMaxWidth(Double.MAX_VALUE);
+        roleNoticeLabel.setMinHeight(Region.USE_PREF_SIZE);
+        roleNoticeBox.setFillWidth(true);
+        roleNoticeBox.getStyleClass().add("banner-info");
+        roleNoticeBox.setVisible(false);
+        roleNoticeBox.setManaged(false);
 
-        loginTab.setOnAction(e -> { registerMode = false; syncTabs.run(); });
-        regTab.setOnAction(e -> { registerMode = true; syncTabs.run(); });
-        custBtn.setOnAction(e -> { selectedRole = "CUSTOMER"; syncTabs.run(); });
-        staffBtn.setOnAction(e -> { selectedRole = "STAFF"; syncTabs.run(); });
-        adminBtn.setOnAction(e -> { selectedRole = "ADMIN"; syncTabs.run(); });
+        fullNameField.setPromptText("VD: Nguyễn Văn An");
+        fullNameField.setPrefHeight(36);
+        fullNameGroup = fieldGroup(new Label("Họ và tên"), fullNameField);
 
-        fullNameField.setPromptText("Họ và tên đầy đủ");
-        staffIdField.setPromptText("Mã nhân viên (tùy chọn cho khách hàng)");
-        registerExtras.getChildren().addAll(
-                new Label("Họ và tên"), fullNameField,
-                new Label("Mã định danh / Mã nhân viên"), staffIdField
-        );
+        staffIdField.setPromptText("VD: staff_an hoặc để trống nếu chưa có");
+        staffIdField.setPrefHeight(36);
+        staffIdGroup = fieldGroup(new Label("Mã nhân viên / ID"), staffIdField);
 
-        emailField.setPromptText("Email hoặc mã nhân viên");
-        passwordField.setPromptText("Nhập mật khẩu");
+        emailField.setPrefHeight(36);
+        VBox emailGroup = fieldGroup(emailLabel, emailField);
 
-        String rememberedEmail = ServerEndpointConfig.getLocalConfig().get("last.email", "");
-        if (!rememberedEmail.isEmpty()) emailField.setText(rememberedEmail);
+        loginEmailDraft = ServerEndpointConfig.getLocalConfig().get("last.email", "");
+        emailField.setText(loginEmailDraft);
 
+        VBox passwordGroup = fieldGroup(new Label("Mật khẩu"), passwordInput.container);
+        confirmPasswordGroup = fieldGroup(new Label("Xác nhận mật khẩu"), confirmPasswordInput.container);
+
+        errorLabel.getStyleClass().add("auth-error-text");
         errorLabel.setWrapText(true);
-        errorLabel.setStyle("-fx-text-fill: #DC2626; -fx-font-size: 12px;");
+        errorLabel.setMaxWidth(Double.MAX_VALUE);
+        errorLabel.setMinHeight(Region.USE_PREF_SIZE);
+        errorBox.setFillWidth(true);
+        errorBox.getStyleClass().add("banner-danger");
+        errorBox.setVisible(false);
+        errorBox.setManaged(false);
 
         submitBtn.getStyleClass().add("btn-primary");
         submitBtn.setMaxWidth(Double.MAX_VALUE);
@@ -253,42 +336,166 @@ public class AuthView extends StackPane {
         submitBtn.setDefaultButton(true);
         submitBtn.setOnAction(e -> handleSubmit());
 
-        syncTabs.run();
+        loginTab.setOnAction(e -> switchMode(false));
+        regTab.setOnAction(e -> switchMode(true));
+        custBtn.setOnAction(e -> switchRole("CUSTOMER"));
+        staffBtn.setOnAction(e -> switchRole("STAFF"));
+        adminBtn.setOnAction(e -> switchRole("ADMIN"));
+
+        fullNameField.textProperty().addListener((o, ov, nv) -> clearValidationState());
+        staffIdField.textProperty().addListener((o, ov, nv) -> clearValidationState());
+        emailField.textProperty().addListener((o, ov, nv) -> clearValidationState());
+        passwordInput.masked.textProperty().addListener((o, ov, nv) -> clearValidationState());
+        confirmPasswordInput.masked.textProperty().addListener((o, ov, nv) -> clearValidationState());
+
+        syncUiState();
 
         card.getChildren().addAll(
-                new Label("Chào mừng trở lại") {{ getStyleClass().add("title-lg"); }},
-                new Label("Chọn vai trò để tiếp tục truy cập PulseDesk") {{ getStyleClass().add("muted"); }},
+                headerBlock,
                 modeBar,
-                new Label("Vai trò"),
-                roleBar,
-                registerExtras,
-                new Label("Email / Tài khoản"),
-                emailField,
-                new Label("Mật khẩu"),
-                passwordField,
-                errorLabel,
+                roleGroup,
+                roleNoticeBox,
+                fullNameGroup,
+                staffIdGroup,
+                emailGroup,
+                passwordGroup,
+                confirmPasswordGroup,
+                errorBox,
                 submitBtn
         );
         return card;
     }
 
+    private void switchMode(boolean toRegister) {
+        if (submitting || this.registerMode == toRegister) {
+            return;
+        }
+        if (this.registerMode) {
+            registerEmailDraft = emailField.getText();
+            this.registerMode = false;
+            emailField.setText(loginEmailDraft);
+        } else {
+            loginEmailDraft = emailField.getText();
+            this.registerMode = true;
+            emailField.setText(registerEmailDraft);
+        }
+        clearValidationState();
+        syncUiState();
+    }
+
+    private void switchRole(String role) {
+        if (submitting || role.equals(this.selectedRole)) {
+            return;
+        }
+        this.selectedRole = role;
+        clearValidationState();
+        syncUiState();
+    }
+
+    private void syncUiState() {
+        applySegStyle(loginTab, !registerMode);
+        applySegStyle(regTab, registerMode);
+        applySegStyle(custBtn, "CUSTOMER".equals(selectedRole));
+        applySegStyle(staffBtn, "STAFF".equals(selectedRole));
+        applySegStyle(adminBtn, "ADMIN".equals(selectedRole));
+
+        formTitle.setText(registerMode ? "Tạo tài khoản mới" : "Chào mừng trở lại");
+        formSubtitle.setText(registerMode
+                ? "Điền thông tin bên dưới để đăng ký tài khoản PulseDesk"
+                : "Chọn vai trò và đăng nhập để tiếp tục làm việc");
+
+        setVisibleManaged(fullNameGroup, registerMode);
+        boolean showStaffId = registerMode && !"CUSTOMER".equals(selectedRole);
+        setVisibleManaged(staffIdGroup, showStaffId);
+        setVisibleManaged(confirmPasswordGroup, registerMode);
+
+        if (registerMode && "STAFF".equals(selectedRole)) {
+            roleNoticeLabel.setText("Lưu ý: Đăng ký tài khoản Nhân viên CSKH yêu cầu Quản trị viên đang đăng nhập phê duyệt hoặc cấp từ trang Quản trị.");
+            setVisibleManaged(roleNoticeBox, true);
+        } else if (registerMode && "ADMIN".equals(selectedRole)) {
+            roleNoticeLabel.setText("Lưu ý: Hệ thống chỉ cho phép tự đăng ký Quản trị viên đầu tiên khi chưa có Admin; các tài khoản Admin tiếp theo do Admin hiện tại cấp.");
+            setVisibleManaged(roleNoticeBox, true);
+        } else {
+            setVisibleManaged(roleNoticeBox, false);
+        }
+
+        if (registerMode) {
+            passwordInput.setPrompt("Tạo mật khẩu (tối thiểu 4 ký tự)");
+            switch (selectedRole) {
+                case "STAFF" -> {
+                    emailLabel.setText("Email nhân viên");
+                    emailField.setPromptText("VD: nhanvien@pulsedesk.vn");
+                }
+                case "ADMIN" -> {
+                    emailLabel.setText("Email quản trị viên");
+                    emailField.setPromptText("VD: admin@pulsedesk.vn");
+                }
+                default -> {
+                    emailLabel.setText("Email đăng ký");
+                    emailField.setPromptText("VD: nguyenvanan@gmail.com");
+                }
+            }
+        } else {
+            passwordInput.setPrompt("Nhập mật khẩu");
+            switch (selectedRole) {
+                case "STAFF" -> {
+                    emailLabel.setText("Email hoặc mã nhân viên");
+                    emailField.setPromptText("VD: staff_01@pulsedesk.vn hoặc staff_01");
+                }
+                case "ADMIN" -> {
+                    emailLabel.setText("Email hoặc mã quản trị");
+                    emailField.setPromptText("VD: admin@pulsedesk.vn hoặc admin_01");
+                }
+                default -> {
+                    emailLabel.setText("Email hoặc tài khoản");
+                    emailField.setPromptText("VD: khachhang@gmail.com");
+                }
+            }
+        }
+
+        if (!submitting) {
+            submitBtn.setText(registerMode ? "Tạo tài khoản & Vào hệ thống" : "Đăng nhập");
+        }
+    }
+
     private void handleSubmit() {
+        if (submitting) {
+            return;
+        }
+        clearValidationState();
+
         String email = emailField.getText().trim();
-        String pwd = passwordField.getText();
+        String pwd = passwordInput.getText();
+        String confirmPwd = confirmPasswordInput.getText();
         String fullName = fullNameField.getText().trim();
-        String staffId = staffIdField.getText().trim();
+        String staffId = "CUSTOMER".equals(selectedRole) ? "" : staffIdField.getText().trim();
 
-        if (email.isEmpty() || pwd.isEmpty()) {
-            errorLabel.setText("Vui lòng nhập đầy đủ email/tài khoản và mật khẩu.");
-            return;
-        }
         if (registerMode && fullName.isEmpty()) {
-            errorLabel.setText("Vui lòng nhập họ và tên khi đăng ký tài khoản mới.");
+            showError("Vui lòng nhập họ và tên khi đăng ký tài khoản mới.", fullNameField);
+            return;
+        }
+        if (email.isEmpty() || pwd.isEmpty()) {
+            List<Control> missing = new ArrayList<>();
+            if (email.isEmpty()) missing.add(emailField);
+            if (pwd.isEmpty()) {
+                passwordInput.setErrorHighlight(true);
+                missing.add(passwordInput.activeField());
+            }
+            showError("Vui lòng nhập đầy đủ email/tài khoản và mật khẩu.", missing.toArray(Control[]::new));
+            return;
+        }
+        if (registerMode && pwd.length() < 4) {
+            passwordInput.setErrorHighlight(true);
+            showError("Mật khẩu cần tối thiểu 4 ký tự.", passwordInput.activeField());
+            return;
+        }
+        if (registerMode && !pwd.equals(confirmPwd)) {
+            confirmPasswordInput.setErrorHighlight(true);
+            showError("Mật khẩu xác nhận không khớp.", confirmPasswordInput.activeField());
             return;
         }
 
-        submitBtn.setDisable(true);
-        errorLabel.setText("");
+        setSubmitting(true);
 
         final String role = selectedRole;
         final boolean isReg = registerMode;
@@ -297,29 +504,110 @@ public class AuthView extends StackPane {
                     ? apiClient.register(fullName, email, staffId, pwd, role, true)
                     : apiClient.login(email, pwd, role);
             Platform.runLater(() -> {
-                submitBtn.setDisable(false);
+                setSubmitting(false);
                 if (res.success() && res.session() != null) {
                     ServerEndpointConfig.getLocalConfig().set("last.email", email);
                     onAuthenticated.accept(res.session());
                 } else {
-                    errorLabel.setText(res.errorMessage());
+                    String errMsg = (res.errorMessage() == null || res.errorMessage().isBlank())
+                            ? "Xác thực thất bại. Vui lòng thử lại."
+                            : res.errorMessage();
+                    showError(errMsg);
                 }
             });
         }, "pulsedesk-auth").start();
     }
 
+    private void setSubmitting(boolean busy) {
+        this.submitting = busy;
+        loginTab.setDisable(busy);
+        regTab.setDisable(busy);
+        custBtn.setDisable(busy);
+        staffBtn.setDisable(busy);
+        adminBtn.setDisable(busy);
+        fullNameField.setDisable(busy);
+        staffIdField.setDisable(busy);
+        emailField.setDisable(busy);
+        passwordInput.setDisabled(busy);
+        confirmPasswordInput.setDisabled(busy);
+        submitBtn.setDisable(busy);
+        submitBtn.setText(busy
+                ? (registerMode ? "Đang tạo tài khoản..." : "Đang đăng nhập...")
+                : (registerMode ? "Tạo tài khoản & Vào hệ thống" : "Đăng nhập"));
+    }
+
+    private void showError(String message, Control... invalidFields) {
+        errorLabel.setText(message);
+        setVisibleManaged(errorBox, true);
+        Control firstTarget = null;
+        for (Control c : invalidFields) {
+            if (c != null) {
+                if (!c.getStyleClass().contains("input-error")) {
+                    c.getStyleClass().add("input-error");
+                }
+                if (firstTarget == null) {
+                    firstTarget = c;
+                }
+            }
+        }
+        if (firstTarget != null) {
+            firstTarget.requestFocus();
+        }
+    }
+
+    private void clearValidationState() {
+        errorLabel.setText("");
+        setVisibleManaged(errorBox, false);
+        fullNameField.getStyleClass().remove("input-error");
+        staffIdField.getStyleClass().remove("input-error");
+        emailField.getStyleClass().remove("input-error");
+        passwordInput.setErrorHighlight(false);
+        confirmPasswordInput.setErrorHighlight(false);
+    }
+
     private void updateHealthBadge(HealthStatusDto snap) {
+        String detail = snap.detailMessage() == null ? "" : snap.detailMessage().trim();
         if (snap.serverUp() && snap.sqliteConnected()) {
             serverBadge.setText("● " + snap.summaryText());
             serverBadge.setStyle("-fx-text-fill: #059669; -fx-font-weight: bold; -fx-font-size: 12.5px;");
         } else if (snap.serverUp()) {
             serverBadge.setText("● " + snap.summaryText());
             serverBadge.setStyle("-fx-text-fill: #D97706; -fx-font-weight: bold; -fx-font-size: 12.5px;");
+        } else if (detail.isEmpty()) {
+            serverBadge.setText("● " + snap.summaryText());
+            serverBadge.setStyle("-fx-text-fill: #2563EB; -fx-font-weight: bold; -fx-font-size: 12.5px;");
         } else {
             serverBadge.setText("● " + snap.summaryText());
             serverBadge.setStyle("-fx-text-fill: #DC2626; -fx-font-weight: bold; -fx-font-size: 12.5px;");
         }
-        serverDetail.setText(snap.detailMessage() == null ? "" : snap.detailMessage());
+        serverDetail.setText(detail);
+        setVisibleManaged(serverDetail, !detail.isEmpty());
+    }
+
+    private static void configureSegButton(Button btn) {
+        btn.setMinWidth(Region.USE_PREF_SIZE);
+        btn.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(btn, Priority.ALWAYS);
+    }
+
+    private static void applySegStyle(Button btn, boolean active) {
+        if (active) {
+            btn.getStyleClass().setAll("button", "seg-btn", "seg-btn-active");
+        } else {
+            btn.getStyleClass().setAll("button", "seg-btn");
+        }
+    }
+
+    private static VBox fieldGroup(Label label, Node input) {
+        label.getStyleClass().add("field-label");
+        VBox group = new VBox(4, label, input);
+        group.setFillWidth(true);
+        return group;
+    }
+
+    private static void setVisibleManaged(Node node, boolean show) {
+        node.setVisible(show);
+        node.setManaged(show);
     }
 
     private static int parseInt(String raw, int fallback) {
@@ -327,6 +615,72 @@ public class AuthView extends StackPane {
             return Integer.parseInt(raw.trim());
         } catch (Exception ignored) {
             return fallback;
+        }
+    }
+
+    private static final class PasswordInput {
+        private final StackPane container = new StackPane();
+        private final PasswordField masked = new PasswordField();
+        private final TextField plain = new TextField();
+        private final Button toggleBtn = new Button("Hiện");
+        private boolean showing = false;
+
+        PasswordInput(String prompt) {
+            masked.getStyleClass().add("password-input");
+            plain.getStyleClass().add("password-input");
+            masked.setPrefHeight(36);
+            plain.setPrefHeight(36);
+            setPrompt(prompt);
+
+            masked.textProperty().bindBidirectional(plain.textProperty());
+            setVisibleManaged(plain, false);
+
+            toggleBtn.getStyleClass().setAll("button", "password-toggle-btn");
+            toggleBtn.setFocusTraversable(false);
+            StackPane.setAlignment(toggleBtn, Pos.CENTER_RIGHT);
+            StackPane.setMargin(toggleBtn, new Insets(0, 8, 0, 0));
+
+            toggleBtn.setOnAction(e -> {
+                showing = !showing;
+                setVisibleManaged(masked, !showing);
+                setVisibleManaged(plain, showing);
+                toggleBtn.setText(showing ? "Ẩn" : "Hiện");
+                TextInputControl target = activeField();
+                target.requestFocus();
+                target.positionCaret(target.getText() == null ? 0 : target.getText().length());
+            });
+
+            container.getChildren().addAll(masked, plain, toggleBtn);
+        }
+
+        void setPrompt(String prompt) {
+            masked.setPromptText(prompt);
+            plain.setPromptText(prompt);
+        }
+
+        String getText() {
+            String t = masked.getText();
+            return t == null ? "" : t;
+        }
+
+        TextInputControl activeField() {
+            return showing ? plain : masked;
+        }
+
+        void setErrorHighlight(boolean error) {
+            if (error) {
+                if (!masked.getStyleClass().contains("input-error")) masked.getStyleClass().add("input-error");
+                if (!plain.getStyleClass().contains("input-error")) plain.getStyleClass().add("input-error");
+            } else {
+                masked.getStyleClass().remove("input-error");
+                plain.getStyleClass().remove("input-error");
+            }
+        }
+
+        void setDisabled(boolean disabled) {
+            masked.setDisable(disabled);
+            plain.setDisable(disabled);
+            toggleBtn.setDisable(disabled);
         }
     }
 }
