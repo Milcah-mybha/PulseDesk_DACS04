@@ -139,6 +139,11 @@ public class ServerBootstrapManager {
     }
 
     public void connectToRemote(String rawHost, int httpPort, int tcpPort, int udpPort, int filePort, boolean persist, Consumer<HealthStatusDto> callback) {
+        connectToRemote(rawHost, httpPort, tcpPort, udpPort, filePort,
+                ServerEndpointConfig.getCurrent().rmiPort(), persist, callback);
+    }
+
+    public void connectToRemote(String rawHost, int httpPort, int tcpPort, int udpPort, int filePort, int rmiPort, boolean persist, Consumer<HealthStatusDto> callback) {
         ServerEndpointConfig.NormalizedHost nh = ServerEndpointConfig.normalizeHost(rawHost);
         if (nh.host().isEmpty()) return;
         shuttingDown = false;
@@ -149,6 +154,7 @@ public class ServerBootstrapManager {
                 tcpPort,
                 udpPort,
                 filePort,
+                rmiPort,
                 "PulseDesk-Server",
                 EndpointSource.MANUAL_UI,
                 persist
@@ -159,6 +165,7 @@ public class ServerBootstrapManager {
             HealthStatusDto result = (probed != null && probed.serverUp())
                     ? probed
                     : new HealthStatusDto(false, false, "", false, "", updated.httpPort(), updated.tcpPort(), updated.udpPort(), updated.filePort(),
+                    false, updated.rmiPort(), false,
                     "Không kết nối được " + updated.host() + ":" + updated.httpPort(),
                     "Kiểm tra IP máy chủ và các cổng 8080/8888/8889/8890.");
             publish(result);
@@ -247,8 +254,12 @@ public class ServerBootstrapManager {
             int tcpPort = json.optInt("tcpPort", ep.tcpPort());
             int udpPort = json.optInt("udpPort", ep.udpPort());
             int filePort = json.optInt("filePort", ep.filePort());
-            if (httpPort != ep.httpPort() || tcpPort != ep.tcpPort() || udpPort != ep.udpPort() || filePort != ep.filePort()) {
-                ep = ServerEndpointConfig.applyEndpoint(ep.host(), httpPort, tcpPort, udpPort, filePort, ep.serverName(), ep.source(), false);
+            boolean rmiEnabled = json.optBoolean("rmiEnabled", false);
+            int rmiPort = json.optInt("rmiPort", ep.rmiPort() > 0 ? ep.rmiPort() : 1099);
+            boolean rmiSslEnabled = json.optBoolean("rmiSslEnabled", false);
+            if (httpPort != ep.httpPort() || tcpPort != ep.tcpPort() || udpPort != ep.udpPort()
+                    || filePort != ep.filePort() || (rmiPort > 0 && rmiPort != ep.rmiPort())) {
+                ep = ServerEndpointConfig.applyEndpoint(ep.host(), httpPort, tcpPort, udpPort, filePort, rmiPort, ep.serverName(), ep.source(), false);
             }
             boolean sqliteOk = json.optBoolean("sqliteConnected", json.optBoolean("mongoConnected", false));
             String sqliteDb = json.optString("sqliteDatabase", "pulsedesk_server.db");
@@ -256,8 +267,10 @@ public class ServerBootstrapManager {
             String mlUrl = json.optString("mlServiceUrl", "");
             String summary = "Đã kết nối " + ep.host() + ":" + ep.httpPort() + (sqliteOk ? " • Sẵn sàng" : " • DB đang chờ");
             String detail = "CSDL: " + (sqliteOk ? "SQLite (" + sqliteDb + ")" : "Chưa sẵn sàng")
-                    + " • Phân loại ML: " + (mlOnline ? "Đang chạy" : "Chế độ dự phòng Java");
-            return new HealthStatusDto(true, sqliteOk, sqliteDb, mlOnline, mlUrl, httpPort, tcpPort, udpPort, filePort, summary, detail);
+                    + " • Phân loại ML: " + (mlOnline ? "Đang chạy" : "Chế độ dự phòng Java")
+                    + " • RMI-SSL: " + (rmiEnabled ? (rmiSslEnabled ? "TLS (" + rmiPort + ")" : "Bật (" + rmiPort + ")") : "Tắt");
+            return new HealthStatusDto(true, sqliteOk, sqliteDb, mlOnline, mlUrl, httpPort, tcpPort, udpPort, filePort,
+                    rmiEnabled, rmiPort, rmiSslEnabled, summary, detail);
         } catch (Exception ignored) {
             return null;
         }

@@ -24,6 +24,11 @@ pulsedesk:
     storage-dir: ${FILE_STORAGE_DIR:build/pulsedesk-storage}
     max-size-bytes: ${FILE_MAX_SIZE_BYTES:26214400}
 
+  rmi:
+    enabled: ${RMI_ENABLED:true}
+    port: ${RMI_SERVER_PORT:1099}
+    hostname: ${RMI_HOSTNAME:}
+
   discovery:
     enabled: ${PULSEDESK_DISCOVERY_ENABLED:true}
     port: ${PULSEDESK_DISCOVERY_PORT:8891}

@@ -7,6 +7,7 @@ import com.pulsedesk.client.model.UserSession;
 import com.pulsedesk.client.service.FileTransferClient;
 import com.pulsedesk.client.service.LocalClientConfig;
 import com.pulsedesk.client.service.PulseApiClient;
+import com.pulsedesk.client.service.PulseRmiClient;
 import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerBootstrapManager;
 import com.pulsedesk.client.service.ServerEndpointConfig;
@@ -82,6 +83,7 @@ public class SettingsView extends BorderPane {
     private final TextField tcpPortField = new TextField();
     private final TextField udpPortField = new TextField();
     private final TextField filePortField = new TextField();
+    private final TextField rmiPortField = new TextField();
     private final Label endpointSummaryLabel = new Label("");
     private final Label feedbackLabel = new Label("");
 
@@ -89,6 +91,7 @@ public class SettingsView extends BorderPane {
     private final Label tcpCardVal = new Label("—");
     private final Label sqliteCardVal = new Label("—");
     private final Label mlCardVal = new Label("—");
+    private final Label rmiCardVal = new Label("—");
 
     // Tab 4: Admin
     private AdminDashboardView adminDashboardView;
@@ -663,7 +666,8 @@ public class SettingsView extends BorderPane {
                 statusCard("Máy chủ chính", serverCardVal),
                 statusCard("Kênh nhắn tin TCP", tcpCardVal),
                 statusCard("CSDL SQLite", sqliteCardVal),
-                statusCard("Dịch vụ phân loại ML", mlCardVal)
+                statusCard("Dịch vụ phân loại ML", mlCardVal),
+                statusCard("Java RMI-SSL", rmiCardVal)
         );
         root.getChildren().add(cards);
 
@@ -689,6 +693,8 @@ public class SettingsView extends BorderPane {
         grid.add(udpPortField, 1, 2);
         grid.add(fieldLbl("Cổng Truyền tệp:"), 2, 2);
         grid.add(filePortField, 3, 2);
+        grid.add(fieldLbl("Cổng RMI-SSL:"), 0, 3);
+        grid.add(rmiPortField, 1, 3);
 
         Button applyBtn = new Button("Áp dụng & Kết nối lại");
         applyBtn.getStyleClass().add("btn-primary");
@@ -722,6 +728,7 @@ public class SettingsView extends BorderPane {
             tcpPortField.setText("8888");
             udpPortField.setText("8889");
             filePortField.setText("8890");
+            rmiPortField.setText("1099");
             applyAndReconnect();
         });
 
@@ -730,6 +737,87 @@ public class SettingsView extends BorderPane {
         feedbackLabel.getStyleClass().add("caption");
         form.getChildren().addAll(formTitle, endpointSummaryLabel, grid, actions, feedbackLabel);
         root.getChildren().add(form);
+
+        // Java RMI-SSL diagnostic card
+        VBox rmiCard = new VBox(10);
+        rmiCard.getStyleClass().add("card");
+        rmiCard.setPadding(new Insets(16));
+        Label rmiTitle = new Label("Kiểm thử dịch vụ từ xa Java RMI over SSL/TLS (1099)");
+        rmiTitle.getStyleClass().add("title-md");
+        Label rmiSub = new Label("Gọi trực tiếp SecurityAuthRemoteService, KnowledgeBaseRemoteService và SecurityAuditRemoteService qua kênh TLS.");
+        rmiSub.getStyleClass().add("caption");
+        rmiSub.setWrapText(true);
+
+        TextField rmiQueryField = new TextField("bảo hành");
+        rmiQueryField.setPromptText("Từ khóa truy vấn tri thức qua RMI (VD: bảo hành, hóa đơn)...");
+        HBox.setHgrow(rmiQueryField, Priority.ALWAYS);
+
+        Button rmiTestBtn = new Button("Kiểm thử RMI-SSL ngay");
+        rmiTestBtn.getStyleClass().add("btn-secondary");
+
+        Label rmiStatusLbl = new Label("");
+        rmiStatusLbl.setWrapText(true);
+        rmiStatusLbl.getStyleClass().add("caption");
+
+        TextArea rmiResultArea = new TextArea();
+        rmiResultArea.setEditable(false);
+        rmiResultArea.setWrapText(true);
+        rmiResultArea.setPrefRowCount(5);
+        rmiResultArea.setPromptText("Kết quả chẩn đoán RMI-SSL (banner, độ trễ TLS, số tài liệu SQLite phù hợp và audit log) sẽ hiển thị tại đây...");
+
+        rmiTestBtn.setOnAction(e -> {
+            String host = hostField.getText() == null ? "" : hostField.getText().trim();
+            if (host.isEmpty()) {
+                host = ServerEndpointConfig.getCurrent().host();
+            }
+            Integer rp = parseStrictPort(rmiPortField.getText());
+            int targetRmiPort = rp != null ? rp : ServerEndpointConfig.getCurrent().rmiPort();
+            String query = rmiQueryField.getText();
+            String finalHost = host;
+
+            rmiTestBtn.setDisable(true);
+            setFeedback(rmiStatusLbl, "Đang bắt tay TLS và gọi Java RMI tại " + finalHost + ":" + targetRmiPort + "...", false);
+
+            Thread diagThread = new Thread(() -> {
+                PulseRmiClient.RmiDiagnosticResult res = PulseRmiClient.runDiagnostic(finalHost, targetRmiPort, session, query);
+                Platform.runLater(() -> {
+                    rmiTestBtn.setDisable(false);
+                    if (res.success()) {
+                        setFeedback(rmiStatusLbl,
+                                "Kết nối Java RMI over SSL/TLS thành công trong " + res.latencyMs() + " ms!", false);
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("• Banner Server : ").append(res.serverBanner()).append("\n");
+                        sb.append("• Kênh & Độ trễ : Java RMI over TLS • ").append(res.latencyMs()).append(" ms\n");
+                        sb.append("• Xác thực phiên: ").append(res.sessionValid() ? "HỢP LỆ" : "KHÔNG HỢP LỆ")
+                                .append(" • Tổng tài liệu theo quyền: ").append(res.totalVisibleDocs()).append("\n");
+                        sb.append("• Security Audit: Đã ghi bản ghi RMI_CLIENT_DIAGNOSTIC");
+                        if (res.recentAuditCount() >= 0) {
+                            sb.append(" (truy xuất ").append(res.recentAuditCount()).append(" bản ghi gần nhất)");
+                        }
+                        sb.append("\n• Tri thức khớp từ khóa:");
+                        if (res.matchedTitles().isEmpty()) {
+                            sb.append(" (không có mục khớp từ khóa)");
+                        } else {
+                            for (String t : res.matchedTitles()) {
+                                sb.append("\n   - ").append(t);
+                            }
+                        }
+                        rmiResultArea.setText(sb.toString());
+                    } else {
+                        setFeedback(rmiStatusLbl,
+                                "Kiểm thử RMI-SSL thất bại (" + res.latencyMs() + " ms): " + res.errorMessage(), true);
+                        rmiResultArea.setText("Lỗi gọi RMI-SSL: " + res.errorMessage());
+                    }
+                });
+            }, "pulsedesk-rmi-diag");
+            diagThread.setDaemon(true);
+            diagThread.start();
+        });
+
+        HBox rmiQueryRow = new HBox(8, rmiQueryField, rmiTestBtn);
+        rmiQueryRow.setAlignment(Pos.CENTER_LEFT);
+        rmiCard.getChildren().addAll(rmiTitle, rmiSub, rmiQueryRow, rmiStatusLbl, rmiResultArea);
+        root.getChildren().add(rmiCard);
 
         // System info card
         VBox sysCard = new VBox(5);
@@ -740,10 +828,11 @@ public class SettingsView extends BorderPane {
         Label v1 = new Label("Ứng dụng: PulseDesk Desktop (Java 17 + JavaFX)");
         Label v2 = new Label("Cơ sở dữ liệu: SQLite WAL Server");
         Label v3 = new Label("AI & Phân loại: Hybrid RAG + Dịch vụ phân loại ML");
-        Label v4 = new Label("Tệp cấu hình: " + ServerEndpointConfig.getLocalConfig().getFile().getAbsolutePath());
-        v4.setWrapText(true);
-        for (Label l : List.of(v1, v2, v3, v4)) l.getStyleClass().add("caption");
-        sysCard.getChildren().addAll(sysTitle, v1, v2, v3, v4);
+        Label v4 = new Label("Giao thức mạng: HTTP REST, TCP Chat, UDP Presence/LAN, File SHA-256, Java RMI-SSL");
+        Label v5 = new Label("Tệp cấu hình: " + ServerEndpointConfig.getLocalConfig().getFile().getAbsolutePath());
+        v5.setWrapText(true);
+        for (Label l : List.of(v1, v2, v3, v4, v5)) l.getStyleClass().add("caption");
+        sysCard.getChildren().addAll(sysTitle, v1, v2, v3, v4, v5);
         root.getChildren().add(sysCard);
 
         return root;
@@ -756,7 +845,9 @@ public class SettingsView extends BorderPane {
         tcpPortField.setText(String.valueOf(ep.tcpPort()));
         udpPortField.setText(String.valueOf(ep.udpPort()));
         filePortField.setText(String.valueOf(ep.filePort()));
-        endpointSummaryLabel.setText("Đang dùng: " + ep.httpOrigin() + " • Nguồn: " + formatSourceLabel(ep.source()));
+        rmiPortField.setText(String.valueOf(ep.rmiPort()));
+        endpointSummaryLabel.setText("Đang dùng: " + ep.httpOrigin() + " • RMI-SSL: " + ep.host() + ":" + ep.rmiPort()
+                + " • Nguồn: " + formatSourceLabel(ep.source()));
     }
 
     private void applyAndReconnect() {
@@ -769,14 +860,15 @@ public class SettingsView extends BorderPane {
         Integer tp = parseStrictPort(tcpPortField.getText());
         Integer up = parseStrictPort(udpPortField.getText());
         Integer fp = parseStrictPort(filePortField.getText());
-        if (hp == null || tp == null || up == null || fp == null) {
+        Integer rp = parseStrictPort(rmiPortField.getText());
+        if (hp == null || tp == null || up == null || fp == null || rp == null) {
             setFeedback(feedbackLabel, "Các cổng kết nối phải là số nguyên từ 1 đến 65535.", true);
             return;
         }
 
         setFeedback(feedbackLabel, "Đang kết nối lại tới " + host + ":" + hp + "...", false);
         ServerBootstrapManager.getInstance().connectToRemote(
-                host, hp, tp, up, fp, true,
+                host, hp, tp, up, fp, rp, true,
                 res -> Platform.runLater(() -> {
                     fillFields();
                     updateHealthCards(res);
@@ -799,6 +891,14 @@ public class SettingsView extends BorderPane {
 
         mlCardVal.setText(s.mlServiceOnline() ? "Đang chạy" : "Dự phòng Java");
         mlCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (s.mlServiceOnline() ? "#059669" : "#475569") + ";");
+
+        if (s.rmiOnline()) {
+            rmiCardVal.setText((s.rmiSslEnabled() ? "TLS (" : "Bật (") + s.rmiPort() + ")");
+            rmiCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #059669;");
+        } else {
+            rmiCardVal.setText("Chưa bật");
+            rmiCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #475569;");
+        }
     }
 
     private VBox statusCard(String title, Label value) {

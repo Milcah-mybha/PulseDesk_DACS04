@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
         "pulsedesk.file-server.storage-dir=build/test-storage",
         "pulsedesk.tcp-server.port=0",
         "pulsedesk.udp-server.port=0",
+        "pulsedesk.rmi.port=0",
         "pulsedesk.discovery.enabled=false"
 })
 public class PulseDeskComprehensiveSecurityTest {
