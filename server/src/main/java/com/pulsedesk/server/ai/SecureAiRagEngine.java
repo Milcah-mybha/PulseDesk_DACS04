@@ -268,20 +268,7 @@ public class SecureAiRagEngine {
         // 6. Tạo danh sách trích dẫn nguồn chuẩn (phân biệt nguồn Kế thừa vs Chính sách Chính thức)
         List<Citation> citations = new ArrayList<>();
         for (var sm : inheritedMemories) {
-            var mem = sm.memory();
-            String sourceUrl = "pulsedesk://org-memory/" + mem.getId();
-            String contributorDisplay = isStaffOrAdmin
-                    ? (mem.getContributorName() + " (" + mem.getDepartment() + ")")
-                    : mem.getDepartment();
-            citations.add(new Citation(
-                    mem.getCanonicalQuestion(),
-                    "Kế thừa tư vấn • " + mem.getDepartment(),
-                    sourceUrl,
-                    Math.round(sm.score() * 1000.0) / 1000.0,
-                    "INHERITED_MEMORY",
-                    contributorDisplay,
-                    mem.getId() != null ? mem.getId() : ""
-            ));
+            citations.add(buildMemoryCitation(sm, isStaffOrAdmin, "Kế thừa tư vấn • "));
         }
         for (var so : officialDocs) {
             KnowledgeBaseDocument doc = so.doc();
@@ -309,8 +296,12 @@ public class SecureAiRagEngine {
             );
         } else {
             try {
+                OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
+                String synthesisPrompt = (scopeCtx != null && !scopeCtx.habitHint().isBlank())
+                        ? sanitizedPrompt + "\n[" + scopeCtx.habitHint() + "]"
+                        : sanitizedPrompt;
                 generatedAnswer = geminiAiService.generateHybridRagResponseAsync(
-                        sanitizedPrompt,
+                        synthesisPrompt,
                         chatHistory != null ? chatHistory : List.of(),
                         officialDocs,
                         inheritedMemories,
@@ -361,6 +352,34 @@ public class SecureAiRagEngine {
     /**
      * Xử lý yêu cầu từ Chatbox Trợ lý AI tích hợp ngay bên trong từng cuộc hội thoại.
      */
+    private static Citation buildMemoryCitation(
+            OrgKnowledgeInheritanceService.ScoredMemory sm,
+            boolean showContributorName,
+            String orgCategoryPrefix
+    ) {
+        var mem = sm.memory();
+        String memScope = OrgKnowledgeInheritanceService.normalizeScope(mem.getScope());
+        String catLabel = OrgKnowledgeInheritanceService.SCOPE_PERSONAL.equals(memScope)
+                ? "Trí nhớ cá nhân"
+                : (OrgKnowledgeInheritanceService.SCOPE_GROUP.equals(memScope)
+                ? "Tri thức riêng của nhóm"
+                : orgCategoryPrefix + mem.getDepartment());
+        String contributorDisplay = OrgKnowledgeInheritanceService.SCOPE_PERSONAL.equals(memScope)
+                ? "Cá nhân của bạn"
+                : (OrgKnowledgeInheritanceService.SCOPE_GROUP.equals(memScope)
+                ? "Tri thức nhóm"
+                : (showContributorName ? (mem.getContributorName() + " (" + mem.getDepartment() + ")") : mem.getDepartment()));
+        return new Citation(
+                mem.getCanonicalQuestion(),
+                catLabel,
+                "pulsedesk://org-memory/" + mem.getId(),
+                Math.round(sm.score() * 1000.0) / 1000.0,
+                "INHERITED_MEMORY",
+                contributorDisplay,
+                mem.getId() != null ? mem.getId() : ""
+        );
+    }
+
     public RagResponse processInChatAssistantQuery(
             String userInstruction,
             String conversationTitle,
@@ -430,16 +449,7 @@ public class SecureAiRagEngine {
 
         List<Citation> citations = new ArrayList<>();
         for (var sm : inheritedMemories) {
-            var mem = sm.memory();
-            citations.add(new Citation(
-                    mem.getCanonicalQuestion(),
-                    "Trí nhớ AI • " + mem.getDepartment(),
-                    "pulsedesk://org-memory/" + mem.getId(),
-                    Math.round(sm.score() * 1000.0) / 1000.0,
-                    "INHERITED_MEMORY",
-                    mem.getContributorName() + " (" + mem.getDepartment() + ")",
-                    mem.getId() != null ? mem.getId() : ""
-            ));
+            citations.add(buildMemoryCitation(sm, true, "Trí nhớ AI • "));
         }
         for (var so : officialDocs) {
             KnowledgeBaseDocument doc = so.doc();
@@ -457,8 +467,12 @@ public class SecureAiRagEngine {
 
         String answer;
         try {
+            OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
+            String synthesisInstruction = (scopeCtx != null && !scopeCtx.habitHint().isBlank())
+                    ? sanitizedInstruction + "\n[" + scopeCtx.habitHint() + "]"
+                    : sanitizedInstruction;
             answer = geminiAiService.generateInChatAssistantResponseAsync(
-                    sanitizedInstruction,
+                    synthesisInstruction,
                     conversationTitle,
                     recentConversationLines != null ? recentConversationLines : List.of(),
                     assistantHistory != null ? assistantHistory : List.of(),

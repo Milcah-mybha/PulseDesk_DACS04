@@ -51,6 +51,56 @@ public class OrgKnowledgeInheritanceService {
     private static final DateTimeFormatter GAP_TIME_FORMAT =
             DateTimeFormatter.ofPattern("dd/MM HH:mm").withZone(ZoneId.systemDefault());
 
+    public static final String SCOPE_PERSONAL = "PERSONAL";
+    public static final String SCOPE_GROUP = "GROUP";
+    public static final String SCOPE_PUBLIC = "PUBLIC_CUSTOMER";
+    public static final String SCOPE_INTERNAL = "INTERNAL_ONLY";
+
+    public record RetrievalContext(Set<String> callerKeys, String activeConversationId, String habitHint) {}
+
+    public static final class RetrievalScopeGuard implements AutoCloseable {
+        private final RetrievalContext previous;
+
+        private RetrievalScopeGuard(RetrievalContext previous) {
+            this.previous = previous;
+        }
+
+        @Override
+        public void close() {
+            if (previous == null) RETRIEVAL_SCOPE.remove();
+            else RETRIEVAL_SCOPE.set(previous);
+        }
+    }
+
+    private static final ThreadLocal<RetrievalContext> RETRIEVAL_SCOPE = new ThreadLocal<>();
+
+    public static RetrievalScopeGuard openRetrievalScope(Set<String> callerKeys, String activeConversationId, String habitHint) {
+        RetrievalContext prev = RETRIEVAL_SCOPE.get();
+        Set<String> safeKeys = callerKeys == null ? Set.of() : Set.copyOf(callerKeys);
+        String safeConv = activeConversationId == null ? "" : activeConversationId.trim();
+        String safeHint = habitHint == null ? "" : habitHint.trim();
+        RETRIEVAL_SCOPE.set(new RetrievalContext(safeKeys, safeConv, safeHint));
+        return new RetrievalScopeGuard(prev);
+    }
+
+    public static RetrievalContext currentRetrievalScope() {
+        return RETRIEVAL_SCOPE.get();
+    }
+
+    public static String normalizeScope(String scope) {
+        if (scope == null || scope.isBlank()) return SCOPE_PUBLIC;
+        String up = scope.trim().toUpperCase(Locale.ROOT);
+        if (SCOPE_PERSONAL.equals(up)) return SCOPE_PERSONAL;
+        if (SCOPE_GROUP.equals(up)) return SCOPE_GROUP;
+        if (SCOPE_INTERNAL.equals(up)) return SCOPE_INTERNAL;
+        return SCOPE_PUBLIC;
+    }
+
+    public static boolean isOrgWideScope(String scope) {
+        String s = normalizeScope(scope);
+        return SCOPE_PUBLIC.equals(s) || SCOPE_INTERNAL.equals(s);
+    }
+
     public record ScoredMemory(ConsultationMemoryDocument memory, double score) {}
     public record ScoredOfficialDoc(KnowledgeBaseDocument doc, double score) {}
     public record PolishDraftResult(
@@ -547,6 +597,31 @@ public class OrgKnowledgeInheritanceService {
             boolean autoApproveIfAdmin,
             boolean forceApproveIfNoConflict
     ) {
+        return captureManualKnowledge(
+                question, answer, category, department, scope,
+                contributorId, contributorName, contributorRole,
+                sourceConversationId, sourceMessageId,
+                autoApproveIfAdmin, forceApproveIfNoConflict,
+                null, null
+        );
+    }
+
+    public ConsultationMemoryDocument captureManualKnowledge(
+            String question,
+            String answer,
+            String category,
+            String department,
+            String scope,
+            String contributorId,
+            String contributorName,
+            String contributorRole,
+            String sourceConversationId,
+            String sourceMessageId,
+            boolean autoApproveIfAdmin,
+            boolean forceApproveIfNoConflict,
+            String ownerUserId,
+            String targetConversationId
+    ) {
         String safeA = PiiRedactor.redact(answer, null).redactedText().trim();
         String rawQuestionInput = question != null ? question : "";
         String safeQ = PiiRedactor.redact(rawQuestionInput, null).redactedText().trim();
@@ -594,10 +669,26 @@ public class OrgKnowledgeInheritanceService {
         String resolvedDept = (department != null && !department.isBlank())
                 ? department.trim()
                 : inferDepartment(resolvedCategory, resolvedRole);
-        String resolvedScope = "INTERNAL_ONLY".equalsIgnoreCase(scope) ? "INTERNAL_ONLY" : "PUBLIC_CUSTOMER";
+        String resolvedScope = normalizeScope(scope);
+        String resolvedOwner = null;
+        String resolvedTargetConv = null;
+        if (SCOPE_PERSONAL.equals(resolvedScope)) {
+            String candidate = (ownerUserId != null && !ownerUserId.isBlank()) ? ownerUserId : contributorId;
+            resolvedOwner = com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(candidate);
+            if (resolvedOwner.isBlank()) {
+                throw new IllegalArgumentException("Thiếu chủ sở hữu cho tri thức cá nhân.");
+            }
+        } else if (SCOPE_GROUP.equals(resolvedScope)) {
+            resolvedTargetConv = (targetConversationId != null && !targetConversationId.isBlank())
+                    ? targetConversationId.trim()
+                    : (sourceConversationId != null ? sourceConversationId.trim() : "");
+            if (resolvedTargetConv.isBlank()) {
+                throw new IllegalArgumentException("Thiếu nhóm chat cho tri thức nhóm.");
+            }
+        }
 
         List<Double> embedding = generateEmbeddingSafe(safeQ + "\n" + safeA);
-        ConflictCandidate conflict = detectBestConflict(safeQ, safeA, embedding, null);
+        ConflictCandidate conflict = detectBestConflict(safeQ, safeA, embedding, null, resolvedScope, resolvedOwner, resolvedTargetConv);
 
         ConsultationMemoryDocument doc = new ConsultationMemoryDocument();
         doc.setCanonicalQuestion(safeQ);
@@ -611,6 +702,8 @@ public class OrgKnowledgeInheritanceService {
         doc.setSourceConversationId(sourceConversationId != null ? sourceConversationId : "");
         doc.setSourceMessageId(sourceMessageId != null ? sourceMessageId : "");
         doc.setScope(resolvedScope);
+        doc.setOwnerUserId(resolvedOwner);
+        doc.setTargetConversationId(resolvedTargetConv);
         doc.setEmbeddingVector(embedding);
         doc.setPiiRedacted(true);
         doc.setCreatedAt(Instant.now());
@@ -621,7 +714,11 @@ public class OrgKnowledgeInheritanceService {
             doc.setConflictSimilarity(conflict.similarity);
         }
 
-        if (forceApproveIfNoConflict && conflict == null) {
+        if (SCOPE_PERSONAL.equals(resolvedScope) || SCOPE_GROUP.equals(resolvedScope)) {
+            doc.setApprovalStatus("APPROVED");
+            doc.setReviewedBy(doc.getContributorName());
+            doc.setReviewedAt(Instant.now());
+        } else if (forceApproveIfNoConflict && conflict == null) {
             doc.setApprovalStatus("APPROVED");
             doc.setReviewedBy("Tự động học từ hội thoại");
             doc.setReviewedAt(Instant.now());
@@ -688,7 +785,10 @@ public class OrgKnowledgeInheritanceService {
             doc.setCategory(editedCategory.trim());
         }
         if (editedScope != null && !editedScope.isBlank()) {
-            doc.setScope("INTERNAL_ONLY".equalsIgnoreCase(editedScope.trim()) ? "INTERNAL_ONLY" : "PUBLIC_CUSTOMER");
+            String nextScope = normalizeScope(editedScope);
+            if (isOrgWideScope(doc.getScope()) && isOrgWideScope(nextScope)) {
+                doc.setScope(nextScope);
+            }
         }
         if (contentChanged) {
             doc.setTags(buildTags(doc.getCanonicalQuestion(), doc.getVerifiedAnswer(), doc.getCategory()));
@@ -1055,15 +1155,50 @@ public class OrgKnowledgeInheritanceService {
             boolean allowInternal,
             int limit
     ) {
+        RetrievalContext ctx = currentRetrievalScope();
+        return searchInheritedMemories(
+                query,
+                queryVector,
+                allowInternal,
+                limit,
+                ctx != null ? ctx.callerKeys() : Set.of(),
+                ctx != null ? ctx.activeConversationId() : ""
+        );
+    }
+
+    public List<ScoredMemory> searchInheritedMemories(
+            String query,
+            List<Double> queryVector,
+            boolean allowInternal,
+            int limit,
+            Set<String> callerKeys,
+            String activeConversationId
+    ) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
+        Set<String> safeCallerKeys = callerKeys != null ? callerKeys : Set.of();
+        String safeConvId = activeConversationId != null ? activeConversationId.trim() : "";
         List<ScoredMemory> scored = new ArrayList<>();
         for (ConsultationMemoryDocument doc : loadAllMemories()) {
             if (!"APPROVED".equalsIgnoreCase(doc.getApprovalStatus())) {
                 continue;
             }
-            if (!allowInternal && "INTERNAL_ONLY".equalsIgnoreCase(doc.getScope())) {
+            String scope = normalizeScope(doc.getScope());
+            double priorityBoost = 0.0;
+            if (SCOPE_PERSONAL.equals(scope)) {
+                String ownerKey = com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(doc.getOwnerUserId());
+                if (ownerKey.isBlank() || !safeCallerKeys.contains(ownerKey)) {
+                    continue;
+                }
+                priorityBoost = 0.14;
+            } else if (SCOPE_GROUP.equals(scope)) {
+                String targetConv = doc.getTargetConversationId() != null ? doc.getTargetConversationId().trim() : "";
+                if (safeConvId.isBlank() || !safeConvId.equals(targetConv)) {
+                    continue;
+                }
+                priorityBoost = 0.10;
+            } else if (!allowInternal && SCOPE_INTERNAL.equals(scope)) {
                 continue;
             }
             String combinedText = doc.getCanonicalQuestion() + "\n" + doc.getVerifiedAnswer()
@@ -1080,7 +1215,8 @@ public class OrgKnowledgeInheritanceService {
                     doc.getUpdatedAt()
             );
             if (finalScore >= MIN_MATCH_THRESHOLD) {
-                scored.add(new ScoredMemory(doc, finalScore));
+                double boosted = Math.min(0.99, finalScore + priorityBoost);
+                scored.add(new ScoredMemory(doc, boosted));
             }
         }
         scored.sort((a, b) -> Double.compare(b.score(), a.score()));
@@ -1233,7 +1369,29 @@ public class OrgKnowledgeInheritanceService {
     public List<ConsultationMemoryDocument> listMemories(String statusFilter, boolean allowInternal) {
         String filter = statusFilter != null ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
         return loadAllMemories().stream()
-                .filter(m -> allowInternal || !"INTERNAL_ONLY".equalsIgnoreCase(m.getScope()))
+                .filter(m -> isOrgWideScope(m.getScope()))
+                .filter(m -> allowInternal || !SCOPE_INTERNAL.equalsIgnoreCase(m.getScope()))
+                .filter(m -> "ALL".equals(filter) || filter.isEmpty() || filter.equalsIgnoreCase(m.getApprovalStatus()))
+                .toList();
+    }
+
+    public List<ConsultationMemoryDocument> listPersonalMemories(Set<String> callerKeys, String statusFilter) {
+        if (callerKeys == null || callerKeys.isEmpty()) return List.of();
+        String filter = statusFilter != null ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
+        return loadAllMemories().stream()
+                .filter(m -> SCOPE_PERSONAL.equalsIgnoreCase(m.getScope()))
+                .filter(m -> callerKeys.contains(com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(m.getOwnerUserId())))
+                .filter(m -> "ALL".equals(filter) || filter.isEmpty() || filter.equalsIgnoreCase(m.getApprovalStatus()))
+                .toList();
+    }
+
+    public List<ConsultationMemoryDocument> listGroupMemories(String conversationId, String statusFilter) {
+        if (conversationId == null || conversationId.isBlank()) return List.of();
+        String target = conversationId.trim();
+        String filter = statusFilter != null ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
+        return loadAllMemories().stream()
+                .filter(m -> SCOPE_GROUP.equalsIgnoreCase(m.getScope()))
+                .filter(m -> target.equals(m.getTargetConversationId() != null ? m.getTargetConversationId().trim() : ""))
                 .filter(m -> "ALL".equals(filter) || filter.isEmpty() || filter.equalsIgnoreCase(m.getApprovalStatus()))
                 .toList();
     }
@@ -1255,7 +1413,9 @@ public class OrgKnowledgeInheritanceService {
      * Tổng hợp Dashboard thống kê hiệu quả kế thừa & Knowledge Gaps.
      */
     public AnalyticsSnapshot getAnalyticsSnapshot() {
-        List<ConsultationMemoryDocument> memories = loadAllMemories();
+        List<ConsultationMemoryDocument> memories = loadAllMemories().stream()
+                .filter(m -> isOrgWideScope(m.getScope()))
+                .toList();
         int totalMemories = memories.size();
         int approved = 0;
         int pending = 0;
@@ -1384,6 +1544,21 @@ public class OrgKnowledgeInheritanceService {
             List<Double> embedding,
             String excludeId
     ) {
+        return detectBestConflict(question, answer, embedding, excludeId, SCOPE_PUBLIC, null, null);
+    }
+
+    private ConflictCandidate detectBestConflict(
+            String question,
+            String answer,
+            List<Double> embedding,
+            String excludeId,
+            String scope,
+            String ownerUserId,
+            String targetConversationId
+    ) {
+        String normScope = normalizeScope(scope);
+        String normOwner = com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(ownerUserId);
+        String normGroup = targetConversationId != null ? targetConversationId.trim() : "";
         String combined = question + "\n" + answer;
         ConsultationMemoryDocument bestDoc = null;
         double bestSim = 0.0;
@@ -1391,6 +1566,18 @@ public class OrgKnowledgeInheritanceService {
             if (excludeId != null && excludeId.equals(existing.getId())) continue;
             if (!"APPROVED".equalsIgnoreCase(existing.getApprovalStatus())
                     && !"PENDING_REVIEW".equalsIgnoreCase(existing.getApprovalStatus())) {
+                continue;
+            }
+            String existingScope = normalizeScope(existing.getScope());
+            if (SCOPE_PERSONAL.equals(normScope)) {
+                if (!SCOPE_PERSONAL.equals(existingScope)) continue;
+                String existingOwner = com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(existing.getOwnerUserId());
+                if (normOwner.isBlank() || !normOwner.equals(existingOwner)) continue;
+            } else if (SCOPE_GROUP.equals(normScope)) {
+                if (!SCOPE_GROUP.equals(existingScope)) continue;
+                String existingGroup = existing.getTargetConversationId() != null ? existing.getTargetConversationId().trim() : "";
+                if (normGroup.isBlank() || !normGroup.equals(existingGroup)) continue;
+            } else if (!isOrgWideScope(existingScope)) {
                 continue;
             }
             String existingCombined = existing.getCanonicalQuestion() + "\n" + existing.getVerifiedAnswer();
@@ -1620,7 +1807,7 @@ public class OrgKnowledgeInheritanceService {
         return chunks;
     }
 
-    private static String inferCategory(String text) {
+    public static String inferCategory(String text) {
         Set<String> concepts = VietnameseSemanticScorer.extractConceptTags(text);
         if (concepts.contains("c_refund") || concepts.contains("c_payment")) return "Thanh toán & Hoàn tiền";
         if (concepts.contains("c_warranty") || concepts.contains("c_hardware_defect")) return "Bảo hành & Kỹ thuật";

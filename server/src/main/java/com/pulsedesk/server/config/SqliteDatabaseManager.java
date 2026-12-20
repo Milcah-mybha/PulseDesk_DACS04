@@ -295,7 +295,23 @@ public class SqliteDatabaseManager {
                         updated_at INTEGER
                     );
                 """);
+                migrateConsultationMemoryScopeColumns(conn, st);
                 st.execute("CREATE INDEX IF NOT EXISTS idx_mem_status_updated ON consultation_memories(approval_status, updated_at DESC);");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_mem_scope_owner ON consultation_memories(scope, owner_user_id);");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_mem_scope_group ON consultation_memories(scope, target_conversation_id);");
+
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS user_habit_profiles (
+                        user_id TEXT PRIMARY KEY,
+                        learning_enabled INTEGER NOT NULL DEFAULT 1,
+                        preferred_salutation TEXT,
+                        topic_counts_json TEXT,
+                        phrase_counts_json TEXT,
+                        active_hours_json TEXT,
+                        message_count INTEGER NOT NULL DEFAULT 0,
+                        updated_at INTEGER
+                    );
+                """);
 
                 st.execute("""
                     CREATE TABLE IF NOT EXISTS knowledge_base (
@@ -496,6 +512,12 @@ public class SqliteDatabaseManager {
         Set<String> cols = readTableColumns(st, "invoice_requests");
         addColumnIfMissing(st, cols, "invoice_requests", "digital_signature", "TEXT");
         addColumnIfMissing(st, cols, "invoice_requests", "signer_key_fingerprint", "TEXT");
+    }
+
+    private void migrateConsultationMemoryScopeColumns(Connection conn, Statement st) throws SQLException {
+        Set<String> cols = readTableColumns(st, "consultation_memories");
+        addColumnIfMissing(st, cols, "consultation_memories", "owner_user_id", "TEXT");
+        addColumnIfMissing(st, cols, "consultation_memories", "target_conversation_id", "TEXT");
     }
 
     private Set<String> readTableColumns(Statement st, String tableName) throws SQLException {

@@ -31,7 +31,11 @@ public class ConsultationMemoryDocument {
 
     private String sourceMessageId;
 
-    private String scope = "PUBLIC_CUSTOMER"; // PUBLIC_CUSTOMER | INTERNAL_ONLY
+    private String scope = "PUBLIC_CUSTOMER"; // PERSONAL | GROUP | PUBLIC_CUSTOMER | INTERNAL_ONLY
+
+    private String ownerUserId;
+
+    private String targetConversationId;
 
     private String approvalStatus = "PENDING_REVIEW"; // PENDING_REVIEW | APPROVED | REJECTED | NEEDS_REVIEW | SUPERSEDED
 
@@ -99,6 +103,12 @@ public class ConsultationMemoryDocument {
 
     public String getScope() { return scope; }
     public void setScope(String scope) { this.scope = scope; }
+
+    public String getOwnerUserId() { return ownerUserId; }
+    public void setOwnerUserId(String ownerUserId) { this.ownerUserId = ownerUserId; }
+
+    public String getTargetConversationId() { return targetConversationId; }
+    public void setTargetConversationId(String targetConversationId) { this.targetConversationId = targetConversationId; }
 
     public String getApprovalStatus() { return approvalStatus; }
     public void setApprovalStatus(String approvalStatus) { this.approvalStatus = approvalStatus; }

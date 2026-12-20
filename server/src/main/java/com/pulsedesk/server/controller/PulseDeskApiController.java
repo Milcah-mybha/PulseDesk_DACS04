@@ -96,6 +96,13 @@ public class PulseDeskApiController {
     }
 
     @Autowired(required = false)
+    private com.pulsedesk.server.ai.UserHabitLearningService userHabitLearningService;
+
+    public void setUserHabitLearningService(com.pulsedesk.server.ai.UserHabitLearningService userHabitLearningService) {
+        this.userHabitLearningService = userHabitLearningService;
+    }
+
+    @Autowired(required = false)
     private PulseRmiServerRegistry rmiServerRegistry;
 
     @Autowired(required = false)
@@ -1968,6 +1975,9 @@ public class PulseDeskApiController {
         }
 
         FileAttachmentInfo attachment = null;
+        if (userHabitLearningService != null) {
+            userHabitLearningService.recordMessageAsync(senderId, moderatedContent);
+        }
         if (body.containsKey("attachment") && body.get("attachment") instanceof Map<?, ?> attMap) {
             Object rawSize = attMap.get("fileSizeBytes");
             long size = (rawSize instanceof Number) ? ((Number) rawSize).longValue() : 0L;
@@ -2070,8 +2080,16 @@ public class PulseDeskApiController {
         }
 
         return CompletableFuture.supplyAsync(() -> {
-            // Mọi người dùng đã đăng nhập đều kế thừa chung kho tri thức tổ chức đã duyệt
-            var ragResponse = secureAiRagEngine.processSecureRagQuery(question, "STAFF", userId, chatHistory, mode);
+            if (userHabitLearningService != null) {
+                userHabitLearningService.recordTopicQuery(userId, question);
+            }
+            Set<String> callerKeys = resolveViewerKeys(session);
+            String habitHint = userHabitLearningService != null ? userHabitLearningService.buildPersonalizationHint(userId) : "";
+            // Mọi người dùng đã đăng nhập đều kế thừa chung kho tri thức tổ chức đã duyệt + ưu tiên trí nhớ cá nhân của chính họ
+            com.pulsedesk.server.ai.SecureAiRagEngine.RagResponse ragResponse;
+            try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(callerKeys, "", habitHint)) {
+                ragResponse = secureAiRagEngine.processSecureRagQuery(question, "STAFF", userId, chatHistory, mode);
+            }
             Map<String, Object> result = new HashMap<>();
             result.put("status", "SUCCESS");
             result.put("answer", ragResponse.answer());
@@ -2226,7 +2244,10 @@ public class PulseDeskApiController {
                 return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Thiếu nội dung để gợi ý."));
             }
 
-            var contextual = secureAiRagEngine.generateContextualSuggestions(
+            Set<String> callerKeys = resolveViewerKeys(session);
+            String habitHint = userHabitLearningService != null ? userHabitLearningService.buildPersonalizationHint(userId) : "";
+            try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(callerKeys, conversationId, habitHint)) {
+                var contextual = secureAiRagEngine.generateContextualSuggestions(
                     conversationId,
                     convTitle,
                     convType,
@@ -2260,6 +2281,7 @@ public class PulseDeskApiController {
                 res.put("queryLogId", contextual.queryLogId() != null ? contextual.queryLogId() : "");
                 return ResponseEntity.ok(res);
             }
+            }
 
             // Mock-safe fallback for unit tests that only stub processSecureRagQuery
             var rag = secureAiRagEngine.processSecureRagQuery(queryText, "STAFF", userId, List.of(), "COPILOT");
@@ -2281,7 +2303,7 @@ public class PulseDeskApiController {
             }
             if (orgKnowledgeService != null && suggestions.size() < 3) {
                 try {
-                    var matchedMems = orgKnowledgeService.searchInheritedMemories(queryText, List.of(), true, 3);
+                    var matchedMems = orgKnowledgeService.searchInheritedMemories(queryText, List.of(), true, 3, callerKeys, conversationId);
                     for (var sm : matchedMems) {
                         if (suggestions.size() >= 3) break;
                         String ans = sm.memory().getVerifiedAnswer() != null ? sm.memory().getVerifiedAnswer().trim() : "";
@@ -2409,9 +2431,17 @@ public class PulseDeskApiController {
                         + ", vai trò: " + session.role().name() + ")\n" + prompt;
             }
 
-            var rag = secureAiRagEngine.processInChatAssistantQuery(
-                    effectivePrompt, conversationTitle, recentLines, "STAFF", userId, history
-            );
+            if (userHabitLearningService != null) {
+                userHabitLearningService.recordTopicQuery(userId, prompt);
+            }
+            Set<String> callerKeys = resolveViewerKeys(session);
+            String habitHint = userHabitLearningService != null ? userHabitLearningService.buildPersonalizationHint(userId) : "";
+            com.pulsedesk.server.ai.SecureAiRagEngine.RagResponse rag;
+            try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(callerKeys, conversationId, habitHint)) {
+                rag = secureAiRagEngine.processInChatAssistantQuery(
+                        effectivePrompt, conversationTitle, recentLines, "STAFF", userId, history
+                );
+            }
             Map<String, Object> result = new HashMap<>();
             result.put("status", "SUCCESS");
             result.put("answer", rag.answer());
@@ -2506,18 +2536,35 @@ public class PulseDeskApiController {
     public ResponseEntity<Map<String, Object>> listOrgKnowledge(
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestParam(defaultValue = "ALL") String status,
-            @RequestParam(defaultValue = "STAFF") String role
+            @RequestParam(defaultValue = "STAFF") String role,
+            @RequestParam(required = false) String scope,
+            @RequestParam(required = false) String conversationId
     ) {
         Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
         if (sessionOpt.isEmpty()) {
             return unauthorizedResponse();
         }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
         if (orgKnowledgeService == null) {
             return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
         }
-        boolean allowInternal = true;
-        String effectiveStatus = status;
-        List<Map<String, Object>> items = orgKnowledgeService.listMemories(effectiveStatus, allowInternal).stream()
+        String normScope = scope == null ? "" : scope.trim().toUpperCase(Locale.ROOT);
+        List<ConsultationMemoryDocument> docs;
+        if (OrgKnowledgeInheritanceService.SCOPE_PERSONAL.equals(normScope)) {
+            docs = orgKnowledgeService.listPersonalMemories(resolveViewerKeys(session), status);
+        } else if (OrgKnowledgeInheritanceService.SCOPE_GROUP.equals(normScope)) {
+            String targetConv = conversationId == null ? "" : conversationId.trim();
+            if (targetConv.isBlank()) {
+                return ResponseEntity.ok(Map.of("status", "SUCCESS", "items", List.of()));
+            }
+            if (!canAccessConversationWithGroupCheck(session, targetConv)) {
+                return forbiddenResponse("Bạn không phải thành viên của nhóm chat này.");
+            }
+            docs = orgKnowledgeService.listGroupMemories(targetConv, status);
+        } else {
+            docs = orgKnowledgeService.listMemories(status, true);
+        }
+        List<Map<String, Object>> items = docs.stream()
                 .map(this::toMemoryMap)
                 .toList();
         return ResponseEntity.ok(Map.of(
@@ -2545,11 +2592,13 @@ public class PulseDeskApiController {
         String answer = String.valueOf(body.getOrDefault("answer", "")).trim();
         String category = String.valueOf(body.getOrDefault("category", "")).trim();
         String department = String.valueOf(body.getOrDefault("department", "")).trim();
-        String scope = String.valueOf(body.getOrDefault("scope", "PUBLIC_CUSTOMER")).trim();
+        String scope = OrgKnowledgeInheritanceService.normalizeScope(
+                String.valueOf(body.getOrDefault("scope", "PUBLIC_CUSTOMER")).trim());
         String contributorId = session.preferredSenderId();
         String contributorName = session.preferredDisplayName();
         String contributorRole = session.role().name();
         String convId = String.valueOf(body.getOrDefault("sourceConversationId", "")).trim();
+        String targetConvId = String.valueOf(body.getOrDefault("targetConversationId", convId)).trim();
         String msgId = String.valueOf(body.getOrDefault("sourceMessageId", "")).trim();
 
         if (answer.isBlank()) {
@@ -2559,9 +2608,25 @@ public class PulseDeskApiController {
             ));
         }
 
-        var saved = orgKnowledgeService.captureManualKnowledge(
+        String ownerUserId = OrgKnowledgeInheritanceService.SCOPE_PERSONAL.equals(scope)
+                ? ApiSessionManager.normalizeAccountKey(contributorId) : null;
+        String resolvedTargetConv = null;
+        if (OrgKnowledgeInheritanceService.SCOPE_GROUP.equals(scope)) {
+            if (targetConvId.isBlank()) {
+                return ResponseEntity.badRequest().body(Map.of(
+                        "status", "FAILED",
+                        "error", "Vui lòng chọn nhóm chat để lưu tri thức riêng cho nhóm."
+                ));
+            }
+            if (!canAccessConversationWithGroupCheck(session, targetConvId)) {
+                return forbiddenResponse("Bạn không phải thành viên của nhóm chat này.");
+            }
+            resolvedTargetConv = targetConvId;
+        }
+        ConsultationMemoryDocument saved = orgKnowledgeService.captureManualKnowledge(
                 question, answer, category, department, scope,
-                contributorId, contributorName, contributorRole, convId, msgId, true
+                contributorId, contributorName, contributorRole, convId, msgId, true, false,
+                ownerUserId, resolvedTargetConv
         );
         return ResponseEntity.ok(Map.of(
                 "status", "SUCCESS",
@@ -2616,6 +2681,11 @@ public class PulseDeskApiController {
         ApiSessionManager.ApiSession session = sessionOpt.get();
         if (orgKnowledgeService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
+        }
+
+        Optional<ConsultationMemoryDocument> existingOpt = orgKnowledgeService.findMemoryById(id);
+        if (existingOpt != null && existingOpt.isPresent() && !canAccessMemory(session, existingOpt.get())) {
+            return forbiddenResponse("Bạn không có quyền chỉnh sửa mục tri thức riêng này.");
         }
 
         String action = String.valueOf(body.getOrDefault("action", "APPROVE")).trim();
@@ -2842,6 +2912,8 @@ public class PulseDeskApiController {
         map.put("contributorRole", m.getContributorRole() != null ? m.getContributorRole() : "");
         map.put("sourceConversationId", m.getSourceConversationId() != null ? m.getSourceConversationId() : "");
         map.put("scope", m.getScope() != null ? m.getScope() : "PUBLIC_CUSTOMER");
+        map.put("ownerUserId", m.getOwnerUserId() != null ? m.getOwnerUserId() : "");
+        map.put("targetConversationId", m.getTargetConversationId() != null ? m.getTargetConversationId() : "");
         map.put("approvalStatus", m.getApprovalStatus() != null ? m.getApprovalStatus() : "PENDING_REVIEW");
         map.put("version", m.getVersion());
         map.put("supersedesMemoryId", m.getSupersedesMemoryId() != null ? m.getSupersedesMemoryId() : "");
@@ -2860,6 +2932,75 @@ public class PulseDeskApiController {
         map.put("reviewedBy", m.getReviewedBy() != null ? m.getReviewedBy() : "");
         map.put("updatedAt", m.getUpdatedAt() != null ? m.getUpdatedAt().toString() : "");
         return map;
+    }
+
+    private boolean canAccessMemory(ApiSessionManager.ApiSession session, ConsultationMemoryDocument mem) {
+        if (mem == null) return false;
+        String scope = OrgKnowledgeInheritanceService.normalizeScope(mem.getScope());
+        if (OrgKnowledgeInheritanceService.SCOPE_PERSONAL.equals(scope)) {
+            String ownerKey = ApiSessionManager.normalizeAccountKey(mem.getOwnerUserId());
+            return !ownerKey.isBlank() && resolveViewerKeys(session).contains(ownerKey);
+        }
+        if (OrgKnowledgeInheritanceService.SCOPE_GROUP.equals(scope)) {
+            String targetConv = mem.getTargetConversationId() != null ? mem.getTargetConversationId().trim() : "";
+            return !targetConv.isBlank() && canAccessConversationWithGroupCheck(session, targetConv);
+        }
+        return true;
+    }
+
+    // ==================== HỒ SƠ THÓI QUEN CÁ NHÂN (RIÊNG TỪNG NGƯỜI DÙNG) ====================
+
+    @GetMapping("/habits/me")
+    public ResponseEntity<Map<String, Object>> getMyHabitProfile(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (userHabitLearningService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
+        }
+        var profile = userHabitLearningService.getOrCreateDefaultProfile(sessionOpt.get().preferredSenderId());
+        Map<String, Object> out = new HashMap<>(userHabitLearningService.toResponseMap(profile));
+        out.put("status", "SUCCESS");
+        return ResponseEntity.ok(out);
+    }
+
+    @PostMapping("/habits/me/toggle")
+    public ResponseEntity<Map<String, Object>> toggleMyHabitLearning(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (userHabitLearningService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
+        }
+        boolean enabled = Boolean.parseBoolean(String.valueOf(body.getOrDefault("enabled", "true")));
+        var profile = userHabitLearningService.setLearningEnabled(sessionOpt.get().preferredSenderId(), enabled);
+        Map<String, Object> out = new HashMap<>(userHabitLearningService.toResponseMap(profile));
+        out.put("status", "SUCCESS");
+        return ResponseEntity.ok(out);
+    }
+
+    @PostMapping("/habits/me/remove")
+    public ResponseEntity<Map<String, Object>> removeMyHabitItem(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (userHabitLearningService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
+        }
+        String type = String.valueOf(body.getOrDefault("type", "")).trim();
+        String value = String.valueOf(body.getOrDefault("value", "")).trim();
+        var profile = userHabitLearningService.removeHabitItem(sessionOpt.get().preferredSenderId(), type, value);
+        Map<String, Object> out = new HashMap<>(userHabitLearningService.toResponseMap(profile));
+        out.put("status", "SUCCESS");
+        return ResponseEntity.ok(out);
     }
 
     private static List<Map<String, String>> extractHistoryList(Object raw) {

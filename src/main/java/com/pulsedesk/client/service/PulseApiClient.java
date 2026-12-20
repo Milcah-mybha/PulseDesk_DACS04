@@ -1401,9 +1401,21 @@ public class PulseApiClient {
     }
 
     public List<OrgMemoryDto> fetchOrgMemories(String status, String role) {
+        return fetchScopedMemories(status, role, "ORG", "");
+    }
+
+    public List<OrgMemoryDto> fetchScopedMemories(String status, String role, String scope, String conversationId) {
         List<OrgMemoryDto> list = new ArrayList<>();
         try {
-            HttpResponse<String> resp = http.send(req("/org-knowledge?status=" + enc(status) + "&role=" + enc(role), 6).GET().build(),
+            StringBuilder q = new StringBuilder("/org-knowledge?status=").append(enc(status))
+                    .append("&role=").append(enc(role));
+            if (scope != null && !scope.isBlank()) {
+                q.append("&scope=").append(enc(scope.trim().toUpperCase(Locale.ROOT)));
+            }
+            if (conversationId != null && !conversationId.isBlank()) {
+                q.append("&conversationId=").append(enc(conversationId.trim()));
+            }
+            HttpResponse<String> resp = http.send(req(q.toString(), 6).GET().build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (resp.statusCode() != 200) return list;
             JSONArray arr = parseJsonObj(resp.body()).optJSONArray("items");
@@ -1419,6 +1431,17 @@ public class PulseApiClient {
     }
 
     public ActionResponse captureOrgMemory(String question, String answer, String category, String scope, UserSession user) {
+        return captureScopedMemory(question, answer, category, scope, "", user);
+    }
+
+    public ActionResponse captureScopedMemory(
+            String question,
+            String answer,
+            String category,
+            String scope,
+            String targetConversationId,
+            UserSession user
+    ) {
         try {
             JSONObject body = new JSONObject()
                     .put("question", question)
@@ -1429,6 +1452,10 @@ public class PulseApiClient {
                     .put("contributorId", user.serverUserId())
                     .put("contributorName", user.bestDisplayName())
                     .put("contributorRole", user.role());
+            if (targetConversationId != null && !targetConversationId.isBlank()) {
+                body.put("targetConversationId", targetConversationId.trim());
+                body.put("sourceConversationId", targetConversationId.trim());
+            }
             HttpResponse<String> resp = http.send(req("/org-knowledge/capture", 8)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
@@ -1439,6 +1466,74 @@ public class PulseApiClient {
         } catch (Exception ex) {
             return new ActionResponse(false, "ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
         }
+    }
+
+    public UserHabitProfileDto fetchMyHabits() {
+        try {
+            HttpResponse<String> resp = http.send(req("/habits/me", 6).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return null;
+            return parseHabitProfile(parseJsonObj(resp.body()));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public UserHabitProfileDto toggleMyHabits(boolean enabled) {
+        try {
+            JSONObject body = new JSONObject().put("enabled", enabled);
+            HttpResponse<String> resp = http.send(req("/habits/me/toggle", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return null;
+            return parseHabitProfile(parseJsonObj(resp.body()));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public UserHabitProfileDto removeMyHabitItem(String type, String value) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("type", type == null ? "" : type)
+                    .put("value", value == null ? "" : value);
+            HttpResponse<String> resp = http.send(req("/habits/me/remove", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return null;
+            return parseHabitProfile(parseJsonObj(resp.body()));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static UserHabitProfileDto parseHabitProfile(JSONObject o) {
+        List<UserHabitProfileDto.HabitEntry> topics = parseHabitEntries(o.optJSONArray("topTopics"));
+        List<UserHabitProfileDto.HabitEntry> phrases = parseHabitEntries(o.optJSONArray("topPhrases"));
+        return new UserHabitProfileDto(
+                o.optString("userId", ""),
+                o.optBoolean("learningEnabled", true),
+                o.optString("preferredSalutation", ""),
+                o.optInt("messageCount", 0),
+                o.optInt("peakHour", -1),
+                topics,
+                phrases,
+                o.optString("updatedAt", "")
+        );
+    }
+
+    private static List<UserHabitProfileDto.HabitEntry> parseHabitEntries(JSONArray arr) {
+        List<UserHabitProfileDto.HabitEntry> list = new ArrayList<>();
+        if (arr == null) return list;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) {
+                list.add(new UserHabitProfileDto.HabitEntry(o.optString("label", ""), o.optInt("count", 0)));
+            }
+        }
+        return list;
     }
 
     public ActionResponse reviewOrgMemory(String id, String action, UserSession reviewer) {

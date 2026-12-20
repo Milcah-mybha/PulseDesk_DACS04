@@ -39,11 +39,11 @@ public class ConsultationMemoryRepository {
                 INSERT INTO consultation_memories (
                     id, canonical_question, verified_answer, category, department, tags_json,
                     contributor_id, contributor_name, contributor_role, source_conversation_id,
-                    source_message_id, scope, approval_status, version, supersedes_memory_id,
-                    conflict_with_memory_id, conflict_similarity, embedding_json, reuse_count,
-                    helpful_count, unhelpful_count, pii_redacted, reviewed_by, reviewed_at,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_message_id, scope, owner_user_id, target_conversation_id, approval_status,
+                    version, supersedes_memory_id, conflict_with_memory_id, conflict_similarity,
+                    embedding_json, reuse_count, helpful_count, unhelpful_count, pii_redacted,
+                    reviewed_by, reviewed_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     canonical_question = excluded.canonical_question,
                     verified_answer = excluded.verified_answer,
@@ -51,6 +51,8 @@ public class ConsultationMemoryRepository {
                     department = excluded.department,
                     tags_json = excluded.tags_json,
                     scope = excluded.scope,
+                    owner_user_id = excluded.owner_user_id,
+                    target_conversation_id = excluded.target_conversation_id,
                     approval_status = excluded.approval_status,
                     version = excluded.version,
                     supersedes_memory_id = excluded.supersedes_memory_id,
@@ -78,21 +80,23 @@ public class ConsultationMemoryRepository {
                 ps.setString(10, doc.getSourceConversationId());
                 ps.setString(11, doc.getSourceMessageId());
                 ps.setString(12, doc.getScope());
-                ps.setString(13, doc.getApprovalStatus());
-                ps.setInt(14, doc.getVersion());
-                ps.setString(15, doc.getSupersedesMemoryId());
-                ps.setString(16, doc.getConflictWithMemoryId());
-                ps.setDouble(17, doc.getConflictSimilarity());
-                ps.setString(18, toJson(doc.getEmbeddingVector()));
-                ps.setInt(19, doc.getReuseCount());
-                ps.setInt(20, doc.getHelpfulCount());
-                ps.setInt(21, doc.getUnhelpfulCount());
-                ps.setInt(22, doc.isPiiRedacted() ? 1 : 0);
-                ps.setString(23, doc.getReviewedBy());
-                if (doc.getReviewedAt() == null) ps.setNull(24, Types.BIGINT);
-                else ps.setLong(24, doc.getReviewedAt().toEpochMilli());
-                ps.setLong(25, doc.getCreatedAt().toEpochMilli());
-                ps.setLong(26, doc.getUpdatedAt().toEpochMilli());
+                ps.setString(13, doc.getOwnerUserId());
+                ps.setString(14, doc.getTargetConversationId());
+                ps.setString(15, doc.getApprovalStatus());
+                ps.setInt(16, doc.getVersion());
+                ps.setString(17, doc.getSupersedesMemoryId());
+                ps.setString(18, doc.getConflictWithMemoryId());
+                ps.setDouble(19, doc.getConflictSimilarity());
+                ps.setString(20, toJson(doc.getEmbeddingVector()));
+                ps.setInt(21, doc.getReuseCount());
+                ps.setInt(22, doc.getHelpfulCount());
+                ps.setInt(23, doc.getUnhelpfulCount());
+                ps.setInt(24, doc.isPiiRedacted() ? 1 : 0);
+                ps.setString(25, doc.getReviewedBy());
+                if (doc.getReviewedAt() == null) ps.setNull(26, Types.BIGINT);
+                else ps.setLong(26, doc.getReviewedAt().toEpochMilli());
+                ps.setLong(27, doc.getCreatedAt().toEpochMilli());
+                ps.setLong(28, doc.getUpdatedAt().toEpochMilli());
                 ps.executeUpdate();
             }
             return doc;
@@ -175,6 +179,8 @@ public class ConsultationMemoryRepository {
         d.setSourceConversationId(rs.getString("source_conversation_id"));
         d.setSourceMessageId(rs.getString("source_message_id"));
         d.setScope(rs.getString("scope"));
+        d.setOwnerUserId(rs.getString("owner_user_id"));
+        d.setTargetConversationId(rs.getString("target_conversation_id"));
         d.setApprovalStatus(rs.getString("approval_status"));
         d.setVersion(rs.getInt("version"));
         d.setSupersedesMemoryId(rs.getString("supersedes_memory_id"));

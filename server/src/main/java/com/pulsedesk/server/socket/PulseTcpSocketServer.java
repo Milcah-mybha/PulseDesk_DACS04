@@ -90,6 +90,13 @@ public class PulseTcpSocketServer {
         this.moderationReviewRepository = moderationReviewRepository;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.pulsedesk.server.ai.UserHabitLearningService userHabitLearningService;
+
+    public void setUserHabitLearningService(com.pulsedesk.server.ai.UserHabitLearningService userHabitLearningService) {
+        this.userHabitLearningService = userHabitLearningService;
+    }
+
     public void setConversationRepository(com.pulsedesk.server.repository.ConversationRepository conversationRepository) {
         this.conversationRepository = conversationRepository;
     }
@@ -383,9 +390,13 @@ public class PulseTcpSocketServer {
                         + (isGroup ? "nhóm \"" + title + "\"" : "đoạn chat \"" + title + "\"")
                         + " (tất cả thành viên đều thấy câu trả lời này). Yêu cầu: " + prompt;
 
-                var rag = secureAiRagEngine.processInChatAssistantQuery(
-                        sharedPrompt, title, recentLines, "STAFF", askerId, List.of()
-                );
+                com.pulsedesk.server.ai.SecureAiRagEngine.RagResponse rag;
+                // Công khai trong nhóm: CHỈ dùng tri thức của đúng nhóm + tổ chức, KHÔNG lộ trí nhớ cá nhân của người gọi
+                try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(Set.of(), conversationId, "")) {
+                    rag = secureAiRagEngine.processInChatAssistantQuery(
+                            sharedPrompt, title, recentLines, "STAFF", askerId, List.of()
+                    );
+                }
                 if (rag == null || rag.answer() == null || rag.answer().isBlank()) {
                     return;
                 }
@@ -1058,7 +1069,32 @@ public class PulseTcpSocketServer {
             String question = root.path("question").asText("").trim();
             String convId = root.path("conversationId").asText("conv_1");
 
-            var ragResult = secureAiRagEngine.processSecureRagQuery(question, authenticatedRole, authenticatedUserId);
+            Set<String> callerKeys = new LinkedHashSet<>(ApiSessionManager.candidateAccountKeys(
+                    authenticatedEmail, boundUserKey, authenticatedUserId));
+            String verifiedConvId = convId;
+            if ((convId.startsWith("grp_") || convId.startsWith("group_")) && conversationRepository != null) {
+                verifiedConvId = "";
+                try {
+                    var convOpt = conversationRepository.findById(convId);
+                    if (convOpt != null && convOpt.isPresent()) {
+                        List<String> members = convOpt.get().getMemberIds();
+                        if (members != null && members.stream()
+                                .map(ApiSessionManager::normalizeAccountKey)
+                                .anyMatch(callerKeys::contains)) {
+                            verifiedConvId = convId;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            String habitHint = userHabitLearningService != null ? userHabitLearningService.buildPersonalizationHint(authenticatedEmail) : "";
+            if (userHabitLearningService != null) {
+                userHabitLearningService.recordTopicQuery(authenticatedEmail, question);
+            }
+            com.pulsedesk.server.ai.SecureAiRagEngine.RagResponse ragResult;
+            try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(callerKeys, verifiedConvId, habitHint)) {
+                ragResult = secureAiRagEngine.processSecureRagQuery(question, authenticatedRole, authenticatedUserId);
+            }
 
             Map<String, Object> aiPacket = new HashMap<>();
             aiPacket.put("type", "AI_RESPONSE");
@@ -1380,6 +1416,9 @@ public class PulseTcpSocketServer {
                 return;
             }
             broadcastLockChanges(lockCheck.changedLocks());
+            if (userHabitLearningService != null && !text.isBlank()) {
+                userHabitLearningService.recordMessageAsync(senderId, text);
+            }
 
             SenderType senderType = isCustomerSender
                     ? SenderType.CUSTOMER
