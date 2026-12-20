@@ -62,9 +62,54 @@ def resolveJpackageExecutable = {
     return launcher.metadata.installationPath.file("bin/${binName}").asFile.absolutePath
 }
 
+def readDotEnvValue = { String key ->
+    def envFile = rootProject.file('.env')
+    if (!envFile.isFile()) return ''
+    def found = ''
+    envFile.eachLine('UTF-8') { line ->
+        def s = line.trim()
+        if (!s.isEmpty() && !s.startsWith('#') && s.contains('=')) {
+            def idx = s.indexOf('=')
+            if (s.substring(0, idx).trim() == key) {
+                found = s.substring(idx + 1).trim()
+            }
+        }
+    }
+    return (found.startsWith('<') && found.endsWith('>')) ? '' : found
+}
+
+def resolvePackagedSetting = { String propName, String envName, String dotEnvKey, String fallback ->
+    def propVal = findProperty(propName)
+    if (propVal != null && !propVal.toString().trim().isEmpty()) {
+        return propVal.toString().trim()
+    }
+    if (envName != null) {
+        def envVal = System.getenv(envName)
+        if (envVal != null && !envVal.trim().isEmpty()) {
+            return envVal.trim()
+        }
+    }
+    if (dotEnvKey != null) {
+        def dotVal = readDotEnvValue(dotEnvKey)
+        if (!dotVal.isEmpty()) {
+            return dotVal
+        }
+    }
+    return fallback
+}
+
 def commonJpackageArgs = { String type, String iconPath ->
     def mainJarFile = tasks.named('jar').get().archiveFile.get().asFile.name
-    return [
+    def packagedHost = resolvePackagedSetting('pulsedeskServerHost', 'PULSEDESK_DEFAULT_SERVER_HOST', 'RMI_HOSTNAME', '')
+    def packagedHttpPort = resolvePackagedSetting('pulsedeskHttpPort', 'PULSEDESK_HTTP_PORT', 'SERVER_PORT', '8080')
+    def packagedTcpPort = resolvePackagedSetting('pulsedeskTcpPort', 'PULSEDESK_TCP_PORT', 'TCP_SERVER_PORT', '8888')
+    def packagedUdpPort = resolvePackagedSetting('pulsedeskUdpPort', 'PULSEDESK_UDP_PORT', 'UDP_SERVER_PORT', '8889')
+    def packagedFilePort = resolvePackagedSetting('pulsedeskFilePort', 'PULSEDESK_FILE_PORT', 'FILE_SERVER_PORT', '8890')
+    def packagedRmiPort = resolvePackagedSetting('pulsedeskRmiPort', 'PULSEDESK_RMI_PORT', 'RMI_SERVER_PORT', '1099')
+    def packagedMulticastPort = resolvePackagedSetting('pulsedeskMulticastPort', 'PULSEDESK_MULTICAST_PORT', 'MULTICAST_PORT', '8892')
+    def packagedMulticastSecret = resolvePackagedSetting('pulsedeskMulticastSecret', 'PULSEDESK_MULTICAST_SECRET', 'PULSEDESK_MULTICAST_SECRET', '')
+
+    def args = [
         '--type', type,
         '--name', 'PulseDesk',
         '--app-version', project.version.toString(),
@@ -79,8 +124,24 @@ def commonJpackageArgs = { String type, String iconPath ->
         '--java-options', '-Dfile.encoding=UTF-8',
         '--java-options', '-Dprism.lcdtext=false',
         '--java-options', '-Dpulsedesk.packaged=true',
-        '--java-options', '-Dpulsedesk.clientOnly=true'
+        '--java-options', '-Dpulsedesk.clientOnly=true',
+        '--java-options', "-Dpulsedesk.default.http.port=${packagedHttpPort}",
+        '--java-options', "-Dpulsedesk.default.tcp.port=${packagedTcpPort}",
+        '--java-options', "-Dpulsedesk.default.udp.port=${packagedUdpPort}",
+        '--java-options', "-Dpulsedesk.default.file.port=${packagedFilePort}",
+        '--java-options', "-Dpulsedesk.default.rmi.port=${packagedRmiPort}",
+        '--java-options', "-Dpulsedesk.multicast.port=${packagedMulticastPort}"
     ]
+    if (!packagedHost.isEmpty()) {
+        logger.lifecycle("PulseDesk Client packaging (${type}) -> Default LAN Server: ${packagedHost}:${packagedHttpPort} (TCP ${packagedTcpPort}, RMI ${packagedRmiPort})")
+        args.addAll(['--java-options', "-Dpulsedesk.default.server.host=${packagedHost}"])
+    } else {
+        logger.lifecycle("PulseDesk Client packaging (${type}) -> Auto-discover LAN server (UDP 8891)")
+    }
+    if (!packagedMulticastSecret.isEmpty() && !packagedMulticastSecret.contains(' ')) {
+        args.addAll(['--java-options', "-Dpulsedesk.multicast.secret=${packagedMulticastSecret}"])
+    }
+    return args
 }
 
 tasks.register('packageAppImage', Exec) {
@@ -107,6 +168,7 @@ tasks.register('packageRpm', Exec) {
         if (rpmCheck.waitFor() != 0) {
             throw new GradleException('Chua cai rpmbuild! Hay chay: sudo dnf install -y rpm-build')
         }
+        delete fileTree(packageDistDir.get().asFile) { include '*.rpm' }
         mkdir packageDistDir.get().asFile
         commandLine([resolveJpackageExecutable()]
             + commonJpackageArgs('rpm', 'src/main/resources/assets/logo.png')
@@ -127,6 +189,7 @@ tasks.register('packageExe', Exec) {
         if (!isWindowsHost) {
             throw new GradleException('jpackage khong ho tro cross-compile .exe tu Linux. Hay copy du an sang may Windows va chay package-windows.bat.')
         }
+        delete fileTree(packageDistDir.get().asFile) { include '*.exe' }
         mkdir packageDistDir.get().asFile
         commandLine([resolveJpackageExecutable()]
             + commonJpackageArgs('exe', 'src/main/resources/assets/logo.ico')

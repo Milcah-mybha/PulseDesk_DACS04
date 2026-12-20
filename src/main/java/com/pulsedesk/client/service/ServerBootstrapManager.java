@@ -86,22 +86,24 @@ public class ServerBootstrapManager {
         try {
             ServerEndpoint initial = ServerEndpointConfig.getCurrent();
 
-            // 1. Có sẵn IP máy chủ từ xa
-            if (!ServerEndpointConfig.isLocalHost()) {
+            // 1. Có sẵn IP máy chủ (từ cấu hình đóng gói mặc định / cấu hình đã lưu / env / file)
+            if (!ServerEndpointConfig.isLocalHost() || initial.source() != EndpointSource.LOCAL_EMBEDDED) {
                 if (tryProbe(2)) return;
-                if (initial.source() == EndpointSource.SAVED_SETTING) {
-                    ServerEndpoint discovered = ServerEndpointConfig.discoverLanServer(ServerEndpointConfig.DEFAULT_DISCOVERY_PORT, 1200L);
+                if (initial.source() == EndpointSource.SAVED_SETTING || initial.source() == EndpointSource.BUNDLED_DEFAULT) {
+                    ServerEndpoint discovered = ServerEndpointConfig.discoverLanServer(ServerEndpointConfig.DEFAULT_DISCOVERY_PORT, 1500L);
                     if (discovered != null) {
+                        boolean persistDiscovered = initial.source() == EndpointSource.SAVED_SETTING;
                         ServerEndpointConfig.applyEndpoint(discovered.host(), discovered.httpPort(), discovered.tcpPort(),
-                                discovered.udpPort(), discovered.filePort(), discovered.serverName(), EndpointSource.LAN_DISCOVERY, true);
+                                discovered.udpPort(), discovered.filePort(), discovered.rmiPort(), discovered.serverName(), EndpointSource.LAN_DISCOVERY, persistDiscovered);
                         if (tryProbe(2)) return;
                     }
                 }
                 if (!shuttingDown) {
                     ServerEndpoint ep = ServerEndpointConfig.getCurrent();
                     publish(new HealthStatusDto(false, false, "", false, "", ep.httpPort(), ep.tcpPort(), ep.udpPort(), ep.filePort(),
+                            false, ep.rmiPort(), false,
                             "Không kết nối được " + ep.host() + ":" + ep.httpPort(),
-                            "Kiểm tra máy chủ đã bật, tường lửa mở cổng 8080/8888/8889/8890 hoặc bấm Tự tìm LAN."));
+                            "Kiểm tra máy chủ đang bật cùng mạng LAN, tường lửa cổng 8080/8888/8889/8890 hoặc bấm Tự tìm LAN."));
                 }
                 return;
             }

@@ -938,15 +938,17 @@ public class SettingsView extends BorderPane {
                     setFeedback(feedbackLabel, res.summaryText(), !res.serverUp());
                 })));
 
-        Button resetBtn = new Button("Khôi phục mặc định (127.0.0.1)");
+        ServerEndpoint defEp = ServerEndpointConfig.defaultEndpoint();
+        Button resetBtn = new Button("Khôi phục mặc định (" + defEp.host() + ")");
         resetBtn.getStyleClass().add("btn-ghost");
         resetBtn.setOnAction(e -> {
-            hostField.setText("127.0.0.1");
-            httpPortField.setText("8080");
-            tcpPortField.setText("8888");
-            udpPortField.setText("8889");
-            filePortField.setText("8890");
-            rmiPortField.setText("1099");
+            ServerEndpoint targetDef = ServerEndpointConfig.defaultEndpoint();
+            hostField.setText(targetDef.host());
+            httpPortField.setText(String.valueOf(targetDef.httpPort()));
+            tcpPortField.setText(String.valueOf(targetDef.tcpPort()));
+            udpPortField.setText(String.valueOf(targetDef.udpPort()));
+            filePortField.setText(String.valueOf(targetDef.filePort()));
+            rmiPortField.setText(String.valueOf(targetDef.rmiPort()));
             applyAndReconnect();
         });
 
@@ -1200,6 +1202,7 @@ public class SettingsView extends BorderPane {
         return switch (src) {
             case ENV_OR_FILE -> "Biến môi trường / Tệp cấu hình";
             case SAVED_SETTING -> "Đã lưu cục bộ";
+            case BUNDLED_DEFAULT -> "Mặc định theo bộ cài LAN";
             case LAN_DISCOVERY -> "Tự tìm qua LAN";
             case MANUAL_UI -> "Nhập thủ công";
             case LOCAL_EMBEDDED -> "Máy chủ nội bộ";

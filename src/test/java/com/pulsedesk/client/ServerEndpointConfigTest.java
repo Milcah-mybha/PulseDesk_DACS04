@@ -2,12 +2,15 @@ package com.pulsedesk.client;
 
 import com.pulsedesk.client.model.EndpointSource;
 import com.pulsedesk.client.model.ServerEndpoint;
+import com.pulsedesk.client.service.LocalClientConfig;
 import com.pulsedesk.client.service.ServerEndpointConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -80,6 +83,38 @@ class ServerEndpointConfigTest {
             assertEquals("Loopback-Server", found.serverName());
         } finally {
             running.set(false);
+        }
+    }
+
+    @Test
+    void usesBundledDefaultHostUnlessOverridden(@TempDir Path tempDir) {
+        LocalClientConfig origCfg = ServerEndpointConfig.getLocalConfig();
+        try {
+            ServerEndpointConfig.setLocalConfig(new LocalClientConfig(tempDir.resolve("empty.properties").toFile()));
+            System.setProperty("pulsedesk.default.server.host", "192.168.2.121");
+            System.setProperty("pulsedesk.default.http.port", "8080");
+            System.setProperty("pulsedesk.default.rmi.port", "1099");
+
+            ServerEndpointConfig.initialize(true);
+            ServerEndpoint ep = ServerEndpointConfig.getCurrent();
+            assertEquals("192.168.2.121", ep.host());
+            assertEquals(8080, ep.httpPort());
+            assertEquals(1099, ep.rmiPort());
+            assertEquals(EndpointSource.BUNDLED_DEFAULT, ep.source());
+            assertEquals("192.168.2.121", ServerEndpointConfig.defaultEndpoint().host());
+
+            // Explicit override must win over bundled default
+            System.setProperty("pulsedesk.server.host", "10.20.30.40");
+            ServerEndpointConfig.initialize(true);
+            assertEquals("10.20.30.40", ServerEndpointConfig.getCurrent().host());
+            assertEquals(EndpointSource.ENV_OR_FILE, ServerEndpointConfig.getCurrent().source());
+        } finally {
+            System.clearProperty("pulsedesk.server.host");
+            System.clearProperty("pulsedesk.default.server.host");
+            System.clearProperty("pulsedesk.default.http.port");
+            System.clearProperty("pulsedesk.default.rmi.port");
+            ServerEndpointConfig.setLocalConfig(origCfg);
+            ServerEndpointConfig.initialize(true);
         }
     }
 }
