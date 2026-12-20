@@ -85,12 +85,15 @@ public class InvoiceWorkflowDialog {
         root.setCenter(body);
 
         statusMsg.setWrapText(true);
-        statusMsg.setStyle("-fx-font-weight: bold; -fx-text-fill: #1D4ED8;");
+        statusMsg.setStyle("-fx-font-weight: bold;");
+        statusMsg.getStyleClass().add("lg-text-accent");
         root.setBottom(statusMsg);
 
-        Scene scene = new Scene(root, 880, 560);
+        StackPane wrapped = UiKit.wrapAmbientBackdrop(root);
+        Scene scene = new Scene(wrapped, 880, 560);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) scene.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(scene);
         dialog.setScene(scene);
 
         loadRequests();
@@ -226,7 +229,7 @@ public class InvoiceWorkflowDialog {
         for (InvoiceRequestDto item : items) {
             VBox row = new VBox(5);
             row.setPadding(new Insets(10));
-            row.setStyle("-fx-background-color: #F8FAFC; -fx-background-radius: 10; -fx-border-color: #E2E8F0; -fx-border-radius: 10;");
+            row.getStyleClass().add("lg-subcard");
 
             HBox top = new HBox(8);
             top.setAlignment(Pos.CENTER_LEFT);
@@ -255,7 +258,8 @@ public class InvoiceWorkflowDialog {
 
             if (!item.pdfFileName().isBlank()) {
                 Label fileLbl = new Label("Tệp đã gửi vào chat: " + item.pdfFileName());
-                fileLbl.setStyle("-fx-text-fill: #059669; -fx-font-size: 11.5px; -fx-font-weight: bold;");
+                fileLbl.setStyle("-fx-font-size: 0.885em; -fx-font-weight: bold;");
+                fileLbl.getStyleClass().add("lg-text-success");
                 row.getChildren().add(fileLbl);
             }
 

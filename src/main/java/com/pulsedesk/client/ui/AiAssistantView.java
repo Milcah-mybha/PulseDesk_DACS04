@@ -94,7 +94,7 @@ public class AiAssistantView extends BorderPane {
     private Button quickChip(String text) {
         Button b = new Button(text);
         b.getStyleClass().add("btn-ghost");
-        b.setStyle("-fx-font-size: 11.5px; -fx-padding: 5 10;");
+        b.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 10;");
         b.setOnAction(e -> {
             input.setText(text);
             submitQuestion();
@@ -131,25 +131,25 @@ public class AiAssistantView extends BorderPane {
     private void addUserBubble(String text) {
         Label lbl = new Label(text);
         lbl.setWrapText(true);
-        lbl.setStyle("-fx-text-fill: #FFFFFF;");
         VBox box = new VBox(lbl);
         box.getStyleClass().add("bubble-self");
         box.setMaxWidth(540);
         HBox row = new HBox(box);
         row.setAlignment(Pos.CENTER_RIGHT);
         feed.getChildren().add(row);
+        UiKit.animateViewEnter(row);
     }
 
     private void addBotBubble(AiAnswerDto ans, String originalQuestion) {
         VBox card = new VBox(8);
-        card.getStyleClass().add("card");
+        card.getStyleClass().add("bubble-ai");
         card.setPadding(new Insets(12, 14, 12, 14));
         card.setMaxWidth(640);
 
         Label body = new Label(ans.answer() == null || ans.answer().isBlank() ? "Chưa có câu trả lời phù hợp." : ans.answer());
         body.setWrapText(true);
         body.setMinHeight(Region.USE_PREF_SIZE);
-        body.setStyle("-fx-text-fill: #0F172A;");
+        body.getStyleClass().add("lg-text-primary");
         card.getChildren().add(body);
 
         if (ans.confidence() > 0) {
@@ -162,9 +162,10 @@ public class AiAssistantView extends BorderPane {
         if (ans.citations() != null && !ans.citations().isEmpty()) {
             VBox citBox = new VBox(3);
             citBox.setPadding(new Insets(6, 10, 6, 10));
-            citBox.setStyle("-fx-background-color: #F8FAFC; -fx-background-radius: 8;");
+            citBox.getStyleClass().add("lg-subcard");
             Label ctTitle = new Label("Nguồn tham khảo:");
-            ctTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 11px; -fx-text-fill: #475569;");
+            ctTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 0.846em;");
+            ctTitle.getStyleClass().add("lg-text-secondary");
             citBox.getChildren().add(ctTitle);
             for (AiAnswerDto.Citation c : ans.citations()) {
                 Label cLbl = new Label("• " + c.title() + " (" + c.section() + ")");
@@ -184,7 +185,8 @@ public class AiAssistantView extends BorderPane {
             handoffBox.getStyleClass().add("banner-warning");
             Label hint = new Label("Độ tin cậy thấp hoặc cần hỗ trợ chuyên sâu từ nhân viên CSKH.");
             hint.setWrapText(true);
-            hint.setStyle("-fx-font-weight: bold; -fx-text-fill: #92400E; -fx-font-size: 12px;");
+            hint.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
+            hint.getStyleClass().add("lg-text-warning");
             Button handoffBtn = new Button("Gặp nhân viên tư vấn ngay");
             handoffBtn.getStyleClass().add("btn-primary");
             handoffBtn.setOnAction(e -> onHandoffToSupport.accept(
@@ -222,6 +224,7 @@ public class AiAssistantView extends BorderPane {
         HBox row = new HBox(card);
         row.setAlignment(Pos.CENTER_LEFT);
         feed.getChildren().add(row);
+        UiKit.animateViewEnter(row);
         Platform.runLater(() -> scroll.setVvalue(1.0));
     }
 

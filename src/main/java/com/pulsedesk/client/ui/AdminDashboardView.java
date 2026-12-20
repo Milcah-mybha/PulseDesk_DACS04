@@ -130,36 +130,39 @@ public class AdminDashboardView extends BorderPane {
         header.getChildren().addAll(titles, spacer, refreshBtn);
 
         HBox kpis = new HBox(10,
-                kpiCard("Nhân viên đang trực", kpiOnDuty, "#059669"),
-                kpiCard("Hội thoại chờ / đang xử lý", kpiTickets, "#2563EB"),
-                kpiCard("Hóa đơn chờ duyệt", kpiPendingInv, "#D97706"),
-                kpiCard("Tổng tài khoản", kpiUsers, "#0F172A")
+                kpiCard("Nhân viên đang trực", kpiOnDuty, "lg-text-success"),
+                kpiCard("Hội thoại chờ / đang xử lý", kpiTickets, "lg-text-accent"),
+                kpiCard("Hóa đơn chờ duyệt", kpiPendingInv, "lg-text-warning"),
+                kpiCard("Tổng tài khoản", kpiUsers, "lg-text-primary")
         );
         kpis.setPadding(new Insets(12, 18, 6, 18));
 
         feedbackLabel.setWrapText(true);
         feedbackLabel.setPadding(new Insets(0, 18, 4, 18));
-        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 12px; -fx-text-fill: #1D4ED8;");
+        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
+        feedbackLabel.getStyleClass().add("lg-text-accent");
         feedbackLabel.setVisible(false);
         feedbackLabel.setManaged(false);
 
         return new VBox(header, kpis, feedbackLabel);
     }
 
-    private VBox kpiCard(String label, Label value, String colorHex) {
+    private VBox kpiCard(String label, Label value, String colorClass) {
         VBox card = new VBox(3);
         card.getStyleClass().add("kpi-card");
         HBox.setHgrow(card, Priority.ALWAYS);
         Label lbl = new Label(label);
         lbl.getStyleClass().add("kpi-label");
-        value.getStyleClass().add("kpi-value");
-        value.setStyle("-fx-text-fill: " + colorHex + ";");
+        value.getStyleClass().addAll("kpi-value", colorClass);
         card.getChildren().addAll(lbl, value);
         return card;
     }
 
     private void buildTabs() {
         tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabPane.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> {
+            if (n != null && n.getContent() != null) UiKit.animateViewEnter(n.getContent());
+        });
 
         // Tab 1: Giám sát ca trực & Hàng đợi
         VBox monitorContent = new VBox(14);
@@ -463,7 +466,7 @@ public class AdminDashboardView extends BorderPane {
             HBox top = new HBox(8);
             top.setAlignment(Pos.CENTER_LEFT);
             Label code = new Label((item.orderCode().isBlank() ? item.id() : item.orderCode()) + " — " + item.buyerName());
-            code.setStyle("-fx-font-weight: bold; -fx-font-size: 13.5px;");
+            code.setStyle("-fx-font-weight: bold; -fx-font-size: 1.038em;");
             Region sp = new Region();
             HBox.setHgrow(sp, Priority.ALWAYS);
             String st = item.status() == null ? "" : item.status().toUpperCase();
@@ -542,7 +545,8 @@ public class AdminDashboardView extends BorderPane {
             }
             if ("REJECTED".equals(st) && !item.rejectReason().isBlank()) {
                 Label r = new Label("Lý do từ chối: " + item.rejectReason());
-                r.setStyle("-fx-text-fill: #B91C1C; -fx-font-size: 11.5px;");
+                r.setStyle("-fx-font-size: 0.885em;");
+                r.getStyleClass().add("lg-text-danger");
                 card.getChildren().add(r);
             }
             card.getChildren().add(actions);
@@ -679,19 +683,23 @@ public class AdminDashboardView extends BorderPane {
                 Platform.runLater(() -> {
                     save.setDisable(false);
                     if (res.success() && res.session() != null) {
-                        status.setStyle("-fx-text-fill: #059669; -fx-font-weight: bold;");
+                        status.getStyleClass().removeAll(List.of("lg-text-danger", "lg-text-success"));
+                        status.getStyleClass().add("lg-text-success");
+                        status.setStyle("-fx-font-weight: bold;");
                         String handle = res.session().displayHandle().isEmpty() ? "" : " (" + res.session().displayHandle() + ")";
                         status.setText("Đã tạo thành công tài khoản " + res.session().email() + handle + " [" + res.session().role() + "]!");
                         reloadUsersOnly();
                     } else {
-                        status.setStyle("-fx-text-fill: #B91C1C; -fx-font-weight: bold;");
+                        status.getStyleClass().removeAll(List.of("lg-text-danger", "lg-text-success"));
+                        status.getStyleClass().add("lg-text-danger");
+                        status.setStyle("-fx-font-weight: bold;");
                         status.setText(res.errorMessage());
                     }
                 });
             }, "pulsedesk-admin-create").start();
         });
 
-        VBox root = new VBox(8,
+        VBox card = new VBox(8,
                 new Label("Họ và tên"), nameF,
                 new Label("Username (tùy chọn)"), usernameF,
                 new Label("Email"), emailF,
@@ -700,10 +708,13 @@ public class AdminDashboardView extends BorderPane {
                 new Label("Vai trò"), roleBox,
                 save, status
         );
-        root.setPadding(new Insets(16));
-        Scene sc = new Scene(root, 400, 500);
+        card.getStyleClass().add("dialog-card");
+        card.setPadding(new Insets(16));
+        StackPane wrapped = UiKit.wrapAmbientBackdrop(new VBox(card) {{ setPadding(new Insets(12)); }});
+        Scene sc = new Scene(wrapped, 420, 520);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
     }
@@ -711,7 +722,9 @@ public class AdminDashboardView extends BorderPane {
     private void showFeedback(String message, boolean isError) {
         if (message == null || message.isBlank()) return;
         feedbackLabel.setText(message);
-        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 12px; -fx-text-fill: " + (isError ? "#B91C1C" : "#059669") + ";");
+        feedbackLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
+        feedbackLabel.getStyleClass().removeAll(List.of("lg-text-danger", "lg-text-success", "lg-text-accent"));
+        feedbackLabel.getStyleClass().add(isError ? "lg-text-danger" : "lg-text-success");
         feedbackLabel.setVisible(true);
         feedbackLabel.setManaged(true);
     }

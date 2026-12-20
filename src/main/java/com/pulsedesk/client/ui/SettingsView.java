@@ -19,7 +19,10 @@ import javafx.scene.control.*;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.*;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Circle;
 import javafx.stage.DirectoryChooser;
+import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 
@@ -73,9 +76,17 @@ public class SettingsView extends BorderPane {
     private final Label shiftFeedback = new Label("");
 
     // Tab 2: Appearance & Messaging
+    private final GridPane themeSwatchGrid = new GridPane();
+    private final Label wallpaperStatusLabel = new Label("");
+    private final CheckBox reduceTransparencyCb = new CheckBox("Giảm độ trong suốt (tăng độ tương phản, dễ đọc & nhẹ máy)");
+    private final Slider uiScaleSlider = new Slider(GlassThemeManager.MIN_UI_SCALE, GlassThemeManager.MAX_UI_SCALE, GlassThemeManager.DEFAULT_UI_SCALE);
+    private final Label uiScaleValueLabel = new Label("100%");
+    private boolean syncingScaleUi = false;
     private final Label downloadDirLabel = new Label("");
     private final Label pinnedMutedSummary = new Label("");
     private final Label previewBubbleText = new Label("Dạ em đã tiếp nhận thông tin và đang kiểm tra ngay ạ!");
+    private final Runnable themeListener = () -> Platform.runLater(this::refreshThemeControls);
+    private final Runnable scaleListener = () -> Platform.runLater(this::syncScaleControls);
 
     // Tab 3: Connection & Server
     private final TextField hostField = new TextField();
@@ -145,6 +156,9 @@ public class SettingsView extends BorderPane {
             tabs.getTabs().add(adminTab);
         }
 
+        tabs.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> {
+            if (n != null && n.getContent() != null) UiKit.animateViewEnter(n.getContent());
+        });
         setCenter(tabs);
 
         this.healthListener = res -> Platform.runLater(() -> updateHealthCards(res));
@@ -157,6 +171,8 @@ public class SettingsView extends BorderPane {
             }
         };
         tcpClient.addListener(tcpListener);
+        GlassThemeManager.addListener(themeListener);
+        GlassThemeManager.addScaleListener(scaleListener);
 
         refreshProfileDisplay();
         refreshPinnedMutedSummary();
@@ -181,6 +197,8 @@ public class SettingsView extends BorderPane {
     public void dispose() {
         ServerBootstrapManager.getInstance().removeListener(healthListener);
         tcpClient.removeListener(tcpListener);
+        GlassThemeManager.removeListener(themeListener);
+        GlassThemeManager.removeScaleListener(scaleListener);
         if (adminDashboardView != null) {
             adminDashboardView.dispose();
         }
@@ -224,13 +242,15 @@ public class SettingsView extends BorderPane {
         topRow.setAlignment(Pos.CENTER_LEFT);
 
         VBox metaCol = new VBox(3);
-        profileNameLbl.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #0F172A;");
+        profileNameLbl.setStyle("-fx-font-size: 1.231em; -fx-font-weight: bold;");
+        profileNameLbl.getStyleClass().add("lg-text-primary");
         HBox handleRow = new HBox(8);
         handleRow.setAlignment(Pos.CENTER_LEFT);
-        profileHandleLbl.setStyle("-fx-font-weight: bold; -fx-text-fill: #0055D4; -fx-font-size: 12.5px;");
+        profileHandleLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
+        profileHandleLbl.getStyleClass().add("lg-text-accent");
         Button copyHandleBtn = new Button("Sao chép @username");
         copyHandleBtn.getStyleClass().add("btn-ghost");
-        copyHandleBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 9;");
+        copyHandleBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 3 9;");
         copyHandleBtn.setOnAction(e -> {
             String handle = session.displayHandle();
             if (!handle.isEmpty()) {
@@ -394,6 +414,87 @@ public class SettingsView extends BorderPane {
         return root;
     }
 
+    private void refreshThemeControls() {
+        GlassThemeManager.ThemeState st = GlassThemeManager.getState();
+        themeSwatchGrid.getChildren().clear();
+        GlassTheme[] all = GlassTheme.values();
+        for (int i = 0; i < all.length; i++) {
+            GlassTheme t = all[i];
+            boolean active = st.customWallpaperPath().isEmpty() && t == st.theme();
+            VBox card = new VBox(6);
+            card.getStyleClass().add("theme-swatch-card");
+            if (active) card.getStyleClass().add("theme-swatch-card-active");
+            card.setPrefWidth(210);
+
+            StackPane preview = new StackPane();
+            preview.setPrefHeight(54);
+            preview.setMinHeight(54);
+            preview.setStyle("-fx-background-color: " + t.swatchGradientCss()
+                    + "; -fx-background-radius: 10; -fx-border-color: rgba(255,255,255,0.45); -fx-border-radius: 10; -fx-border-width: 1;");
+            HBox mini = new HBox(5);
+            mini.setAlignment(Pos.CENTER);
+            mini.setMaxSize(112, 22);
+            mini.setStyle("-fx-background-color: " + (t.isDark() ? "rgba(18,23,38,0.62)" : "rgba(255,255,255,0.74)")
+                    + "; -fx-background-radius: 999; -fx-border-color: rgba(255,255,255,0.72); -fx-border-radius: 999; -fx-border-width: 0.9;");
+            Circle dot = new Circle(5, Color.web(t.accentHex()));
+            Region bar = new Region();
+            bar.setPrefSize(56, 5);
+            bar.setMaxSize(56, 5);
+            bar.setStyle("-fx-background-color: " + (t.isDark() ? "rgba(255,255,255,0.58)" : "rgba(15,23,42,0.36)") + "; -fx-background-radius: 999;");
+            mini.getChildren().addAll(dot, bar);
+            preview.getChildren().add(mini);
+            if (active) {
+                StackPane check = UiKit.iconBox(UiKit.ICON_CHECK, 12, "#FFFFFF");
+                check.setStyle("-fx-background-color: " + t.accentHex() + "; -fx-background-radius: 999; -fx-padding: 3;");
+                StackPane.setAlignment(check, Pos.TOP_RIGHT);
+                StackPane.setMargin(check, new Insets(5, 5, 0, 0));
+                preview.getChildren().add(check);
+            }
+
+            Label name = new Label(t.displayName() + (t.isDark() ? "  •  Tối" : "  •  Sáng"));
+            name.setStyle("-fx-font-size: 0.923em; -fx-font-weight: bold;");
+            name.getStyleClass().add("lg-text-primary");
+            Label desc = new Label(t.subtitle());
+            desc.getStyleClass().add("caption");
+            card.getChildren().addAll(preview, name, desc);
+            UiKit.installLiquidPress(card);
+            card.setOnMouseClicked(e -> {
+                GlassThemeManager.setCustomWallpaperPath(null);
+                GlassThemeManager.setTheme(t);
+            });
+            themeSwatchGrid.add(card, i % 3, i / 3);
+            GridPane.setHgrow(card, Priority.ALWAYS);
+        }
+
+        if (st.customWallpaperPath().isEmpty()) {
+            wallpaperStatusLabel.setText("Đang dùng nền cực quang: " + st.theme().displayName()
+                    + (st.effectiveDark() ? " (Kính khói tối)" : " (Kính ngọc trai sáng)"));
+        } else {
+            String lumPct = st.wallpaperLuminance() >= 0.0
+                    ? String.format(Locale.ROOT, " • độ sáng %.0f%%", st.wallpaperLuminance() * 100.0)
+                    : "";
+            wallpaperStatusLabel.setText("Đang dùng ảnh riêng: " + new File(st.customWallpaperPath()).getName()
+                    + lumPct + (st.effectiveDark() ? " → tự chuyển Kính khói tối" : " → tự chuyển Kính ngọc trai sáng"));
+        }
+        reduceTransparencyCb.setSelected(st.reduceTransparency());
+    }
+
+    private static String formatScaleBadge(double scale) {
+        return String.format(Locale.ROOT, "%d%% (%.1fpx)",
+                Math.round(scale * 100.0), GlassThemeManager.baseFontSizePx(scale));
+    }
+
+    private void syncScaleControls() {
+        double s = GlassThemeManager.getUiScale();
+        syncingScaleUi = true;
+        try {
+            uiScaleSlider.setValue(s);
+            uiScaleValueLabel.setText(formatScaleBadge(s));
+        } finally {
+            syncingScaleUi = false;
+        }
+    }
+
     private void refreshProfileDisplay() {
         profileAvatarSlot.getChildren().setAll(UiKit.createAvatar(session.bestDisplayName(), 52, true));
         profileNameLbl.setText(session.bestDisplayName());
@@ -506,6 +607,104 @@ public class SettingsView extends BorderPane {
     private VBox buildPreferencesTab() {
         VBox root = new VBox(14);
         LocalClientConfig cfg = ServerEndpointConfig.getLocalConfig();
+
+        // Liquid Glass Backdrop Themes card (6 presets + custom wallpaper + accessibility)
+        VBox themeCard = new VBox(10);
+        themeCard.getStyleClass().add("card");
+        themeCard.setPadding(new Insets(16));
+        Label thTitle = new Label("Chủ đề Liquid Glass & Nền");
+        thTitle.getStyleClass().add("title-md");
+        Label thSub = new Label("Chọn 1 trong 6 nền cực quang (3 Sáng / 3 Tối) hoặc dùng ảnh nền riêng — tự động điều chỉnh kính sáng/tối theo độ sáng nền.");
+        thSub.getStyleClass().add("caption");
+        thSub.setWrapText(true);
+
+        themeSwatchGrid.setHgap(10);
+        themeSwatchGrid.setVgap(10);
+
+        Button pickWpBtn = new Button("Chọn ảnh nền tùy ý...");
+        pickWpBtn.getStyleClass().add("btn-secondary");
+        pickWpBtn.setOnAction(e -> {
+            FileChooser fc = new FileChooser();
+            fc.setTitle("Chọn ảnh nền Liquid Glass");
+            fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("Hình ảnh", "*.png", "*.jpg", "*.jpeg", "*.webp"));
+            File chosen = fc.showOpenDialog(ownerStage);
+            if (chosen != null) {
+                GlassThemeManager.setCustomWallpaperPath(chosen.getAbsolutePath());
+            }
+        });
+        Button clearWpBtn = new Button("Bỏ ảnh nền");
+        clearWpBtn.getStyleClass().add("btn-ghost");
+        clearWpBtn.setOnAction(e -> GlassThemeManager.setCustomWallpaperPath(null));
+
+        wallpaperStatusLabel.getStyleClass().add("caption");
+        wallpaperStatusLabel.setWrapText(true);
+
+        reduceTransparencyCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceTransparencyCb.isSelected()));
+
+        // Thanh chỉnh cỡ chữ giao diện toàn ứng dụng (80% – 140% = 10.4px – 18.2px)
+        VBox scaleBox = new VBox(8);
+        scaleBox.getStyleClass().add("lg-subcard");
+        scaleBox.setPadding(new Insets(12));
+
+        Label scaleTitle = new Label("Cỡ chữ giao diện");
+        scaleTitle.setStyle("-fx-font-weight: bold;");
+        scaleTitle.getStyleClass().add("lg-text-primary");
+        uiScaleValueLabel.getStyleClass().add("chip-blue");
+        Region scaleSpacer = new Region();
+        HBox.setHgrow(scaleSpacer, Priority.ALWAYS);
+        Button resetScaleBtn = new Button("Đặt lại 100%");
+        resetScaleBtn.getStyleClass().add("btn-ghost");
+        resetScaleBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 3 8;");
+        resetScaleBtn.setOnAction(e -> GlassThemeManager.setUiScale(GlassThemeManager.DEFAULT_UI_SCALE));
+        HBox scaleHeader = new HBox(8, scaleTitle, uiScaleValueLabel, scaleSpacer, resetScaleBtn);
+        scaleHeader.setAlignment(Pos.CENTER_LEFT);
+
+        uiScaleSlider.getStyleClass().add("lg-scale-slider");
+        uiScaleSlider.setMaxWidth(Double.MAX_VALUE);
+        uiScaleSlider.setBlockIncrement(GlassThemeManager.UI_SCALE_STEP);
+        uiScaleSlider.setMajorTickUnit(0.15);
+        uiScaleSlider.setMinorTickCount(2);
+        uiScaleSlider.setShowTickLabels(true);
+        uiScaleSlider.setLabelFormatter(new javafx.util.StringConverter<>() {
+            @Override
+            public String toString(Double v) {
+                return v == null ? "" : Math.round(v * 100.0) + "%";
+            }
+
+            @Override
+            public Double fromString(String s) {
+                return GlassThemeManager.DEFAULT_UI_SCALE;
+            }
+        });
+        uiScaleSlider.valueProperty().addListener((obs, oldV, newV) -> {
+            if (syncingScaleUi || newV == null) return;
+            double snapped = GlassThemeManager.clampAndSnapScale(newV.doubleValue());
+            uiScaleValueLabel.setText(formatScaleBadge(snapped));
+            GlassThemeManager.setUiScale(snapped);
+        });
+
+        HBox presetRow = new HBox(6);
+        presetRow.setAlignment(Pos.CENTER_LEFT);
+        for (int pct : new int[]{85, 100, 115, 130}) {
+            Button chip = new Button(pct + "%");
+            chip.getStyleClass().add("ai-quick-task-btn");
+            chip.setOnAction(e -> GlassThemeManager.setUiScale(pct / 100.0));
+            presetRow.getChildren().add(chip);
+        }
+        Label scaleHint = new Label("Phím tắt: Ctrl + (phóng to) • Ctrl − (thu nhỏ) • Ctrl 0 (100%)");
+        scaleHint.getStyleClass().add("caption");
+        scaleBox.getChildren().addAll(scaleHeader, uiScaleSlider, presetRow, scaleHint);
+        syncScaleControls();
+
+        themeCard.getChildren().addAll(
+                thTitle, thSub, themeSwatchGrid,
+                new HBox(8, pickWpBtn, clearWpBtn),
+                wallpaperStatusLabel,
+                reduceTransparencyCb,
+                scaleBox
+        );
+        root.getChildren().add(themeCard);
+        refreshThemeControls();
 
         VBox chatPrefCard = new VBox(10);
         chatPrefCard.getStyleClass().add("card");
@@ -635,12 +834,15 @@ public class SettingsView extends BorderPane {
     }
 
     private void updatePreviewBubbleFont(String sizeKey) {
-        String px = switch (sizeKey) {
-            case "SMALL" -> "12px";
-            case "LARGE" -> "15.5px";
-            default -> "13.5px";
+        String em = switch (sizeKey) {
+            case "SMALL" -> "0.923em";
+            case "LARGE" -> "1.192em";
+            default -> "1.038em";
         };
-        previewBubbleText.setStyle("-fx-text-fill: #0F172A; -fx-font-size: " + px + ";");
+        previewBubbleText.setStyle("-fx-font-size: " + em + ";");
+        if (!previewBubbleText.getStyleClass().contains("lg-text-primary")) {
+            previewBubbleText.getStyleClass().add("lg-text-primary");
+        }
     }
 
     private void refreshDownloadDirLabel() {
@@ -880,25 +1082,31 @@ public class SettingsView extends BorderPane {
 
     private void updateHealthCards(HealthStatusDto s) {
         serverCardVal.setText(s.serverUp() ? "Hoạt động" : "Mất kết nối");
-        serverCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (s.serverUp() ? "#059669" : "#DC2626") + ";");
+        applyStatusClass(serverCardVal, s.serverUp() ? "lg-text-success" : "lg-text-danger");
 
         boolean tcpUp = tcpClient.isConnected();
         tcpCardVal.setText(tcpUp ? "Đang kết nối" : "Chưa kết nối");
-        tcpCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (tcpUp ? "#059669" : "#D97706") + ";");
+        applyStatusClass(tcpCardVal, tcpUp ? "lg-text-success" : "lg-text-warning");
 
         sqliteCardVal.setText(s.sqliteConnected() ? "Sẵn sàng" : "Chưa sẵn sàng");
-        sqliteCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (s.sqliteConnected() ? "#059669" : "#DC2626") + ";");
+        applyStatusClass(sqliteCardVal, s.sqliteConnected() ? "lg-text-success" : "lg-text-danger");
 
         mlCardVal.setText(s.mlServiceOnline() ? "Đang chạy" : "Dự phòng Java");
-        mlCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + (s.mlServiceOnline() ? "#059669" : "#475569") + ";");
+        applyStatusClass(mlCardVal, s.mlServiceOnline() ? "lg-text-success" : "lg-text-secondary");
 
         if (s.rmiOnline()) {
             rmiCardVal.setText((s.rmiSslEnabled() ? "TLS (" : "Bật (") + s.rmiPort() + ")");
-            rmiCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #059669;");
+            applyStatusClass(rmiCardVal, "lg-text-success");
         } else {
             rmiCardVal.setText("Chưa bật");
-            rmiCardVal.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #475569;");
+            applyStatusClass(rmiCardVal, "lg-text-secondary");
         }
+    }
+
+    private static void applyStatusClass(Label lbl, String cls) {
+        lbl.setStyle("-fx-font-weight: bold; -fx-font-size: 1.077em;");
+        lbl.getStyleClass().removeAll(List.of("lg-text-success", "lg-text-warning", "lg-text-danger", "lg-text-secondary"));
+        lbl.getStyleClass().add(cls);
     }
 
     private VBox statusCard(String title, Label value) {
@@ -908,7 +1116,7 @@ public class SettingsView extends BorderPane {
         HBox.setHgrow(box, Priority.ALWAYS);
         Label t = new Label(title);
         t.getStyleClass().add("caption");
-        value.setStyle("-fx-font-size: 14px; -fx-font-weight: bold;");
+        value.setStyle("-fx-font-size: 1.077em; -fx-font-weight: bold;");
         box.getChildren().addAll(t, value);
         return box;
     }
@@ -923,7 +1131,9 @@ public class SettingsView extends BorderPane {
 
     private static void setFeedback(Label label, String msg, boolean isError) {
         label.setText(msg == null ? "" : msg);
-        label.setStyle("-fx-font-weight: bold; -fx-font-size: 12px; -fx-text-fill: " + (isError ? "#B91C1C" : "#059669") + ";");
+        label.getStyleClass().removeAll("lg-text-danger", "lg-text-success");
+        label.getStyleClass().add(isError ? "lg-text-danger" : "lg-text-success");
+        label.setStyle("-fx-font-weight: bold; -fx-font-size: 0.923em;");
     }
 
     private static Integer parseStrictPort(String raw) {

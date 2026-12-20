@@ -10,11 +10,13 @@ import com.pulsedesk.client.service.PulseApiClient;
 import com.pulsedesk.client.service.PulseTcpClient;
 import com.pulsedesk.client.service.ServerEndpointConfig;
 import com.pulsedesk.client.service.VietnameseTelexIme;
+import javafx.animation.TranslateTransition;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.geometry.Side;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.input.KeyCode;
@@ -22,9 +24,13 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
+import javafx.stage.FileChooser;
 import javafx.stage.Modality;
+import javafx.stage.Popup;
 import javafx.stage.Stage;
+import javafx.util.Duration;
 
+import java.io.File;
 import java.util.*;
 
 /**
@@ -62,16 +68,40 @@ public class MainWorkspaceView extends StackPane {
     private final Button tabGroupsBtn = new Button("Nhóm");
     private final Button tabSpamBtn = new Button("Spam (0)");
 
-    private final Button railChat = new Button();
-    private final Button railAi = new Button();
-    private final Button railKb = new Button();
-    private final Button railPolicy = new Button();
-    private final Button railSettings = new Button();
-    private final Button railImeBtn = new Button();
-    private final StackPane railAvatarSlot = new StackPane();
-    private final java.util.function.Consumer<Boolean> imeListener = enabled -> Platform.runLater(this::syncImeButton);
+    private static final double DOCK_TAB_WIDTH = 78.0;
 
+    private final Button dockChatBtn = new Button();
+    private final Button dockAiBtn = new Button();
+    private final Button dockKbBtn = new Button();
+    private final Button dockSettingsBtn = new Button();
+    private final Region dockIndicator = new Region();
+    private final Button aiOrbBtn = new Button();
+
+    private final Region segThumb = new Region();
+    private final StackPane segTrack = new StackPane();
+
+    private final Button imePillBtn = new Button();
+    private final Button lightDarkBtn = new Button();
+    private final Button themePickerBtn = new Button();
+    private final Button avatarMenuBtn = new Button();
+    private final StackPane avatarSlot = new StackPane();
+    private final Button createGrpBtn = new Button();
+    private final Button joinGrpBtn = new Button();
+    private final StackPane searchIconSlot = new StackPane();
+    private final Button clearSearchBtn = new Button();
     private final StackPane rightStage = new StackPane();
+    private final StackPane backdropRoot;
+
+    private final Popup themePopup = new Popup();
+    private final VBox themePopupBox = new VBox(10);
+    private final VBox popupScaleSection = new VBox(5);
+    private final Slider popupScaleSlider = new Slider(GlassThemeManager.MIN_UI_SCALE, GlassThemeManager.MAX_UI_SCALE, GlassThemeManager.DEFAULT_UI_SCALE);
+    private final Label popupScaleValueLbl = new Label("100%");
+    private boolean syncingScaleUi = false;
+
+    private final java.util.function.Consumer<Boolean> imeListener = enabled -> Platform.runLater(this::syncImeButton);
+    private final Runnable themeListener = () -> Platform.runLater(this::applyThemeState);
+    private final Runnable scaleListener = () -> Platform.runLater(this::syncPopupScaleControls);
 
     private final ChatPaneView chatPane;
     private final AiAssistantView aiView;
@@ -126,29 +156,51 @@ public class MainWorkspaceView extends StackPane {
                 onLogout
         );
 
-        HBox shell = new HBox(10);
-        shell.setPadding(new Insets(10));
-
-        VBox zaloRail = buildZaloRail();
         VBox convPanel = buildConversationPanel();
 
-        rightStage.getStyleClass().add("glass-panel");
         rightStage.getChildren().setAll(chatPane);
-        HBox.setHgrow(rightStage, Priority.ALWAYS);
+        rightStage.setStyle("-fx-background-color: transparent;");
+        VBox.setVgrow(rightStage, Priority.ALWAYS);
 
-        shell.getChildren().addAll(zaloRail, convPanel, rightStage);
-        getChildren().add(UiKit.wrapAmbientBackdrop(shell));
+        HBox floatingDock = buildBottomFloatingDock();
+        VBox rightColumn = new VBox(10, rightStage, floatingDock);
+        rightColumn.setAlignment(Pos.CENTER);
+        rightColumn.setStyle("-fx-background-color: transparent;");
+        HBox.setHgrow(rightColumn, Priority.ALWAYS);
+
+        HBox shell = new HBox(12, convPanel, rightColumn);
+        shell.setPadding(new Insets(12));
+        shell.setStyle("-fx-background-color: transparent;");
+
+        this.backdropRoot = UiKit.wrapAmbientBackdrop(shell);
+        getChildren().add(this.backdropRoot);
+
+        themePopup.setAutoHide(true);
+        themePopup.setHideOnEscape(true);
+        themePopupBox.getStyleClass().add("theme-popup-card");
+        themePopupBox.setPrefWidth(320);
+        initPopupScaleSection();
+        themePopup.getContent().setAll(themePopupBox);
 
         this.tcpListener = createTcpListener();
         tcpClient.addListener(tcpListener);
         VietnameseTelexIme.addEnabledListener(imeListener);
+        GlassThemeManager.addListener(themeListener);
+        GlassThemeManager.addScaleListener(scaleListener);
         addEventFilter(KeyEvent.KEY_PRESSED, ev -> {
-            if (ev.isAltDown() && !ev.isControlDown() && !ev.isMetaDown() && ev.getCode() == KeyCode.V) {
-                ev.consume();
-                VietnameseTelexIme.toggleEnabled();
+            if (ev.isAltDown() && !ev.isControlDown() && !ev.isMetaDown()) {
+                if (ev.getCode() == KeyCode.V) {
+                    ev.consume();
+                    VietnameseTelexIme.toggleEnabled();
+                } else if (ev.getCode() == KeyCode.A) {
+                    ev.consume();
+                    handleAiOrbClick();
+                }
             }
         });
         updateConnectionBadge(tcpClient.isConnected());
+        applyThemeState();
+        switchNav(NavSection.CHAT);
 
         refreshData();
     }
@@ -156,6 +208,9 @@ public class MainWorkspaceView extends StackPane {
     public void dispose() {
         tcpClient.removeListener(tcpListener);
         VietnameseTelexIme.removeEnabledListener(imeListener);
+        GlassThemeManager.removeListener(themeListener);
+        GlassThemeManager.removeScaleListener(scaleListener);
+        themePopup.hide();
         settingsView.dispose();
     }
 
@@ -184,99 +239,355 @@ public class MainWorkspaceView extends StackPane {
     }
 
     private void refreshRailAvatar() {
-        StackPane avatar = UiKit.createAvatar(session.bestDisplayName(), 42, true);
+        StackPane avatar = UiKit.createAvatar(session.bestDisplayName(), 34, true);
         String handleSuffix = session.displayHandle().isEmpty() ? "" : " (" + session.displayHandle() + ")";
-        UiKit.installTooltip(avatar, session.bestDisplayName() + handleSuffix + "\n" + session.roleLabelVi());
-        railAvatarSlot.getChildren().setAll(avatar);
+        UiKit.installTooltip(avatarMenuBtn, session.bestDisplayName() + handleSuffix + "\n" + session.roleLabelVi() + " • Nhấn để mở menu");
+        avatarSlot.getChildren().setAll(avatar);
     }
 
-    private VBox buildZaloRail() {
-        VBox rail = new VBox(10);
-        rail.getStyleClass().add("zalo-rail");
-        rail.setAlignment(Pos.TOP_CENTER);
-        rail.setPrefWidth(66);
-        rail.setMinWidth(66);
-        rail.setMaxWidth(66);
-        rail.setPadding(new Insets(14, 0, 14, 0));
+    private HBox buildBottomFloatingDock() {
+        HBox outer = new HBox(10);
+        outer.setAlignment(Pos.CENTER);
+        outer.setPadding(new Insets(0, 0, 2, 0));
 
-        railAvatarSlot.setAlignment(Pos.CENTER);
-        refreshRailAvatar();
+        // Sliding liquid glass capsule dock (4 main destinations)
+        StackPane dockShell = new StackPane();
+        dockShell.getStyleClass().add("liquid-dock-shell");
+        dockShell.setMaxWidth(Region.USE_PREF_SIZE);
 
-        configureRailButton(railChat, UiKit.ICON_CHAT, "Tin nhắn", () -> switchNav(NavSection.CHAT));
-        configureRailButton(railAi, UiKit.ICON_AI_SPARKLE, "Trợ lý AI 24/7", () -> switchNav(NavSection.AI));
-        configureRailButton(railKb, UiKit.ICON_KNOWLEDGE, "Trung tâm Tri thức AI", () -> switchNav(NavSection.KNOWLEDGE));
-        configureRailButton(railPolicy, UiKit.ICON_POLICY, "Chính sách & Hướng dẫn", () -> switchNav(NavSection.POLICIES));
-        configureRailButton(railSettings, UiKit.ICON_SETTINGS, "Cài đặt hệ thống", () -> switchNav(NavSection.SETTINGS));
+        dockIndicator.getStyleClass().add("liquid-dock-indicator");
+        dockIndicator.setPrefSize(DOCK_TAB_WIDTH, 46);
+        dockIndicator.setMinSize(DOCK_TAB_WIDTH, 46);
+        dockIndicator.setMaxSize(DOCK_TAB_WIDTH, 46);
+        dockIndicator.setMouseTransparent(true);
+        StackPane.setAlignment(dockIndicator, Pos.CENTER_LEFT);
 
-        Button railLogout = new Button();
-        railLogout.setGraphic(UiKit.iconBox(UiKit.ICON_LOGOUT, 20, "#FFFFFF"));
-        railLogout.getStyleClass().addAll("rail-btn", "rail-btn-logout");
-        UiKit.installTooltip(railLogout, "Đăng xuất");
-        railLogout.setOnAction(e -> onLogout.run());
+        configureDockTab(dockChatBtn, UiKit.ICON_CHAT, "Chat", "Tin nhắn & Nhóm", () -> switchNav(NavSection.CHAT));
+        configureDockTab(dockAiBtn, UiKit.ICON_AI_SPARKLE, "AI", "Trợ lý AI 24/7", () -> switchNav(NavSection.AI));
+        configureDockTab(dockKbBtn, UiKit.ICON_KNOWLEDGE, "Tri thức", "Trung tâm Tri thức AI", () -> switchNav(NavSection.KNOWLEDGE));
+        configureDockTab(dockSettingsBtn, UiKit.ICON_SETTINGS, "Cài đặt", "Cài đặt & Chủ đề Liquid Glass", () -> switchNav(NavSection.SETTINGS));
 
-        Region spacer = new Region();
-        VBox.setVgrow(spacer, Priority.ALWAYS);
+        HBox tabs = new HBox(0, dockChatBtn, dockAiBtn, dockKbBtn, dockSettingsBtn);
+        tabs.setAlignment(Pos.CENTER_LEFT);
+        dockShell.getChildren().addAll(dockIndicator, tabs);
+        UiKit.installMouseSpecular(dockShell);
 
-        railImeBtn.setOnAction(e -> VietnameseTelexIme.toggleEnabled());
-        syncImeButton();
+        // Subtle mercury-style Liquid Merge bridge + glowing AI Orb
+        Region bridge = new Region();
+        bridge.getStyleClass().add("liquid-merge-bridge");
+        bridge.setMinSize(16, 12);
+        bridge.setPrefSize(16, 12);
+        bridge.setMaxSize(16, 12);
+        bridge.setMouseTransparent(true);
 
-        rail.getChildren().addAll(railAvatarSlot, new Region() {{ setMinHeight(6); }}, railChat, railAi, railKb, spacer, railImeBtn, railSettings, railLogout);
+        aiOrbBtn.setGraphic(UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 22, "#FFFFFF"));
+        aiOrbBtn.getStyleClass().add("liquid-ai-orb");
+        UiKit.installTooltip(aiOrbBtn, "Trợ lý AI nhanh (Alt+A)");
+        UiKit.installLiquidPress(aiOrbBtn);
+        aiOrbBtn.setOnAction(e -> handleAiOrbClick());
 
-        syncRailButtons();
-        return rail;
+        HBox orbCluster = new HBox(-6, bridge, aiOrbBtn);
+        orbCluster.setAlignment(Pos.CENTER);
+
+        outer.getChildren().addAll(dockShell, orbCluster);
+        return outer;
+    }
+
+    private void handleAiOrbClick() {
+        if (activeNav == NavSection.CHAT && chatPane.getCurrentConversation() != null) {
+            chatPane.toggleAiBox();
+        } else {
+            switchNav(NavSection.AI);
+        }
+    }
+
+    private void configureDockTab(Button btn, String iconPath, String label, String tooltip, Runnable onClick) {
+        btn.setText(label);
+        btn.setContentDisplay(ContentDisplay.TOP);
+        btn.setGraphicTextGap(2);
+        btn.setPrefSize(DOCK_TAB_WIDTH, 46);
+        btn.setMinSize(DOCK_TAB_WIDTH, 46);
+        btn.setMaxSize(DOCK_TAB_WIDTH, 46);
+        btn.getStyleClass().add("dock-tab-btn");
+        btn.getProperties().put("iconPath", iconPath);
+        btn.setGraphic(UiKit.iconBox(iconPath, 18, "#334155"));
+        UiKit.installTooltip(btn, tooltip);
+        UiKit.installLiquidPress(btn);
+        btn.setOnAction(e -> onClick.run());
     }
 
     private void syncImeButton() {
         boolean on = VietnameseTelexIme.isEnabled();
-        railImeBtn.setText(on ? "VI" : "EN");
-        railImeBtn.getStyleClass().setAll(on ? new String[]{"rail-ime-btn", "rail-ime-btn-on"} : new String[]{"rail-ime-btn"});
-        UiKit.installTooltip(railImeBtn, on
-                ? "Bộ gõ Tiếng Việt (Telex): ĐANG BẬT\nBấm hoặc nhấn Alt+V để tắt"
-                : "Bộ gõ Tiếng Việt (Telex): ĐANG TẮT\nBấm hoặc nhấn Alt+V để bật");
-    }
-
-    private void configureRailButton(Button btn, String iconPath, String tooltip, Runnable onClick) {
-        btn.setGraphic(UiKit.iconBox(iconPath, 21, "#FFFFFF"));
-        btn.getStyleClass().add("rail-btn");
-        UiKit.installTooltip(btn, tooltip);
-        btn.setOnAction(e -> onClick.run());
+        imePillBtn.setText(on ? "VI" : "EN");
+        imePillBtn.getStyleClass().setAll(on ? new String[]{"glass-mini-pill", "glass-mini-pill-on"} : new String[]{"glass-mini-pill"});
+        UiKit.installTooltip(imePillBtn, on
+                ? "Bộ gõ Tiếng Việt (Telex): ĐANG BẬT\nNhấn hoặc Alt+V để tắt"
+                : "Bộ gõ Tiếng Việt (Telex): ĐANG TẮT\nNhấn hoặc Alt+V để bật");
     }
 
     private void syncRailButtons() {
-        setRailActive(railChat, activeNav == NavSection.CHAT);
-        setRailActive(railAi, activeNav == NavSection.AI);
-        setRailActive(railKb, activeNav == NavSection.KNOWLEDGE);
-        setRailActive(railPolicy, activeNav == NavSection.POLICIES);
-        setRailActive(railSettings, activeNav == NavSection.SETTINGS);
+        GlassThemeManager.ThemeState st = GlassThemeManager.getState();
+        String activeHex = st.effectiveDark() ? st.theme().aiAccentHex() : st.theme().accentHex();
+        String idleHex = st.effectiveDark() ? "#CBD5E1" : "#475569";
+
+        setDockTabActive(dockChatBtn, activeNav == NavSection.CHAT, activeHex, idleHex);
+        setDockTabActive(dockAiBtn, activeNav == NavSection.AI, activeHex, idleHex);
+        setDockTabActive(dockKbBtn, activeNav == NavSection.KNOWLEDGE, activeHex, idleHex);
+        setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS || activeNav == NavSection.POLICIES, activeHex, idleHex);
+
+        int idx = switch (activeNav) {
+            case CHAT -> 0;
+            case AI -> 1;
+            case KNOWLEDGE -> 2;
+            case SETTINGS, POLICIES -> 3;
+        };
+        double targetX = idx * DOCK_TAB_WIDTH;
+        UiKit.playSlideX(dockIndicator, targetX, 170);
     }
 
-    private void setRailActive(Button btn, boolean active) {
-        btn.getStyleClass().setAll(active ? new String[]{"rail-btn", "rail-btn-active"} : new String[]{"rail-btn"});
+    private void setDockTabActive(Button btn, boolean active, String activeHex, String idleHex) {
+        btn.getStyleClass().setAll(active ? new String[]{"dock-tab-btn", "dock-tab-btn-active"} : new String[]{"dock-tab-btn"});
+        Object rawIcon = btn.getProperties().get("iconPath");
+        if (rawIcon instanceof String path) {
+            btn.setGraphic(UiKit.iconBox(path, 18, active ? activeHex : idleHex));
+        }
+    }
+
+    private void applyThemeState() {
+        UiKit.refreshAmbientBackdrop(backdropRoot);
+        GlassThemeManager.ThemeState st = GlassThemeManager.getState();
+        String iconColor = st.effectiveDark() ? "#E2E8F0" : "#334155";
+        String mutedColor = st.effectiveDark() ? "#94A3B8" : "#64748B";
+
+        lightDarkBtn.setGraphic(UiKit.iconBox(st.effectiveDark() ? UiKit.ICON_SUN : UiKit.ICON_MOON, 15, iconColor));
+        UiKit.installTooltip(lightDarkBtn, st.effectiveDark() ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối");
+        themePickerBtn.setGraphic(UiKit.iconBox(UiKit.ICON_PALETTE, 15, st.effectiveDark() ? st.theme().aiAccentHex() : st.theme().accentHex()));
+        createGrpBtn.setGraphic(UiKit.iconBox(UiKit.ICON_GROUP_ADD, 16, iconColor));
+        joinGrpBtn.setGraphic(UiKit.iconBox(UiKit.ICON_GROUP_JOIN, 16, iconColor));
+        searchIconSlot.getChildren().setAll(UiKit.iconBox(UiKit.ICON_SEARCH, 15, mutedColor));
+        clearSearchBtn.setGraphic(UiKit.iconBox(UiKit.ICON_CLOSE, 11, mutedColor));
+
+        syncRailButtons();
+        syncImeButton();
+        if (themePopup.isShowing()) {
+            renderThemePopupContent();
+        }
+        applyFilter();
+        chatPane.applyThemeColors();
+    }
+
+    private void initPopupScaleSection() {
+        popupScaleSection.getStyleClass().add("lg-subcard");
+        popupScaleSection.setPadding(new Insets(8, 10, 8, 10));
+
+        Label lbl = new Label("Cỡ chữ giao diện");
+        lbl.setStyle("-fx-font-size: 0.885em; -fx-font-weight: bold;");
+        lbl.getStyleClass().add("lg-text-primary");
+        popupScaleValueLbl.getStyleClass().add("chip-blue");
+        popupScaleValueLbl.setStyle("-fx-font-size: 0.808em; -fx-padding: 1 6;");
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+        Button resetBtn = new Button("100%");
+        resetBtn.getStyleClass().add("btn-ghost");
+        resetBtn.setStyle("-fx-font-size: 0.808em; -fx-padding: 2 7;");
+        resetBtn.setOnAction(e -> GlassThemeManager.setUiScale(GlassThemeManager.DEFAULT_UI_SCALE));
+
+        HBox row = new HBox(6, lbl, popupScaleValueLbl, sp, resetBtn);
+        row.setAlignment(Pos.CENTER_LEFT);
+
+        popupScaleSlider.getStyleClass().add("lg-scale-slider");
+        popupScaleSlider.setMaxWidth(Double.MAX_VALUE);
+        popupScaleSlider.setBlockIncrement(GlassThemeManager.UI_SCALE_STEP);
+        popupScaleSlider.valueProperty().addListener((obs, oldV, newV) -> {
+            if (syncingScaleUi || newV == null) return;
+            double snapped = GlassThemeManager.clampAndSnapScale(newV.doubleValue());
+            popupScaleValueLbl.setText(Math.round(snapped * 100.0) + "%");
+            GlassThemeManager.setUiScale(snapped);
+        });
+
+        popupScaleSection.getChildren().setAll(row, popupScaleSlider);
+        syncPopupScaleControls();
+    }
+
+    private void syncPopupScaleControls() {
+        double s = GlassThemeManager.getUiScale();
+        syncingScaleUi = true;
+        try {
+            popupScaleSlider.setValue(s);
+            popupScaleValueLbl.setText(Math.round(s * 100.0) + "%");
+        } finally {
+            syncingScaleUi = false;
+        }
+    }
+
+    private void toggleThemePopup() {
+        if (themePopup.isShowing()) {
+            themePopup.hide();
+            return;
+        }
+        renderThemePopupContent();
+        syncPopupScaleControls();
+        var bounds = themePickerBtn.localToScreen(themePickerBtn.getBoundsInLocal());
+        if (bounds != null) {
+            themePopupBox.applyCss();
+            themePopupBox.layout();
+            double popupH = Math.max(390.0, themePopupBox.prefHeight(320.0));
+            themePopup.show(themePickerBtn, bounds.getMinX(), Math.max(8.0, bounds.getMinY() - popupH - 10.0));
+            UiKit.animatePopupEnter(themePopupBox);
+        }
+    }
+
+    private void renderThemePopupContent() {
+        themePopupBox.getChildren().clear();
+        GlassThemeManager.ThemeState st = GlassThemeManager.getState();
+
+        Label head = new Label("Chủ đề Liquid Glass");
+        head.setStyle("-fx-font-size: 1.038em; -fx-font-weight: bold;");
+        head.getStyleClass().add("lg-text-primary");
+        Label sub = new Label("6 nền aurora + tự thích nghi độ sáng ảnh nền");
+        sub.getStyleClass().add("caption");
+
+        GridPane grid = new GridPane();
+        grid.setHgap(8);
+        grid.setVgap(8);
+        GlassTheme[] all = GlassTheme.values();
+        for (int i = 0; i < all.length; i++) {
+            GlassTheme t = all[i];
+            VBox card = buildSwatchCard(t, st.customWallpaperPath().isEmpty() && t == st.theme());
+            grid.add(card, i % 2, i / 2);
+            GridPane.setHgrow(card, Priority.ALWAYS);
+        }
+
+        Button wpBtn = new Button("Chọn ảnh nền...");
+        wpBtn.setGraphic(UiKit.iconBox(UiKit.ICON_IMAGE, 14, st.effectiveDark() ? "#E2E8F0" : "#334155"));
+        wpBtn.getStyleClass().add("btn-ghost");
+        wpBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 10;");
+        wpBtn.setOnAction(e -> {
+            themePopup.hide();
+            pickCustomWallpaper();
+        });
+
+        Button clearWpBtn = new Button("Bỏ ảnh");
+        clearWpBtn.getStyleClass().add("btn-ghost");
+        clearWpBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 5 10;");
+        clearWpBtn.setVisible(!st.customWallpaperPath().isEmpty());
+        clearWpBtn.setManaged(!st.customWallpaperPath().isEmpty());
+        clearWpBtn.setOnAction(e -> GlassThemeManager.setCustomWallpaperPath(null));
+
+        HBox wpRow = new HBox(6, wpBtn, clearWpBtn);
+        wpRow.setAlignment(Pos.CENTER_LEFT);
+
+        CheckBox reduceCb = new CheckBox("Giảm trong suốt (dễ đọc hơn)");
+        reduceCb.setSelected(st.reduceTransparency());
+        reduceCb.setStyle("-fx-font-size: 0.885em;");
+        reduceCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceCb.isSelected()));
+
+        themePopupBox.getChildren().addAll(head, sub, grid, wpRow, popupScaleSection, reduceCb);
+    }
+
+    private VBox buildSwatchCard(GlassTheme t, boolean active) {
+        VBox card = new VBox(5);
+        card.getStyleClass().add("theme-swatch-card");
+        if (active) card.getStyleClass().add("theme-swatch-card-active");
+        card.setPrefWidth(140);
+
+        StackPane preview = new StackPane();
+        preview.setPrefHeight(36);
+        preview.setMinHeight(36);
+        preview.setStyle("-fx-background-color: " + t.swatchGradientCss()
+                + "; -fx-background-radius: 9; -fx-border-color: rgba(255,255,255,0.45); -fx-border-radius: 9; -fx-border-width: 1;");
+        HBox miniGlass = new HBox(4);
+        miniGlass.setAlignment(Pos.CENTER);
+        miniGlass.setMaxSize(84, 18);
+        miniGlass.setStyle("-fx-background-color: " + (t.isDark() ? "rgba(18,23,38,0.62)" : "rgba(255,255,255,0.72)")
+                + "; -fx-background-radius: 999; -fx-border-color: rgba(255,255,255,0.70); -fx-border-radius: 999; -fx-border-width: 0.8;");
+        Circle dot = new Circle(4, Color.web(t.accentHex()));
+        Region bar = new Region();
+        bar.setPrefSize(38, 4);
+        bar.setMaxSize(38, 4);
+        bar.setStyle("-fx-background-color: " + (t.isDark() ? "rgba(255,255,255,0.55)" : "rgba(15,23,42,0.35)") + "; -fx-background-radius: 999;");
+        miniGlass.getChildren().addAll(dot, bar);
+        preview.getChildren().add(miniGlass);
+        if (active) {
+            StackPane check = UiKit.iconBox(UiKit.ICON_CHECK, 12, "#FFFFFF");
+            check.setStyle("-fx-background-color: " + t.accentHex() + "; -fx-background-radius: 999; -fx-padding: 2;");
+            StackPane.setAlignment(check, Pos.TOP_RIGHT);
+            StackPane.setMargin(check, new Insets(3, 4, 0, 0));
+            preview.getChildren().add(check);
+        }
+
+        Label name = new Label(t.displayName());
+        name.setStyle("-fx-font-size: 0.846em; -fx-font-weight: bold;");
+        name.getStyleClass().add("lg-text-primary");
+        card.getChildren().addAll(preview, name);
+        UiKit.installLiquidPress(card);
+        card.setOnMouseClicked(e -> {
+            GlassThemeManager.setCustomWallpaperPath(null);
+            GlassThemeManager.setTheme(t);
+        });
+        return card;
+    }
+
+    private void pickCustomWallpaper() {
+        FileChooser fc = new FileChooser();
+        fc.setTitle("Chọn ảnh nền Liquid Glass");
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("Ảnh nền", "*.png", "*.jpg", "*.jpeg", "*.webp"));
+        File chosen = fc.showOpenDialog(ownerStage);
+        if (chosen != null) {
+            GlassThemeManager.setCustomWallpaperPath(chosen.getAbsolutePath());
+        }
+    }
+
+    private void showAvatarMenu() {
+        ContextMenu menu = new ContextMenu();
+        String handle = session.displayHandle().isEmpty() ? "" : " (" + session.displayHandle() + ")";
+        MenuItem who = new MenuItem(session.bestDisplayName() + handle + " • " + session.roleLabelVi());
+        who.setDisable(true);
+        MenuItem settingsItem = new MenuItem("Cài đặt hệ thống");
+        settingsItem.setOnAction(e -> switchNav(NavSection.SETTINGS));
+        MenuItem policyItem = new MenuItem("Chính sách & Hướng dẫn");
+        policyItem.setOnAction(e -> switchNav(NavSection.POLICIES));
+        MenuItem themeItem = new MenuItem("Đổi nhanh Sáng / Tối");
+        themeItem.setOnAction(e -> GlassThemeManager.toggleLightDark());
+        MenuItem logoutItem = new MenuItem("Đăng xuất");
+        logoutItem.setOnAction(e -> onLogout.run());
+        menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, policyItem, themeItem, new SeparatorMenuItem(), logoutItem);
+        menu.show(avatarMenuBtn, Side.TOP, 0, -6);
     }
 
     private VBox buildConversationPanel() {
         VBox panel = new VBox(9);
         panel.getStyleClass().add("glass-panel");
-        panel.setPrefWidth(308);
-        panel.setMinWidth(275);
+        panel.setPrefWidth(306);
+        panel.setMinWidth(272);
         panel.setMaxWidth(340);
         panel.setPadding(new Insets(14, 11, 10, 11));
 
-        // Header title + connection status
-        HBox titleRow = new HBox(8);
+        // Brand Header (replaces old blue Zalo rail branding)
+        HBox titleRow = new HBox(9);
         titleRow.setAlignment(Pos.CENTER_LEFT);
-        titleRow.setPadding(new Insets(0, 3, 0, 3));
-        Label titleLbl = new Label("Tin nhắn");
-        titleLbl.setStyle("-fx-font-size: 17px; -fx-font-weight: bold; -fx-text-fill: #0F172A;");
+        titleRow.setPadding(new Insets(0, 3, 2, 3));
+
+        StackPane brandMark = new StackPane();
+        brandMark.getStyleClass().add("brand-mark-pill");
+        Label pd = new Label("PD");
+        pd.setStyle("-fx-text-fill: #FFFFFF; -fx-font-weight: bold; -fx-font-size: 12.5px;");
+        brandMark.getChildren().add(pd);
+
+        Label titleLbl = new Label("PulseDesk");
+        titleLbl.setStyle("-fx-font-size: 1.308em; -fx-font-weight: bold;");
+        titleLbl.getStyleClass().add("lg-text-primary");
+
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
         HBox statusPill = new HBox(5, connIndicatorDot, connDotText);
         statusPill.setAlignment(Pos.CENTER_LEFT);
-        connDotText.setStyle("-fx-font-size: 10.5px; -fx-font-weight: bold; -fx-text-fill: #475569;");
+        connDotText.setStyle("-fx-font-size: 0.808em; -fx-font-weight: bold;");
+        connDotText.getStyleClass().add("lg-text-secondary");
         UiKit.installTooltip(statusPill, "Trạng thái kết nối thời gian thực");
-        titleRow.getChildren().addAll(titleLbl, sp, statusPill);
+        titleRow.getChildren().addAll(brandMark, titleLbl, sp, statusPill);
 
-        // Search row + compact Zalo group icons
+        // Search row + compact glass group icons
         HBox searchRow = new HBox(6);
         searchRow.setAlignment(Pos.CENTER_LEFT);
         StackPane searchWrap = new StackPane();
@@ -284,7 +595,6 @@ public class MainWorkspaceView extends StackPane {
         searchField.getStyleClass().add("zalo-search");
         VietnameseTelexIme.install(searchField);
         searchField.setStyle("-fx-padding: 7 30 7 32;");
-        Button clearSearchBtn = new Button();
         clearSearchBtn.setGraphic(UiKit.iconBox(UiKit.ICON_CLOSE, 11, "#64748B"));
         clearSearchBtn.getStyleClass().add("mini-clear-btn");
         UiKit.installTooltip(clearSearchBtn, "Xóa từ khóa tìm kiếm");
@@ -301,57 +611,58 @@ public class MainWorkspaceView extends StackPane {
             applyFilter();
         });
         searchField.setOnAction(e -> triggerLiveUserSearch(searchField.getText()));
-        StackPane searchIcon = UiKit.iconBox(UiKit.ICON_SEARCH, 15, "#64748B");
-        searchIcon.setMouseTransparent(true);
-        StackPane.setAlignment(searchIcon, Pos.CENTER_LEFT);
-        StackPane.setMargin(searchIcon, new Insets(0, 0, 0, 10));
-        searchWrap.getChildren().addAll(searchField, searchIcon, clearSearchBtn);
+        searchIconSlot.setMouseTransparent(true);
+        searchIconSlot.getChildren().setAll(UiKit.iconBox(UiKit.ICON_SEARCH, 15, "#64748B"));
+        StackPane.setAlignment(searchIconSlot, Pos.CENTER_LEFT);
+        StackPane.setMargin(searchIconSlot, new Insets(0, 0, 0, 10));
+        searchWrap.getChildren().addAll(searchField, searchIconSlot, clearSearchBtn);
         HBox.setHgrow(searchWrap, Priority.ALWAYS);
         searchRow.getChildren().add(searchWrap);
 
-        Button createGrpBtn = new Button();
         createGrpBtn.setGraphic(UiKit.iconBox(UiKit.ICON_GROUP_ADD, 16, "#334155"));
         createGrpBtn.getStyleClass().add("icon-btn");
         UiKit.installTooltip(createGrpBtn, "Tạo nhóm mới");
+        UiKit.installLiquidPress(createGrpBtn);
         createGrpBtn.setOnAction(e -> openCreateGroupDialog());
 
-        Button joinGrpBtn = new Button();
         joinGrpBtn.setGraphic(UiKit.iconBox(UiKit.ICON_GROUP_JOIN, 16, "#334155"));
         joinGrpBtn.getStyleClass().add("icon-btn");
         UiKit.installTooltip(joinGrpBtn, "Tham gia nhóm bằng mã phòng");
+        UiKit.installLiquidPress(joinGrpBtn);
         joinGrpBtn.setOnAction(e -> openJoinGroupDialog());
 
         searchRow.getChildren().addAll(createGrpBtn, joinGrpBtn);
-
         panel.getChildren().addAll(titleRow, searchRow);
 
-        // Pill filter tabs (Tất cả / Nhóm / Spam) dùng chung cho mọi người dùng
-        HBox tabsRow = new HBox(6, tabChatsBtn, tabGroupsBtn, tabSpamBtn);
-        tabsRow.setAlignment(Pos.CENTER_LEFT);
-        tabsRow.setPadding(new Insets(0, 2, 0, 2));
+        // Unified Liquid Glass Segmented Tab Bar with sliding indicator
+        segTrack.getStyleClass().add("liquid-seg-track");
+        segThumb.getStyleClass().add("liquid-seg-thumb");
+        segThumb.setMouseTransparent(true);
+        StackPane.setAlignment(segThumb, Pos.CENTER_LEFT);
+
+        tabChatsBtn.setMaxWidth(Double.MAX_VALUE);
+        tabGroupsBtn.setMaxWidth(Double.MAX_VALUE);
+        tabSpamBtn.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(tabChatsBtn, Priority.ALWAYS);
+        HBox.setHgrow(tabGroupsBtn, Priority.ALWAYS);
+        HBox.setHgrow(tabSpamBtn, Priority.ALWAYS);
         UiKit.installTooltip(tabChatsBtn, "Hiển thị tất cả trò chuyện riêng và nhóm");
         UiKit.installTooltip(tabGroupsBtn, "Chỉ hiển thị các nhóm bạn đã tham gia");
         UiKit.installTooltip(tabSpamBtn, "Hội thoại bị đánh dấu hoặc chặn Spam");
         tabChatsBtn.setOnAction(e -> { activeTab = SidebarTab.CHATS; syncTabs(); });
         tabGroupsBtn.setOnAction(e -> { activeTab = SidebarTab.GROUPS; syncTabs(); });
         tabSpamBtn.setOnAction(e -> { activeTab = SidebarTab.SPAM; syncTabs(); });
-        panel.getChildren().add(tabsRow);
 
-        // Pinned Zalo OA-style shortcut for AI Assistant
-        HBox aiShortcut = new HBox(10);
-        aiShortcut.getStyleClass().add("glass-shortcut-card");
-        aiShortcut.setAlignment(Pos.CENTER_LEFT);
-        StackPane aiAvatar = UiKit.createAvatar("AI", 38, true, true);
-        VBox aiText = new VBox(2);
-        Label aiName = new Label("Trợ lý AI 24/7");
-        aiName.setStyle("-fx-font-weight: bold; -fx-font-size: 13px; -fx-text-fill: #0F172A;");
-        Label aiSub = new Label("Giải đáp tức thì • Trích dẫn chuẩn");
-        aiSub.setStyle("-fx-font-size: 11px; -fx-text-fill: #0055D4;");
-        aiText.getChildren().addAll(aiName, aiSub);
-        aiShortcut.getChildren().addAll(aiAvatar, aiText);
-        UiKit.installTooltip(aiShortcut, "Mở Trợ lý AI hỏi đáp 24/7");
-        aiShortcut.setOnMouseClicked(e -> switchNav(NavSection.AI));
-        panel.getChildren().add(aiShortcut);
+        HBox tabsRow = new HBox(0, tabChatsBtn, tabGroupsBtn, tabSpamBtn);
+        tabsRow.setAlignment(Pos.CENTER);
+        segThumb.prefWidthProperty().bind(tabsRow.widthProperty().divide(3.0));
+        segThumb.minWidthProperty().bind(tabsRow.widthProperty().divide(3.0));
+        segThumb.maxWidthProperty().bind(tabsRow.widthProperty().divide(3.0));
+        segThumb.prefHeightProperty().bind(tabsRow.heightProperty());
+        segThumb.minHeightProperty().bind(tabsRow.heightProperty());
+        segTrack.getChildren().addAll(segThumb, tabsRow);
+        segTrack.widthProperty().addListener((obs, o, n) -> moveSegThumb(false));
+        panel.getChildren().add(segTrack);
 
         // Conversation list
         listView.setStyle("-fx-focus-color: transparent; -fx-faint-focus-color: transparent;");
@@ -379,18 +690,74 @@ public class MainWorkspaceView extends StackPane {
         VBox.setVgrow(listView, Priority.ALWAYS);
         panel.getChildren().add(listView);
 
+        // Compact bottom sidebar controls: VI/EN • Light/Dark • 6-Theme Picker • Avatar Menu
+        HBox bottomBar = new HBox(7);
+        bottomBar.setAlignment(Pos.CENTER_LEFT);
+        bottomBar.setPadding(new Insets(4, 2, 0, 2));
+
+        imePillBtn.setOnAction(e -> VietnameseTelexIme.toggleEnabled());
+        UiKit.installLiquidPress(imePillBtn);
+
+        lightDarkBtn.getStyleClass().add("glass-mini-pill");
+        lightDarkBtn.setStyle("-fx-padding: 0; -fx-min-width: 32; -fx-max-width: 32;");
+        UiKit.installLiquidPress(lightDarkBtn);
+        lightDarkBtn.setOnAction(e -> GlassThemeManager.toggleLightDark());
+
+        themePickerBtn.getStyleClass().add("glass-mini-pill");
+        themePickerBtn.setStyle("-fx-padding: 0; -fx-min-width: 32; -fx-max-width: 32;");
+        UiKit.installTooltip(themePickerBtn, "Chọn 1 trong 6 Theme nền Liquid Glass / ảnh nền tùy ý");
+        UiKit.installLiquidPress(themePickerBtn);
+        themePickerBtn.setOnAction(e -> toggleThemePopup());
+
+        Region bSpacer = new Region();
+        HBox.setHgrow(bSpacer, Priority.ALWAYS);
+
+        avatarSlot.setAlignment(Pos.CENTER);
+        avatarMenuBtn.setGraphic(avatarSlot);
+        avatarMenuBtn.setStyle("-fx-background-color: transparent; -fx-padding: 0; -fx-cursor: hand;");
+        UiKit.installLiquidPress(avatarMenuBtn);
+        avatarMenuBtn.setOnAction(e -> showAvatarMenu());
+        refreshRailAvatar();
+
+        bottomBar.getChildren().addAll(imePillBtn, lightDarkBtn, themePickerBtn, bSpacer, avatarMenuBtn);
+        panel.getChildren().add(bottomBar);
+
         syncTabs();
         return panel;
+    }
+
+    private void moveSegThumb(boolean animate) {
+        int idx = switch (activeTab) {
+            case CHATS -> 0;
+            case GROUPS -> 1;
+            case SPAM -> 2;
+        };
+        double w = segThumb.getWidth();
+        if (w <= 0) w = segTrack.getWidth() / 3.0;
+        double targetX = idx * Math.max(0, w);
+        if (!animate) {
+            segThumb.setTranslateX(targetX);
+        } else {
+            UiKit.playSlideX(segThumb, targetX, 150);
+        }
     }
 
     private void syncTabs() {
         tabChatsBtn.getStyleClass().setAll(activeTab == SidebarTab.CHATS ? "pill-tab-active" : "pill-tab");
         tabGroupsBtn.getStyleClass().setAll(activeTab == SidebarTab.GROUPS ? "pill-tab-active" : "pill-tab");
         tabSpamBtn.getStyleClass().setAll(activeTab == SidebarTab.SPAM ? "pill-tab-active" : "pill-tab");
+        moveSegThumb(true);
         applyFilter();
     }
 
     private void switchNav(NavSection target) {
+        boolean changed = (this.activeNav != target) || !rightStage.getChildren().contains(switch (target) {
+            case AI -> aiView;
+            case KNOWLEDGE -> kbView != null ? kbView : chatPane;
+            case POLICIES -> policiesView;
+            case SETTINGS -> settingsView;
+            default -> chatPane;
+        });
         activeNav = target;
         syncRailButtons();
         javafx.scene.Node view = switch (target) {
@@ -400,7 +767,18 @@ public class MainWorkspaceView extends StackPane {
             case SETTINGS -> settingsView;
             default -> chatPane;
         };
-        rightStage.getChildren().setAll(view);
+        if (target == NavSection.CHAT) {
+            rightStage.getStyleClass().remove("glass-panel");
+            rightStage.getChildren().setAll(view);
+        } else {
+            if (!rightStage.getStyleClass().contains("glass-panel")) {
+                rightStage.getStyleClass().add("glass-panel");
+            }
+            rightStage.getChildren().setAll(view);
+        }
+        if (changed) {
+            UiKit.animateViewEnter(view);
+        }
         if (target == NavSection.KNOWLEDGE && kbView != null) {
             kbView.reloadAll();
         } else if (target == NavSection.SETTINGS) {
@@ -694,7 +1072,8 @@ public class MainWorkspaceView extends StackPane {
 
         Label errorLbl = new Label("");
         errorLbl.setWrapText(true);
-        errorLbl.setStyle("-fx-text-fill: #DC2626; -fx-font-size: 12px;");
+        errorLbl.setStyle("-fx-font-size: 0.923em;");
+        errorLbl.getStyleClass().add("lg-text-danger");
 
         Button createBtn = new Button("Tạo nhóm");
         createBtn.getStyleClass().add("btn-primary");
@@ -720,10 +1099,12 @@ public class MainWorkspaceView extends StackPane {
                 StackPane av = UiKit.createAvatar(u.bestDisplayName(), 34, false);
                 VBox meta = new VBox(1);
                 Label nLbl = new Label(u.bestDisplayName());
-                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 12.5px; -fx-text-fill: #0F172A;");
+                nLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
+                nLbl.getStyleClass().add("lg-text-primary");
                 String handle = u.displayHandle().isEmpty() ? u.email() : u.displayHandle();
                 Label hLbl = new Label(handle);
-                hLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: #0055D4;");
+                hLbl.setStyle("-fx-font-size: 0.846em;");
+                hLbl.getStyleClass().add("lg-text-accent");
                 meta.getChildren().addAll(nLbl, hLbl);
                 HBox.setHgrow(meta, Priority.ALWAYS);
 
@@ -820,6 +1201,7 @@ public class MainWorkspaceView extends StackPane {
         Scene sc = new Scene(root, 460, 560);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
         nameF.requestFocus();
@@ -839,11 +1221,12 @@ public class MainWorkspaceView extends StackPane {
 
         TextField codeF = new TextField();
         codeF.setPromptText("VD: 770324");
-        codeF.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;");
+        codeF.setStyle("-fx-font-size: 1.154em; -fx-font-weight: bold;");
 
         Label errorLbl = new Label("");
         errorLbl.setWrapText(true);
-        errorLbl.setStyle("-fx-text-fill: #DC2626; -fx-font-size: 12px;");
+        errorLbl.setStyle("-fx-font-size: 0.923em;");
+        errorLbl.getStyleClass().add("lg-text-danger");
 
         Button joinBtn = new Button("Tham gia");
         joinBtn.getStyleClass().add("btn-primary");
@@ -898,6 +1281,7 @@ public class MainWorkspaceView extends StackPane {
         Scene sc = new Scene(root, 400, 250);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
+        UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
         codeF.requestFocus();
@@ -1091,12 +1475,14 @@ public class MainWorkspaceView extends StackPane {
             HBox top = new HBox(6);
             top.setAlignment(Pos.CENTER_LEFT);
             Label title = new Label(item.title());
-            title.setStyle("-fx-font-weight: bold; -fx-font-size: 13px; -fx-text-fill: #0F172A;");
+            title.setStyle("-fx-font-weight: bold; -fx-font-size: 1.000em;");
+            title.getStyleClass().add("lg-text-primary");
             title.setMaxWidth(Double.MAX_VALUE);
             title.setTextOverrun(OverrunStyle.ELLIPSIS);
             HBox.setHgrow(title, Priority.ALWAYS);
             Label time = new Label(item.lastTimestamp() == null ? "" : item.lastTimestamp());
-            time.setStyle("-fx-font-size: 10.5px; -fx-text-fill: #64748B;");
+            time.setStyle("-fx-font-size: 0.808em;");
+            time.getStyleClass().add("lg-text-muted");
             time.setMinWidth(Region.USE_PREF_SIZE);
             top.getChildren().addAll(title, time);
 
@@ -1105,7 +1491,8 @@ public class MainWorkspaceView extends StackPane {
                     && item.lastMessage() != null && !item.lastMessage().isBlank()) {
                 String handleText = item.subtitle().split("•")[0].trim();
                 handleLbl = new Label(handleText);
-                handleLbl.setStyle("-fx-font-size: 10.5px; -fx-text-fill: #0055D4; -fx-font-weight: bold;");
+                handleLbl.setStyle("-fx-font-size: 0.808em; -fx-font-weight: bold;");
+                handleLbl.getStyleClass().add("lg-text-accent");
             }
 
             HBox mid = new HBox(6);
