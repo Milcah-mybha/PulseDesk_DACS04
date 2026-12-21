@@ -232,8 +232,7 @@ public class OrgKnowledgeInheritanceService {
                     return Optional.empty();
                 }
 
-                boolean isInternal = conversationId.startsWith("dm_") || conversationId.startsWith("grp_");
-                String scope = isInternal ? "INTERNAL_ONLY" : "PUBLIC_CUSTOMER";
+                boolean isInternalConv = conversationId.startsWith("dm_") || conversationId.startsWith("grp_") || conversationId.startsWith("group_");
 
                 String detectedCustomerName = null;
                 List<String> questionTurns = new ArrayList<>();
@@ -242,11 +241,11 @@ public class OrgKnowledgeInheritanceService {
                 String latestContributorName = resolvedByName;
                 String latestContributorRole = resolvedByRole;
 
-                if (!isInternal) {
+                if (!isInternalConv) {
                     for (MessageDocument m : messages) {
-                        if (m == null || m.getContent() == null) continue;
+                        if (m == null || m.isRecalled() || m.getContent() == null) continue;
                         String content = m.getContent().trim();
-                        if (content.length() < 6) continue;
+                        if (content.length() < 6 || isAiBoilerplateText(content)) continue;
                         if (m.getSenderType() == SenderType.CUSTOMER) {
                             if (detectedCustomerName == null && m.getSenderName() != null && !m.getSenderName().isBlank()) {
                                 detectedCustomerName = m.getSenderName().trim();
@@ -269,7 +268,13 @@ public class OrgKnowledgeInheritanceService {
                     }
                 } else {
                     List<MessageDocument> nonSystem = messages.stream()
-                            .filter(m -> m != null && m.getSenderType() != SenderType.SYSTEM && m.getContent() != null && m.getContent().trim().length() >= 8)
+                            .filter(m -> m != null
+                                    && !m.isRecalled()
+                                    && m.getSenderType() != SenderType.SYSTEM
+                                    && m.getSenderType() != SenderType.AI_ASSISTANT
+                                    && m.getContent() != null
+                                    && m.getContent().trim().length() >= 8
+                                    && !isAiBoilerplateText(m.getContent()))
                             .toList();
                     if (nonSystem.size() >= 2) {
                         MessageDocument pickedQ = null;
@@ -372,17 +377,22 @@ public class OrgKnowledgeInheritanceService {
                     }
                 }
 
-                // Tránh tạo trùng bản chưng cất nếu bấm Hoàn tất nhiều lần trên cùng hội thoại
-                String normQ = VietnameseSemanticScorer.normalizeVietnamese(cleanQ);
-                String normA = VietnameseSemanticScorer.normalizeVietnamese(cleanA);
-                for (ConsultationMemoryDocument existing : loadAllMemories()) {
-                    if (conversationId.equals(existing.getSourceConversationId())
-                            && !"REJECTED".equalsIgnoreCase(existing.getApprovalStatus())
-                            && normQ.equals(VietnameseSemanticScorer.normalizeVietnamese(existing.getCanonicalQuestion()))
-                            && normA.equals(VietnameseSemanticScorer.normalizeVietnamese(existing.getVerifiedAnswer()))) {
-                        existing.setUpdatedAt(Instant.now());
-                        return Optional.of(saveMemory(existing));
-                    }
+                String scope = resolveLearningScopeForConversation(conversationId);
+                String ownerKey = SCOPE_PERSONAL.equals(scope)
+                        ? com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(latestContributorId)
+                        : null;
+                String targetGroupId = SCOPE_GROUP.equals(scope) ? conversationId.trim() : null;
+
+                if (!isSubstantiveConsultationPair(cleanQ, cleanA)) {
+                    log.debug("Bỏ qua chưng cất câu trao đổi ngắn/xã giao tại [{}]", conversationId);
+                    return Optional.empty();
+                }
+
+                Optional<ConsultationMemoryDocument> evolved = evolveOrTouchScopedMemory(
+                        scope, ownerKey, targetGroupId, conversationId, cleanQ, cleanA, category, ""
+                );
+                if (evolved.isPresent()) {
+                    return evolved;
                 }
 
                 String department = inferDepartment(category, latestContributorRole);
@@ -398,10 +408,13 @@ public class OrgKnowledgeInheritanceService {
                         latestContributorRole,
                         conversationId,
                         "distill_" + System.currentTimeMillis(),
-                        autoApprove
+                        autoApprove,
+                        false,
+                        ownerKey,
+                        targetGroupId
                 );
-                log.info("🧠 Đã chưng cất tri thức từ hội thoại [{}] của [{}] -> trạng thái [{}]",
-                        conversationId, saved.getContributorName(), saved.getApprovalStatus());
+                log.info("🧠 Đã chưng cất tri thức [{}] từ hội thoại [{}] của [{}] -> trạng thái [{}]",
+                        saved.getScope(), conversationId, saved.getContributorName(), saved.getApprovalStatus());
                 return Optional.of(saved);
             } catch (Exception ex) {
                 log.warn("Không thể chưng cất tri thức từ hội thoại {}: {}", conversationId, ex.getMessage());
@@ -410,10 +423,64 @@ public class OrgKnowledgeInheritanceService {
         }, distillationExecutor);
     }
 
+    private static String resolveLearningScopeForConversation(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return SCOPE_PERSONAL;
+        }
+        String conv = conversationId.trim();
+        if (conv.startsWith("support_")) {
+            return SCOPE_PUBLIC;
+        }
+        if (conv.startsWith("grp_") || conv.startsWith("group_")) {
+            return SCOPE_GROUP;
+        }
+        return SCOPE_PERSONAL;
+    }
+
+    public static boolean isSubstantiveConsultationPair(String cleanQ, String cleanA) {
+        if (cleanQ == null || cleanA == null) return false;
+        String q = cleanQ.trim();
+        String a = cleanA.trim();
+        if (q.length() < 10 || a.length() < 18) return false;
+        if (isAiBoilerplateText(q) || isAiBoilerplateText(a)) return false;
+
+        String normA = VietnameseSemanticScorer.normalizeVietnamese(a);
+        if (normA.isBlank()
+                || normA.equals("mai nha")
+                || normA.equals("ok")
+                || normA.equals("oke")
+                || normA.equals("okie")
+                || normA.equals("chot nhe")
+                || normA.equals("cam on")
+                || normA.equals("da ro")
+                || normA.equals("duoc roi")
+                || normA.equals("de xem")
+                || normA.equals("cho chut")
+                || normA.equals("hahaha")
+                || normA.equals("hehe")
+                || normA.equals("vang")
+                || normA.equals("uh")
+                || normA.startsWith("ok chot")
+                || normA.startsWith("ok nhe")
+                || (normA.startsWith("cam on ") && normA.length() < 35)) {
+            return false;
+        }
+
+        String[] aWords = normA.split("\\s+");
+        if (aWords.length < 4) return false;
+        int meaningfulWords = 0;
+        for (String w : aWords) {
+            if (w.length() >= 2) meaningfulWords++;
+        }
+        if (meaningfulWords < 3) return false;
+
+        return q.contains("?") || looksLikeSubstantiveQuestion(q);
+    }
+
     private static boolean looksLikeSubstantiveQuestion(String content) {
         if (content == null) return false;
         String trimmed = content.trim();
-        if (trimmed.length() < 12) return false;
+        if (trimmed.length() < 10) return false;
         if (trimmed.contains("?")) return true;
         String norm = VietnameseSemanticScorer.normalizeVietnamese(trimmed);
         return norm.contains("quy trinh")
@@ -421,16 +488,42 @@ public class OrgKnowledgeInheritanceService {
                 || norm.contains("xu ly")
                 || norm.contains("lam sao")
                 || norm.contains("nhu the nao")
+                || norm.contains("the nao")
                 || norm.contains("tai sao")
                 || norm.contains("bao lau")
                 || norm.contains("cau hinh")
-                || norm.contains("thu tu nao");
+                || norm.contains("thu tu nao")
+                || norm.contains("con khong")
+                || norm.contains("con hang")
+                || norm.contains("gia ")
+                || norm.contains("bao nhieu")
+                || norm.contains("tu van")
+                || norm.contains("nen mua")
+                || norm.contains("chon ")
+                || norm.contains("laptop")
+                || norm.contains("tra gop")
+                || norm.contains("bao hanh")
+                || norm.contains("doi moi")
+                || norm.contains("nang cap")
+                || norm.contains("ram")
+                || norm.contains("ssd")
+                || norm.contains("giao hang")
+                || norm.contains("hoa don")
+                || norm.contains("vat")
+                || norm.contains("pin")
+                || norm.contains("man hinh")
+                || norm.contains("ho tro")
+                || norm.contains("cho hoi")
+                || norm.contains("co sac")
+                || norm.contains("sac duoc")
+                || norm.contains("co ho tro");
     }
 
     /**
-     * Tự động học trí nhớ AI từ mọi cuộc hội thoại 2 chiều (DM, nhóm nội bộ, CSKH).
-     * Chỉ ghi nhận khi có trao đổi từ ít nhất 2 người khác nhau, ẩn danh PII,
-     * chống trùng lặp và tự duyệt APPROVED nếu không xung đột với tri thức cũ.
+     * Tự động học trí nhớ AI từ mọi cuộc hội thoại 2 chiều có nội dung tư vấn thực chất.
+     * - Lọc chặt câu xã giao / trả lời quá ngắn ("mai nha", "ok")
+     * - Cách ly đúng phạm vi: DM -> PERSONAL của người tư vấn, Group -> GROUP, Support -> PUBLIC_CUSTOMER
+     * - Tiến hóa phiên bản (v1 -> v2) nếu hỏi lại cùng chủ đề với câu trả lời cập nhật
      */
     public CompletableFuture<Optional<ConsultationMemoryDocument>> autoLearnFromConversationAsync(
             String conversationId,
@@ -451,10 +544,11 @@ public class OrgKnowledgeInheritanceService {
 
                 List<MessageDocument> nonSystem = messages.stream()
                         .filter(m -> m != null
+                                && !m.isRecalled()
                                 && m.getSenderType() != SenderType.SYSTEM
                                 && m.getSenderType() != SenderType.AI_ASSISTANT
                                 && m.getContent() != null
-                                && m.getContent().trim().length() >= 6
+                                && m.getContent().trim().length() >= 8
                                 && !isAiBoilerplateText(m.getContent()))
                         .toList();
                 if (nonSystem.size() < 2) {
@@ -478,43 +572,11 @@ public class OrgKnowledgeInheritanceService {
 
                 String cleanQ = PiiRedactor.redact(prevOtherMsg.getContent().trim(), null).redactedText().trim();
                 String cleanA = PiiRedactor.redact(lastMsg.getContent().trim(), null).redactedText().trim();
-                if (cleanQ.length() < 6 || cleanA.length() < 6) {
+                if (!isSubstantiveConsultationPair(cleanQ, cleanA)) {
                     return Optional.empty();
                 }
 
-                Optional<ConsultationMemoryDocument> dup = touchDuplicateMemory(conversationId, cleanQ, cleanA);
-                if (dup.isPresent()) {
-                    return dup;
-                }
-
-                String category = inferCategory(cleanQ + " " + cleanA);
-                if (geminiAiService != null && geminiAiService.isConfigured()) {
-                    try {
-                        var distilledOpt = geminiAiService.distillConsultationQaAsync(cleanQ, cleanA)
-                                .get(4, TimeUnit.SECONDS);
-                        if (distilledOpt != null && distilledOpt.isPresent()) {
-                            var distilled = distilledOpt.get();
-                            if (distilled.question() != null && distilled.question().trim().length() >= 6) {
-                                cleanQ = PiiRedactor.redact(distilled.question(), null).redactedText().trim();
-                            }
-                            if (distilled.answer() != null && distilled.answer().trim().length() >= 6) {
-                                cleanA = PiiRedactor.redact(distilled.answer(), null).redactedText().trim();
-                            }
-                            if (distilled.category() != null && !distilled.category().isBlank()) {
-                                category = distilled.category().trim();
-                            }
-                        }
-                    } catch (Exception ex) {
-                        log.debug("Fallback tự học nội bộ cho {}: {}", conversationId, ex.getMessage());
-                    }
-                }
-
-                dup = touchDuplicateMemory(conversationId, cleanQ, cleanA);
-                if (dup.isPresent()) {
-                    return dup;
-                }
-
-                String scope = conversationId.startsWith("support_") ? "PUBLIC_CUSTOMER" : "INTERNAL_ONLY";
+                String scope = resolveLearningScopeForConversation(conversationId);
                 String contributorId = (lastMsg.getSenderId() != null && !lastMsg.getSenderId().isBlank())
                         ? lastMsg.getSenderId()
                         : actorUserId;
@@ -528,11 +590,48 @@ public class OrgKnowledgeInheritanceService {
                     default -> "CUSTOMER";
                 }
                         : actorRole;
-                String department = inferDepartment(category, contributorRole);
-
+                String ownerKey = SCOPE_PERSONAL.equals(scope)
+                        ? com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(contributorId)
+                        : null;
+                String targetGroupId = SCOPE_GROUP.equals(scope) ? conversationId.trim() : null;
                 String realSourceMsgId = (lastMsg.getId() != null && !lastMsg.getId().isBlank())
                         ? lastMsg.getId().trim()
                         : ("auto_" + System.currentTimeMillis());
+
+                String category = inferCategory(cleanQ + " " + cleanA);
+                if (geminiAiService != null && geminiAiService.isConfigured()) {
+                    try {
+                        var distilledOpt = geminiAiService.distillConsultationQaAsync(cleanQ, cleanA)
+                                .get(4, TimeUnit.SECONDS);
+                        if (distilledOpt != null && distilledOpt.isPresent()) {
+                            var distilled = distilledOpt.get();
+                            if (distilled.question() != null && distilled.question().trim().length() >= 8) {
+                                cleanQ = PiiRedactor.redact(distilled.question(), null).redactedText().trim();
+                            }
+                            if (distilled.answer() != null && distilled.answer().trim().length() >= 10) {
+                                cleanA = PiiRedactor.redact(distilled.answer(), null).redactedText().trim();
+                            }
+                            if (distilled.category() != null && !distilled.category().isBlank()) {
+                                category = distilled.category().trim();
+                            }
+                        }
+                    } catch (Exception ex) {
+                        log.debug("Fallback tự học nội bộ cho {}: {}", conversationId, ex.getMessage());
+                    }
+                }
+
+                if (!isSubstantiveConsultationPair(cleanQ, cleanA)) {
+                    return Optional.empty();
+                }
+
+                Optional<ConsultationMemoryDocument> evolved = evolveOrTouchScopedMemory(
+                        scope, ownerKey, targetGroupId, conversationId, cleanQ, cleanA, category, realSourceMsgId
+                );
+                if (evolved.isPresent()) {
+                    return evolved;
+                }
+
+                String department = inferDepartment(category, contributorRole);
                 ConsultationMemoryDocument saved = captureManualKnowledge(
                         cleanQ,
                         cleanA,
@@ -545,15 +644,96 @@ public class OrgKnowledgeInheritanceService {
                         conversationId,
                         realSourceMsgId,
                         false,
-                        true
+                        true,
+                        ownerKey,
+                        targetGroupId
                 );
-                log.debug("Tự học trí nhớ AI từ [{}] -> trạng thái [{}]", conversationId, saved.getApprovalStatus());
+                saved.setReviewedBy("Tự động học từ hội thoại");
+                saved.setReviewedAt(Instant.now());
+                saved = saveMemory(saved);
+                log.debug("Tự học trí nhớ AI [{}] từ [{}] -> trạng thái [{}]", saved.getScope(), conversationId, saved.getApprovalStatus());
                 return Optional.of(saved);
             } catch (Exception ex) {
                 log.warn("Không thể tự học trí nhớ AI từ hội thoại {}: {}", conversationId, ex.getMessage());
                 return Optional.empty();
             }
         }, distillationExecutor);
+    }
+
+    private Optional<ConsultationMemoryDocument> evolveOrTouchScopedMemory(
+            String scope,
+            String ownerKey,
+            String targetGroupId,
+            String conversationId,
+            String cleanQ,
+            String cleanA,
+            String category,
+            String sourceMsgId
+    ) {
+        String resolvedScope = normalizeScope(scope);
+        String normOwner = com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(ownerKey);
+        String normGroup = targetGroupId != null ? targetGroupId.trim() : "";
+        String normQ = VietnameseSemanticScorer.normalizeVietnamese(cleanQ);
+        String normA = VietnameseSemanticScorer.normalizeVietnamese(cleanA);
+
+        ConsultationMemoryDocument bestSemanticMatch = null;
+        double bestSim = 0.0;
+
+        for (ConsultationMemoryDocument existing : loadAllMemories()) {
+            String st = existing.getApprovalStatus() != null ? existing.getApprovalStatus().toUpperCase(Locale.ROOT) : "";
+            if ("REJECTED".equals(st) || "SUPERSEDED".equals(st) || "DELETED".equals(st)) {
+                continue;
+            }
+            String existingScope = normalizeScope(existing.getScope());
+            if (!resolvedScope.equals(existingScope)) {
+                continue;
+            }
+            if (SCOPE_PERSONAL.equals(resolvedScope)) {
+                String existingOwner = com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(existing.getOwnerUserId());
+                if (normOwner.isBlank() || !normOwner.equals(existingOwner)) continue;
+            } else if (SCOPE_GROUP.equals(resolvedScope)) {
+                String existingGroup = existing.getTargetConversationId() != null ? existing.getTargetConversationId().trim() : "";
+                if (normGroup.isBlank() || !normGroup.equals(existingGroup)) continue;
+            }
+
+            String existingNormQ = VietnameseSemanticScorer.normalizeVietnamese(existing.getCanonicalQuestion());
+            String existingNormA = VietnameseSemanticScorer.normalizeVietnamese(existing.getVerifiedAnswer());
+            if (normQ.equals(existingNormQ) && normA.equals(existingNormA)) {
+                existing.setReuseCount(existing.getReuseCount() + 1);
+                existing.setUpdatedAt(Instant.now());
+                return Optional.of(saveMemory(existing));
+            }
+            double qSim = VietnameseSemanticScorer.lexicalConceptSimilarity(cleanQ, existing.getCanonicalQuestion());
+            if (qSim >= 0.72 && qSim > bestSim) {
+                bestSim = qSim;
+                bestSemanticMatch = existing;
+            }
+        }
+
+        if (bestSemanticMatch != null) {
+            bestSemanticMatch.setVerifiedAnswer(cleanA);
+            bestSemanticMatch.setVersion(Math.max(1, bestSemanticMatch.getVersion()) + 1);
+            bestSemanticMatch.setReuseCount(bestSemanticMatch.getReuseCount() + 1);
+            if (category != null && !category.isBlank()) {
+                bestSemanticMatch.setCategory(category.trim());
+            }
+            if (sourceMsgId != null && !sourceMsgId.isBlank()) {
+                bestSemanticMatch.setSourceMessageId(sourceMsgId.trim());
+            }
+            bestSemanticMatch.setTags(buildTags(
+                    bestSemanticMatch.getCanonicalQuestion(),
+                    cleanA,
+                    bestSemanticMatch.getCategory()
+            ));
+            bestSemanticMatch.setEmbeddingVector(generateEmbeddingSafe(
+                    bestSemanticMatch.getCanonicalQuestion() + "\n" + cleanA
+            ));
+            bestSemanticMatch.setReviewedBy("Tự cập nhật từ hội thoại");
+            bestSemanticMatch.setReviewedAt(Instant.now());
+            bestSemanticMatch.setUpdatedAt(Instant.now());
+            return Optional.of(saveMemory(bestSemanticMatch));
+        }
+        return Optional.empty();
     }
 
     /**
@@ -837,8 +1017,17 @@ public class OrgKnowledgeInheritanceService {
         }
         if (editedScope != null && !editedScope.isBlank()) {
             String nextScope = normalizeScope(editedScope);
-            if (isOrgWideScope(doc.getScope()) && isOrgWideScope(nextScope)) {
+            if (isOrgWideScope(nextScope)) {
                 doc.setScope(nextScope);
+                doc.setOwnerUserId(null);
+                doc.setTargetConversationId(null);
+            } else if (SCOPE_PERSONAL.equals(nextScope) && !SCOPE_PERSONAL.equals(doc.getScope())) {
+                doc.setScope(SCOPE_PERSONAL);
+                String fallbackOwner = (doc.getOwnerUserId() != null && !doc.getOwnerUserId().isBlank())
+                        ? doc.getOwnerUserId()
+                        : doc.getContributorId();
+                doc.setOwnerUserId(com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(fallbackOwner));
+                doc.setTargetConversationId(null);
             }
         }
         if (contentChanged) {
@@ -863,6 +1052,26 @@ public class OrgKnowledgeInheritanceService {
                 doc.setApprovalStatus("APPROVED");
             }
             case "APPROVE" -> {
+                doc.setApprovalStatus("APPROVED");
+                doc.setConflictWithMemoryId(null);
+                doc.setConflictSimilarity(0.0);
+            }
+            case "EDIT" -> {
+                if (doc.getApprovalStatus() == null || doc.getApprovalStatus().isBlank()
+                        || "PENDING_REVIEW".equalsIgnoreCase(doc.getApprovalStatus())
+                        || "NEEDS_REVIEW".equalsIgnoreCase(doc.getApprovalStatus())) {
+                    doc.setApprovalStatus("APPROVED");
+                }
+                if (contentChanged) {
+                    doc.setVersion(Math.max(1, doc.getVersion()) + 1);
+                }
+                doc.setConflictWithMemoryId(null);
+                doc.setConflictSimilarity(0.0);
+            }
+            case "PROMOTE_TO_SHARED" -> {
+                doc.setScope(SCOPE_PUBLIC);
+                doc.setOwnerUserId(null);
+                doc.setTargetConversationId(null);
                 doc.setApprovalStatus("APPROVED");
                 doc.setConflictWithMemoryId(null);
                 doc.setConflictSimilarity(0.0);
@@ -1245,7 +1454,7 @@ public class OrgKnowledgeInheritanceService {
                 if (ownerKey.isBlank() || !safeCallerKeys.contains(ownerKey)) {
                     continue;
                 }
-                priorityBoost = 0.14;
+                priorityBoost = 0.12;
             } else if (SCOPE_GROUP.equals(scope)) {
                 String targetConv = doc.getTargetConversationId() != null ? doc.getTargetConversationId().trim() : "";
                 if (safeConvId.isBlank() || !safeConvId.equals(targetConv)) {
@@ -1254,12 +1463,14 @@ public class OrgKnowledgeInheritanceService {
                 priorityBoost = 0.10;
             } else if (!allowInternal && SCOPE_INTERNAL.equals(scope)) {
                 continue;
+            } else if (SCOPE_PUBLIC.equals(scope)) {
+                priorityBoost = 0.06;
             }
             String combinedText = doc.getCanonicalQuestion() + "\n" + doc.getVerifiedAnswer()
                     + " " + String.join(" ", doc.getTags());
             double hybrid = VietnameseSemanticScorer.hybridScore(query, queryVector, combinedText, doc.getEmbeddingVector());
             double questionOnly = VietnameseSemanticScorer.lexicalConceptSimilarity(query, doc.getCanonicalQuestion());
-            double base = Math.max(hybrid, questionOnly * 0.96);
+            double base = Math.max(hybrid, questionOnly * 0.98);
             double finalScore = VietnameseSemanticScorer.applyTrustAndRecencyAdjustment(
                     base,
                     false,
@@ -1294,10 +1505,13 @@ public class OrgKnowledgeInheritanceService {
             if (doc.isInternalOnly() && !allowInternal) {
                 continue;
             }
-            String combinedText = (doc.getTitle() != null ? doc.getTitle() : "")
+            String title = doc.getTitle() != null ? doc.getTitle() : "";
+            String combinedText = title
                     + "\n" + (doc.getContent() != null ? doc.getContent() : "")
                     + " " + String.join(" ", doc.getTags() != null ? doc.getTags() : List.of());
-            double base = VietnameseSemanticScorer.hybridScore(query, queryVector, combinedText, doc.getEmbeddingVector());
+            double hybrid = VietnameseSemanticScorer.hybridScore(query, queryVector, combinedText, doc.getEmbeddingVector());
+            double titleOnly = VietnameseSemanticScorer.lexicalConceptSimilarity(query, title);
+            double base = Math.max(hybrid, titleOnly * 0.95);
             double finalScore = VietnameseSemanticScorer.applyTrustAndRecencyAdjustment(
                     base,
                     true,

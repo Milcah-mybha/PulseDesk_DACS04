@@ -39,7 +39,7 @@ public class GeminiAiService {
     private static final Logger log = LoggerFactory.getLogger(GeminiAiService.class);
 
     private static final String GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
-    private static final double CONTEXTUAL_RELEVANCE_THRESHOLD = 0.52;
+    private static final double CONTEXTUAL_RELEVANCE_THRESHOLD = 0.40;
 
     @Value("${pulsedesk.ai.gemini.api-key:}")
     private String apiKey;
@@ -422,13 +422,26 @@ public class GeminiAiService {
             int maxTokens,
             int timeoutSeconds
     ) {
+        return callGeminiText(systemInstruction, contents, temp, maxTokens, timeoutSeconds, false);
+    }
+
+    private String callGeminiText(
+            String systemInstruction,
+            List<Map<String, Object>> contents,
+            double temp,
+            int maxTokens,
+            int timeoutSeconds,
+            boolean enableGoogleSearch
+    ) {
         try {
             String endpoint = GEMINI_API_BASE + modelName + ":generateContent?key=" + apiKey.trim();
-            Map<String, Object> requestBody = Map.of(
-                    "systemInstruction", Map.of("parts", List.of(Map.of("text", systemInstruction))),
-                    "contents", contents,
-                    "generationConfig", Map.of("temperature", temp, "maxOutputTokens", maxTokens)
-            );
+            java.util.Map<String, Object> requestBody = new java.util.LinkedHashMap<>();
+            requestBody.put("systemInstruction", Map.of("parts", List.of(Map.of("text", systemInstruction))));
+            requestBody.put("contents", contents);
+            requestBody.put("generationConfig", Map.of("temperature", temp, "maxOutputTokens", maxTokens));
+            if (enableGoogleSearch) {
+                requestBody.put("tools", List.of(Map.of("google_search", Map.of())));
+            }
             String jsonPayload = objectMapper.writeValueAsString(requestBody);
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint))
@@ -2528,15 +2541,21 @@ public class GeminiAiService {
                 prompt.append("=== TRI THỨC LIÊN QUAN ===\nKhông có tài liệu/chính sách nào khớp trực tiếp với chủ đề này. TUYỆT ĐỐI không tự bịa nguồn tài liệu hoặc trích dẫn quy trình hoàn tiền/bảo hành không liên quan.\n\n");
             }
 
-            prompt.append("Hãy tạo 3 phương án tin nhắn trả lời ngắn gọn, khác nhau (từ xác nhận nhanh -> hỏi rõ/trao đổi -> chủ động hành động) để người dùng bấm gửi ngay. ")
+            prompt.append("Hãy tạo 3 phương án tin nhắn trả lời ngắn gọn, tự nhiên theo đúng phong cách xưng hô cá nhân để người dùng bấm gửi ngay cho khách/người đối thoại. ")
+                    .append("Nếu chưa có tài liệu nội bộ khớp trực tiếp, có thể tra cứu Google Search để lấy thông tin sản phẩm/chính sách chuẩn xác nhất (nhưng không bịa đặt giá hay khuyến mãi nội bộ). ")
                     .append("Chỉ trả về JSON array hợp lệ dạng: [{\"text\":\"...\",\"source\":\"...\"},{\"text\":\"...\",\"source\":\"...\"},{\"text\":\"...\",\"source\":\"...\"}]");
 
-            String systemInstruction = "Bạn là trợ lý gợi ý tin nhắn thông minh của PulseDesk. Luôn nhập vai ĐÚNG người dùng hiện tại, bắt chước tự nhiên thói quen xưng hô/độ dài của họ, bám sát diễn biến cuối cùng của đoạn chat và chỉ trả về JSON array hợp lệ.";
+            double bestKbScore = 0.0;
+            if (hasMem) bestKbScore = Math.max(bestKbScore, relevantMemories.get(0).score());
+            if (hasDocs) bestKbScore = Math.max(bestKbScore, relevantDocs.get(0).score());
+            boolean useGoogleSearch = (!hasMem && !hasDocs) || bestKbScore < 0.55;
+
+            String systemInstruction = "Bạn là trợ lý gợi ý tin nhắn thông minh cho tư vấn viên PulseDesk. Luôn nhập vai ĐÚNG người dùng hiện tại, bắt chước tự nhiên thói quen xưng hô/độ dài của họ, bám sát diễn biến cuối cùng của đoạn chat và chỉ trả về JSON array hợp lệ.";
             List<Map<String, Object>> contents = List.of(
                     Map.of("role", "user", "parts", List.of(Map.of("text", prompt.toString())))
             );
-            String raw = callGeminiText(systemInstruction, contents, 0.45, 420, 10);
-            List<ContextualSuggestionOption> parsed = parseContextualSuggestionsJson(raw, relevantDocs, relevantMemories);
+            String raw = callGeminiText(systemInstruction, contents, 0.45, 420, 12, useGoogleSearch);
+            List<ContextualSuggestionOption> parsed = parseContextualSuggestionsJson(raw, relevantDocs, relevantMemories, useGoogleSearch);
             if (!parsed.isEmpty()) {
                 return parsed;
             }
@@ -2550,7 +2569,8 @@ public class GeminiAiService {
     private List<ContextualSuggestionOption> parseContextualSuggestionsJson(
             String raw,
             List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs,
-            List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories
+            List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories,
+            boolean usedGoogleSearch
     ) {
         if (raw == null || raw.isBlank()) return List.of();
         try {
@@ -2569,6 +2589,9 @@ public class GeminiAiService {
             } else if (relevantDocs != null && !relevantDocs.isEmpty()) {
                 kbSource = "Tài liệu • " + relevantDocs.get(0).doc().getTitle();
                 kbScore = Math.round(relevantDocs.get(0).score() * 1000.0) / 1000.0;
+            } else if (usedGoogleSearch) {
+                kbSource = "Google Search • Gemini AI";
+                kbScore = 0.72;
             }
 
             List<ContextualSuggestionOption> result = new ArrayList<>();
@@ -2587,6 +2610,8 @@ public class GeminiAiService {
             return List.of();
         }
     }
+
+    private record KnowledgeSuggestCandidate(String rawText, String sourceLabel, double score, boolean internal) {}
 
     private List<ContextualSuggestionOption> fallbackContextualSuggestions(
             String conversationType,
@@ -2608,23 +2633,27 @@ public class GeminiAiService {
         boolean isStaffOrAdmin = "STAFF".equals(role) || "ADMIN".equals(role);
         String normHabit = VietnameseSemanticScorer.normalizeVietnamese(habitSummary != null ? habitSummary : "");
 
+        boolean politeAnhChi = (isSupport && isStaffOrAdmin)
+                || normHabit.contains("da anh chi")
+                || normHabit.contains("lich su")
+                || normHabit.contains("da a")
+                || normHabit.contains("xung ho em");
+
         String pronoun = "mình";
-        if (normHabit.contains("xung ho: em")) {
+        if (normHabit.contains("xung ho em")) {
             pronoun = "em";
-        } else if (normHabit.contains("xung ho: toi")) {
+        } else if (normHabit.contains("xung ho toi")) {
             pronoun = "tôi";
-        } else if (normHabit.contains("xung ho: to")) {
+        } else if (normHabit.contains("xung ho to")) {
             pronoun = "tớ";
-        } else if (isSupport && isStaffOrAdmin) {
+        } else if (politeAnhChi && !isGroup) {
             pronoun = "em";
         }
 
         String tail = "";
-        if (isSupport && isStaffOrAdmin) {
+        if (politeAnhChi && !isGroup) {
             tail = " ạ";
-        } else if (normHabit.contains("lich su") || normHabit.contains("da/a")) {
-            tail = " ạ";
-        } else if (normHabit.contains("than thien") || normHabit.contains("nhe/nha") || isGroup || !isSupport) {
+        } else if (normHabit.contains("than thien") || normHabit.contains("nhe nha") || isGroup || !isSupport) {
             tail = " nhé";
         }
 
@@ -2652,30 +2681,78 @@ public class GeminiAiService {
         String topicSnippet = buildTopicSnippet(latestClean);
 
         List<ContextualSuggestionOption> out = new ArrayList<>();
-        boolean hasMem = relevantMemories != null && !relevantMemories.isEmpty();
-        boolean hasDoc = relevantDocs != null && !relevantDocs.isEmpty();
-        if (hasMem) {
-            var sm = relevantMemories.get(0);
-            String ans = sm.memory().getVerifiedAnswer() != null ? sm.memory().getVerifiedAnswer().trim() : "";
-            if (!ans.isBlank()) {
-                out.add(new ContextualSuggestionOption(
-                        ans,
-                        "Trí nhớ AI • " + sm.memory().getContributorName(),
-                        Math.round(sm.score() * 1000.0) / 1000.0
+        List<KnowledgeSuggestCandidate> candidates = new ArrayList<>();
+        if (relevantMemories != null) {
+            for (var sm : relevantMemories) {
+                var mem = sm.memory();
+                if (mem == null || mem.getVerifiedAnswer() == null || mem.getVerifiedAnswer().isBlank()) continue;
+                String memScope = OrgKnowledgeInheritanceService.normalizeScope(mem.getScope());
+                boolean isInternal = OrgKnowledgeInheritanceService.SCOPE_INTERNAL.equals(memScope);
+                String revBy = mem.getReviewedBy() != null ? mem.getReviewedBy() : "";
+                String prefix;
+                if (OrgKnowledgeInheritanceService.SCOPE_PERSONAL.equals(memScope)) {
+                    prefix = revBy.contains("Tự động") || revBy.contains("Tự cập nhật") ? "AI tự học" : "Tri thức cá nhân";
+                } else if (OrgKnowledgeInheritanceService.SCOPE_GROUP.equals(memScope)) {
+                    prefix = "Tri thức nhóm";
+                } else {
+                    prefix = "Kho tri thức";
+                }
+                String contrib = (mem.getContributorName() != null && !mem.getContributorName().isBlank())
+                        ? mem.getContributorName().trim() : "CSKH";
+                candidates.add(new KnowledgeSuggestCandidate(
+                        mem.getVerifiedAnswer().trim(),
+                        prefix + " • " + contrib,
+                        Math.round(sm.score() * 1000.0) / 1000.0,
+                        isInternal
                 ));
             }
-        } else if (hasDoc) {
-            var sd = relevantDocs.get(0);
-            String content = sd.doc().getContent() != null ? sd.doc().getContent().trim() : "";
-            if (content.length() > 220) {
-                content = content.substring(0, 217) + "...";
-            }
-            if (!content.isBlank()) {
-                out.add(new ContextualSuggestionOption(
-                        content,
-                        "Tài liệu • " + sd.doc().getTitle(),
-                        Math.round(sd.score() * 1000.0) / 1000.0
+        }
+        if (relevantDocs != null) {
+            for (var sd : relevantDocs) {
+                var doc = sd.doc();
+                if (doc == null || doc.getContent() == null || doc.getContent().isBlank()) continue;
+                String title = doc.getTitle() != null ? doc.getTitle().trim() : "Tài liệu chuẩn";
+                candidates.add(new KnowledgeSuggestCandidate(
+                        doc.getContent().trim(),
+                        "Tài liệu chuẩn • " + title,
+                        Math.round(sd.score() * 1000.0) / 1000.0,
+                        doc.isInternalOnly()
                 ));
+            }
+        }
+        candidates.sort((a, b) -> Double.compare(
+                b.score() - (b.internal() ? 0.08 : 0.0),
+                a.score() - (a.internal() ? 0.08 : 0.0)
+        ));
+
+        if (!candidates.isEmpty()) {
+            KnowledgeSuggestCandidate first = candidates.get(0);
+            String styledFirst = styleKnowledgeAnswerForChat(first.rawText(), pronoun, tail, politeAnhChi, isGroup);
+            out.add(new ContextualSuggestionOption(styledFirst, first.sourceLabel(), first.score()));
+
+            for (int i = 1; i < candidates.size() && out.size() < 2; i++) {
+                KnowledgeSuggestCandidate sec = candidates.get(i);
+                if (sec.score() >= 0.44) {
+                    String styledSec = styleKnowledgeAnswerForChat(sec.rawText(), pronoun, tail, politeAnhChi, isGroup);
+                    String normSec = VietnameseSemanticScorer.normalizeVietnamese(styledSec);
+                    boolean dup = out.stream().anyMatch(e -> VietnameseSemanticScorer.normalizeVietnamese(e.text()).equals(normSec));
+                    if (!dup) {
+                        out.add(new ContextualSuggestionOption(styledSec, sec.sourceLabel(), sec.score()));
+                    }
+                }
+            }
+            if (out.size() < 2) {
+                String conceptFollowUp = buildConceptFollowUpSuggestion(normLatest, pronoun, tail, politeAnhChi, isGroup);
+                if (!conceptFollowUp.isBlank()) {
+                    addDistinct(out, conceptFollowUp, "Gợi ý chốt tư vấn • Thói quen của bạn");
+                }
+            }
+            if (out.size() < 3) {
+                String quickConfirm = buildQuickSalesClosing(normLatest, otherRef, pronoun, tail, politeAnhChi, isGroup);
+                addDistinct(out, quickConfirm, "Phản hồi nhanh • Thói quen của bạn");
+            }
+            if (!out.isEmpty()) {
+                return out.size() > 3 ? out.subList(0, 3) : out;
             }
         }
 
@@ -2767,6 +2844,106 @@ public class GeminiAiService {
         }
 
         return out.size() > 3 ? out.subList(0, 3) : out;
+    }
+
+    private static String styleKnowledgeAnswerForChat(
+            String rawAnswer,
+            String pronoun,
+            String tail,
+            boolean politeAnhChi,
+            boolean isGroup
+    ) {
+        if (rawAnswer == null || rawAnswer.isBlank()) return "";
+        String clean = rawAnswer.trim()
+                .replaceFirst("(?iu)^Quy định nội bộ CSKH:\\s*", "")
+                .replaceFirst("(?iu)^Với ngân sách [^,]+,\\s*CSKH nên tư vấn\\s*",
+                        politeAnhChi ? "Với tầm ngân sách này, bên em gợi ý anh/chị " : "Với tầm ngân sách này, mình gợi ý bạn ")
+                .trim();
+
+        if (clean.length() > 340) {
+            int cut = clean.lastIndexOf('.', 340);
+            if (cut < 180) cut = clean.lastIndexOf('\n', 340);
+            if (cut < 180) cut = clean.lastIndexOf(' ', 340);
+            if (cut < 120) cut = 340;
+            clean = clean.substring(0, cut).trim();
+            if (!clean.endsWith(".") && !clean.endsWith("!") && !clean.endsWith("?")) {
+                clean += "...";
+            }
+        }
+
+        if (politeAnhChi && !isGroup) {
+            String low = clean.toLowerCase(Locale.ROOT);
+            if (!low.startsWith("dạ") && !low.startsWith("bên em") && !low.startsWith("em ")) {
+                char first = clean.charAt(0);
+                boolean keepCap = clean.length() > 1 && Character.isUpperCase(clean.charAt(1));
+                String body = keepCap ? clean : (Character.toLowerCase(first) + clean.substring(1));
+                clean = "Dạ " + body;
+            }
+            if (!low.endsWith("ạ") && !low.endsWith("ạ.") && !low.endsWith("ạ!") && !low.endsWith("...")) {
+                if (clean.endsWith(".")) {
+                    clean = clean.substring(0, clean.length() - 1).trim() + " ạ.";
+                } else {
+                    clean = clean + " ạ.";
+                }
+            }
+        }
+        return clean;
+    }
+
+    private static String buildConceptFollowUpSuggestion(
+            String normLatest,
+            String pronoun,
+            String tail,
+            boolean politeAnhChi,
+            boolean isGroup
+    ) {
+        java.util.Set<String> concepts = VietnameseSemanticScorer.extractConceptTags(normLatest);
+        String target = (politeAnhChi && !isGroup) ? "anh/chị" : "bạn";
+        if (concepts.contains("c_stock")) {
+            return (politeAnhChi ? "Dạ " : "") + target + " đang quan tâm cụ thể dòng/cấu hình nào để " + pronoun
+                    + " kiểm tra tồn kho giữ máy giao hỏa tốc 2h cho " + target + tail + "?";
+        }
+        if (concepts.contains("c_laptop_consult")) {
+            return (politeAnhChi ? "Dạ " : "") + target + " chia sẻ giúp " + pronoun
+                    + " tầm ngân sách và ngành học/công việc chính để " + pronoun + " lọc ra 2 mẫu tối ưu nhất" + tail + ".";
+        }
+        if (concepts.contains("c_installment")) {
+            return (politeAnhChi ? "Dạ " : "") + target + " dự định trả góp qua thẻ tín dụng 0% (không cần trả trước) hay qua CCCD gắn chip" + tail + "?";
+        }
+        if (concepts.contains("c_warranty") || concepts.contains("c_hardware_defect")) {
+            return (politeAnhChi ? "Dạ " : "") + target + " gửi giúp " + pronoun
+                    + " mã đơn/tem Serial đáy máy kèm 1 clip ngắn mô tả lỗi để kỹ thuật kiểm tra đổi mới nhanh nhất" + tail + ".";
+        }
+        if (concepts.contains("c_upgrade")) {
+            return (politeAnhChi ? "Dạ " : "") + target + " cho " + pronoun
+                    + " biết tên model máy hiện tại để " + pronoun + " báo đúng chuẩn RAM/SSD tương thích và đặt lịch lắp miễn phí" + tail + ".";
+        }
+        if (concepts.contains("c_shipping")) {
+            return (politeAnhChi ? "Dạ " : "") + target + " nhắn giúp " + pronoun
+                    + " địa chỉ nhận hàng để " + pronoun + " kiểm tra khung giờ giao hỏa tốc 2h hôm nay" + tail + ".";
+        }
+        if (concepts.contains("c_invoice")) {
+            return (politeAnhChi ? "Dạ " : "") + target + " gửi giúp " + pronoun
+                    + " tên công ty, MST và email nhận hóa đơn để hệ thống xuất bản PDF ký số gửi ngay" + tail + ".";
+        }
+        if (concepts.contains("c_screen") || concepts.contains("c_battery")) {
+            return (politeAnhChi ? "Dạ " : "") + pronoun + " có thể so sánh chi tiết ưu/nhược điểm từng tùy chọn theo đúng thói quen dùng hằng ngày của " + target + tail + ".";
+        }
+        return "";
+    }
+
+    private static String buildQuickSalesClosing(
+            String normLatest,
+            String otherRef,
+            String pronoun,
+            String tail,
+            boolean politeAnhChi,
+            boolean isGroup
+    ) {
+        if (politeAnhChi && !isGroup) {
+            return "Dạ anh/chị cần em gửi thêm báo giá chi tiết hoặc giữ suất ưu đãi cho mình hôm nay không ạ?";
+        }
+        return (isGroup ? "Mọi người" : otherRef) + " xem thông tin trên giúp " + pronoun + " ổn chưa" + tail + "?";
     }
 
     private static void addDistinct(List<ContextualSuggestionOption> list, String text, String sourceLabel) {

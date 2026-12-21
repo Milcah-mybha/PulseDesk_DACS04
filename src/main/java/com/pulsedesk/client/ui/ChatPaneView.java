@@ -3489,7 +3489,7 @@ public class ChatPaneView extends BorderPane {
         for (int i = Math.min(messages.size(), renderedBubbles.size()) - 1; i >= 0; i--) {
             ChatMessageItem m = messages.get(i);
             if (m == null || m.isSystem() || m.isAiAssistant() || m.recalled() || m.content() == null) continue;
-            Set<String> msgTokens = Set.of(normalizeForMatch(m.content()).split("\\s+"));
+            Set<String> msgTokens = new HashSet<>(Arrays.asList(normalizeForMatch(m.content()).split("\\s+")));
             int hits = 0;
             for (String st : snipTokens) {
                 if (msgTokens.contains(st)) hits++;

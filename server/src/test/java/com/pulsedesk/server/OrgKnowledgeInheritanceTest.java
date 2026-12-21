@@ -25,6 +25,7 @@ import org.springframework.http.ResponseEntity;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -504,8 +505,10 @@ class OrgKnowledgeInheritanceTest {
 
         assertTrue(distilledOpt.isPresent());
         ConsultationMemoryDocument mem = distilledOpt.get();
-        assertEquals("PENDING_REVIEW", mem.getApprovalStatus());
-        assertEquals("INTERNAL_ONLY", mem.getScope());
+        assertEquals("APPROVED", mem.getApprovalStatus());
+        assertEquals("GROUP", mem.getScope());
+        assertEquals("grp_999111", mem.getTargetConversationId());
+        assertTrue(orgService.listGroupMemories("grp_999111", "ALL").stream().anyMatch(m -> mem.getId().equals(m.getId())));
         assertTrue(mem.getCanonicalQuestion().contains("SQLITE_BUSY"), "Phải chọn đúng câu hỏi kỹ thuật thay vì 'Ok chốt nhé!'");
         assertTrue(mem.getVerifiedAnswer().contains("WAL"), "Phải trích xuất câu trả lời kỹ thuật");
         assertFalse(mem.getCanonicalQuestion().contains("0905123456"), "Phải ẩn danh SĐT");
@@ -527,7 +530,7 @@ class OrgKnowledgeInheritanceTest {
                 .thenReturn(CompletableFuture.completedFuture(monologue));
         assertTrue(orgService.autoLearnFromConversationAsync("dm_solo", "an@gmail.com", "An", "CUSTOMER").get().isEmpty());
 
-        // Hội thoại 2 chiều -> tự duyệt APPROVED, ẩn danh PII và lưu INTERNAL_ONLY
+        // Hội thoại 2 chiều trong DM -> tự duyệt APPROVED, ẩn danh PII và lưu riêng PERSONAL cho người tư vấn (mai_pulsedesk_vn)
         List<MessageDocument> twoParty = List.of(
                 new MessageDocument("dm_an_mai", "an@gmail.com", "An", SenderType.CUSTOMER,
                         "Làm sao đổi mật khẩu tài khoản? Liên hệ 0912345678 nhé", null),
@@ -542,17 +545,19 @@ class OrgKnowledgeInheritanceTest {
         ConsultationMemoryDocument m1 = first.get();
         assertEquals("APPROVED", m1.getApprovalStatus());
         assertEquals("Tự động học từ hội thoại", m1.getReviewedBy());
-        assertEquals("INTERNAL_ONLY", m1.getScope());
+        assertEquals("PERSONAL", m1.getScope());
+        assertEquals("mai_pulsedesk_vn", m1.getOwnerUserId());
         assertFalse(m1.getCanonicalQuestion().contains("0912345678"));
         assertTrue(m1.getCanonicalQuestion().contains("<SĐT>"));
 
-        int countAfterFirst = orgService.listMemories("ALL", true).size();
+        int countAfterFirst = orgService.listPersonalMemories(Set.of("mai_pulsedesk_vn"), "ALL").size();
+        assertEquals(1, countAfterFirst);
 
         // Gọi lại lần 2 với cùng tin nhắn -> không tạo bản trùng
         var second = orgService.autoLearnFromConversationAsync("dm_an_mai", "mai@pulsedesk.vn", "Mai", "STAFF").get();
         assertTrue(second.isPresent());
         assertEquals(m1.getId(), second.get().getId());
-        assertEquals(countAfterFirst, orgService.listMemories("ALL", true).size());
+        assertEquals(countAfterFirst, orgService.listPersonalMemories(Set.of("mai_pulsedesk_vn"), "ALL").size());
     }
 
     @Test

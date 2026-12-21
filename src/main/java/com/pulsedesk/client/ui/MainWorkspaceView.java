@@ -46,6 +46,7 @@ public class MainWorkspaceView extends StackPane {
 
     private enum SidebarTab { CHATS, GROUPS, SPAM }
     private enum NavSection { CHAT, AI, KNOWLEDGE, SETTINGS }
+    private static final boolean SHOW_KNOWLEDGE_UI = false;
 
     private final Stage ownerStage;
     private UserSession session;
@@ -176,7 +177,7 @@ public class MainWorkspaceView extends StackPane {
                     applyFilter();
                 },
                 this::openConversationFromSettings,
-                () -> switchNav(NavSection.KNOWLEDGE),
+                SHOW_KNOWLEDGE_UI ? () -> switchNav(NavSection.KNOWLEDGE) : null,
                 onLogout
         );
 
@@ -396,10 +397,14 @@ public class MainWorkspaceView extends StackPane {
 
         configureDockTab(dockChatBtn, UiKit.ICON_CHAT, "Chat", "Tin nhắn & Nhóm", () -> switchNav(NavSection.CHAT));
         configureDockTab(dockAiBtn, UiKit.ICON_AI_SPARKLE, "AI", "Trợ lý AI 24/7", () -> switchNav(NavSection.AI));
-        configureDockTab(dockKbBtn, UiKit.ICON_KNOWLEDGE, "Tri thức", "Trung tâm Tri thức AI", () -> switchNav(NavSection.KNOWLEDGE));
+        if (SHOW_KNOWLEDGE_UI) {
+            configureDockTab(dockKbBtn, UiKit.ICON_KNOWLEDGE, "Tri thức", "Trung tâm Tri thức AI", () -> switchNav(NavSection.KNOWLEDGE));
+        }
         configureDockTab(dockSettingsBtn, UiKit.ICON_SETTINGS, "Cài đặt", "Cài đặt & Chủ đề Liquid Glass", () -> switchNav(NavSection.SETTINGS));
 
-        HBox tabs = new HBox(0, dockChatBtn, dockAiBtn, dockKbBtn, dockSettingsBtn);
+        HBox tabs = SHOW_KNOWLEDGE_UI
+                ? new HBox(0, dockChatBtn, dockAiBtn, dockKbBtn, dockSettingsBtn)
+                : new HBox(0, dockChatBtn, dockAiBtn, dockSettingsBtn);
         tabs.setAlignment(Pos.CENTER_LEFT);
         dockShell.getChildren().addAll(dockIndicator, tabs);
         UiKit.installMouseSpecular(dockShell);
@@ -464,15 +469,24 @@ public class MainWorkspaceView extends StackPane {
 
         setDockTabActive(dockChatBtn, activeNav == NavSection.CHAT, activeHex, idleHex);
         setDockTabActive(dockAiBtn, activeNav == NavSection.AI, activeHex, idleHex);
-        setDockTabActive(dockKbBtn, activeNav == NavSection.KNOWLEDGE, activeHex, idleHex);
+        if (SHOW_KNOWLEDGE_UI) {
+            setDockTabActive(dockKbBtn, activeNav == NavSection.KNOWLEDGE, activeHex, idleHex);
+        }
         setDockTabActive(dockSettingsBtn, activeNav == NavSection.SETTINGS, activeHex, idleHex);
 
-        int idx = switch (activeNav) {
-            case CHAT -> 0;
-            case AI -> 1;
-            case KNOWLEDGE -> 2;
-            case SETTINGS -> 3;
-        };
+        int idx = SHOW_KNOWLEDGE_UI
+                ? switch (activeNav) {
+                    case CHAT -> 0;
+                    case AI -> 1;
+                    case KNOWLEDGE -> 2;
+                    case SETTINGS -> 3;
+                }
+                : switch (activeNav) {
+                    case CHAT -> 0;
+                    case AI -> 1;
+                    case SETTINGS -> 2;
+                    case KNOWLEDGE -> 0;
+                };
         double targetX = idx * DOCK_TAB_WIDTH;
         UiKit.playSlideX(dockIndicator, targetX, 170);
     }
@@ -677,13 +691,17 @@ public class MainWorkspaceView extends StackPane {
         who.setDisable(true);
         MenuItem settingsItem = new MenuItem("Cài đặt hệ thống");
         settingsItem.setOnAction(e -> switchNav(NavSection.SETTINGS));
-        MenuItem kbItem = new MenuItem("Trung tâm Tri thức AI");
-        kbItem.setOnAction(e -> switchNav(NavSection.KNOWLEDGE));
         MenuItem themeItem = new MenuItem("Đổi nhanh Sáng / Tối");
         themeItem.setOnAction(e -> GlassThemeManager.toggleLightDark());
         MenuItem logoutItem = new MenuItem("Đăng xuất");
         logoutItem.setOnAction(e -> onLogout.run());
-        menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, kbItem, themeItem, new SeparatorMenuItem(), logoutItem);
+        if (SHOW_KNOWLEDGE_UI) {
+            MenuItem kbItem = new MenuItem("Trung tâm Tri thức AI");
+            kbItem.setOnAction(e -> switchNav(NavSection.KNOWLEDGE));
+            menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, kbItem, themeItem, new SeparatorMenuItem(), logoutItem);
+        } else {
+            menu.getItems().addAll(who, new SeparatorMenuItem(), settingsItem, themeItem, new SeparatorMenuItem(), logoutItem);
+        }
         menu.show(avatarMenuBtn, Side.TOP, 0, -6);
     }
 
@@ -903,6 +921,9 @@ public class MainWorkspaceView extends StackPane {
 
     private void switchNav(NavSection target) {
         NavSection effectiveTarget = target == null ? NavSection.CHAT : target;
+        if (!SHOW_KNOWLEDGE_UI && effectiveTarget == NavSection.KNOWLEDGE) {
+            effectiveTarget = NavSection.CHAT;
+        }
         javafx.scene.Node view = switch (effectiveTarget) {
             case AI -> aiView;
             case KNOWLEDGE -> kbView;

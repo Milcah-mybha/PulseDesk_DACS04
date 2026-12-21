@@ -1554,6 +1554,39 @@ public class PulseApiClient {
         }
     }
 
+    public ActionResponse updateOrgMemory(
+            String id,
+            String question,
+            String answer,
+            String category,
+            String scope,
+            UserSession user
+    ) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("action", "EDIT")
+                    .put("question", question == null ? "" : question)
+                    .put("answer", answer == null ? "" : answer)
+                    .put("category", category == null ? "" : category)
+                    .put("scope", scope == null ? "" : scope)
+                    .put("reviewerRole", user.role())
+                    .put("reviewerName", user.bestDisplayName());
+            HttpResponse<String> resp = http.send(req("/org-knowledge/" + enc(id) + "/review", 8)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            boolean ok = resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"));
+            return new ActionResponse(ok, json.optString("status", ""), ok ? "Đã cập nhật tri thức thành công." : json.optString("error", "Cập nhật thất bại."), null);
+        } catch (Exception ex) {
+            return new ActionResponse(false, "ERROR", "Lỗi kết nối: " + ex.getMessage(), null);
+        }
+    }
+
+    public ActionResponse promoteOrgMemoryToShared(String id, UserSession user) {
+        return reviewOrgMemory(id, "PROMOTE_TO_SHARED", user);
+    }
+
     public PolishResult polishMemory(String question, String answer, String category) {
         try {
             JSONObject body = new JSONObject().put("question", question).put("answer", answer).put("category", category);

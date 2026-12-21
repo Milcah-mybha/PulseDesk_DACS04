@@ -25,18 +25,35 @@ public final class VietnameseSemanticScorer {
             "khach", "hang", "san", "pham", "nguoi", "dung", "he", "thong"
     ));
 
+    private static final Set<String> COVERAGE_STOP_WORDS = new HashSet<>(Arrays.asList(
+            "toi", "em", "anh", "chi", "minh", "ban", "la", "cua", "cho", "thi",
+            "voi", "va", "o", "trong", "khi", "da", "se", "nhung", "cac", "mot",
+            "ve", "nay", "kia", "nhu", "the", "nao", "xin", "giup", "gium", "nhe",
+            "nha", "a", "ah", "ha", "vay", "duoc", "kh", "ko", "co", "gi"
+    ));
+
+    private static final Set<String> GENERIC_FILLER_TOKENS = new HashSet<>(Arrays.asList(
+            "san", "pham", "thong", "tin", "noi", "dung", "van", "de", "hoi", "khong", "shop", "ben"
+    ));
+
     private static final Map<String, List<String>> CONCEPT_SYNONYMS = Map.ofEntries(
             Map.entry("c_refund", List.of("hoan tien", "tra lai tien", "hoan lai", "tra tien", "refund", "boi hoan", "hoan phi", "doi soat hoan")),
             Map.entry("c_warranty", List.of("bao hanh", "doi moi", "doi tra", "1 doi 1", "1 1", "doi may", "doi san pham", "tra hang", "sua chua", "warranty", "15 ngay")),
             Map.entry("c_invoice", List.of("hoa don", "vat", "xuat hoa don", "xuat vat", "hoa don do", "hoa don dien tu", "ma so thue", "mst", "chung tu", "bien lai", "invoice")),
-            Map.entry("c_payment", List.of("tru tien", "2 lan", "hai lan", "thanh toan", "chuyen khoan", "qr", "vnpay", "momo", "the ngan hang", "loi cong", "payment", "hop dong")),
+            Map.entry("c_payment", List.of("tru tien", "2 lan", "hai lan", "thanh toan", "chuyen khoan", "qr", "vnpay", "momo", "the ngan hang", "loi cong", "payment", "hop dong", "tra gop", "0 lai suat", "the tin dung", "cccd")),
             Map.entry("c_hardware_defect", List.of("soc man hinh", "man hinh", "laptop", "may tinh", "may tinh xach tay", "ban phim", "phu kien", "loi phan cung", "hu hong", "khong len nguon", "vo", "nut", "chap chon", "pin", "sac")),
-            Map.entry("c_shipping", List.of("giao hang", "van chuyen", "ship", "phi ship", "hoa toc", "ma van don", "cham", "tre", "chua nhan", "that lac", "buu cuc")),
+            Map.entry("c_shipping", List.of("giao hang", "van chuyen", "ship", "phi ship", "hoa toc", "ma van don", "cham", "tre", "chua nhan", "that lac", "buu cuc", "dong kiem", "kiem tra may")),
             Map.entry("c_auth", List.of("mat khau", "quen mat khau", "dang nhap", "dang ky", "2fa", "otp", "tai khoan", "tai khoan bi khoa", "khoa tai khoan", "xac thuc")),
             Map.entry("c_cancel", List.of("huy don", "huy giao dich", "bo don", "khong mua nua")),
-            Map.entry("c_pricing", List.of("chiet khau", "giam gia", "khuyen mai", "bao gia", "voucher", "uu dai", "gia si")),
-            Map.entry("c_installment", List.of("tra gop", "lai suat", "the tin dung")),
-            Map.entry("c_outage", List.of("502", "mat ket noi", "timeout", "khong truy cap", "gian doan", "sap", "su co"))
+            Map.entry("c_pricing", List.of("chiet khau", "giam gia", "khuyen mai", "bao gia", "voucher", "uu dai", "gia si", "gia bao nhieu")),
+            Map.entry("c_installment", List.of("tra gop", "lai suat", "the tin dung", "tra truoc", "ky han")),
+            Map.entry("c_outage", List.of("502", "mat ket noi", "timeout", "khong truy cap", "gian doan", "sap", "su co")),
+            Map.entry("c_stock", List.of("con hang", "con khong", "het hang", "ton kho", "san hang", "san may", "co san", "san pham nay con", "may nay con", "con may")),
+            Map.entry("c_laptop_consult", List.of("laptop", "may tinh xach tay", "sinh vien", "cntt", "lap trinh", "docker", "van phong", "ke toan", "do hoa", "gaming", "thinkpad", "macbook", "vivobook", "zenbook", "inspiron", "nitro", "loq", "tuf", "pavilion", "trieu", "ngan sach", "tam gia", "nen mua", "chon may", "tu van mua")),
+            Map.entry("c_upgrade", List.of("nang cap", "them ram", "len ram", "thay ssd", "them ssd", "o cung", "ve sinh may", "keo tan nhiet", "mat bao hanh")),
+            Map.entry("c_battery", List.of("pin laptop", "chai pin", "sac pin", "sac xa", "gioi han 80", "gioi han sac", "thoi luong pin", "pin lau", "pin ben", "type c", "sac nhanh")),
+            Map.entry("c_screen", List.of("man hinh", "oled", "ips", "chong choi", "144hz", "srgb", "dci p3", "soc man hinh", "ho sang", "diem chet")),
+            Map.entry("c_discount_policy", List.of("giam gia", "uu dai", "khuyen mai", "chiet khau", "qua tang", "balo", "chuot", "bao gia", "mua nhieu", "doanh nghiep"))
     );
 
     private static final Map<String, String> CONCEPT_READABLE_LABELS = Map.ofEntries(
@@ -50,7 +67,13 @@ public final class VietnameseSemanticScorer {
             Map.entry("c_cancel", "huy-don-hang"),
             Map.entry("c_pricing", "gia-uu-dai"),
             Map.entry("c_installment", "tra-gop"),
-            Map.entry("c_outage", "su-co-he-thong")
+            Map.entry("c_outage", "su-co-he-thong"),
+            Map.entry("c_stock", "ton-kho-con-hang"),
+            Map.entry("c_laptop_consult", "tu-van-laptop"),
+            Map.entry("c_upgrade", "nang-cap-ram-ssd"),
+            Map.entry("c_battery", "pin-sac-laptop"),
+            Map.entry("c_screen", "man-hinh-laptop"),
+            Map.entry("c_discount_policy", "uu-dai-chiet-khau")
     );
 
     private VietnameseSemanticScorer() {
@@ -115,6 +138,81 @@ public final class VietnameseSemanticScorer {
         return Math.max(0.0, Math.min(1.0, cos));
     }
 
+    public static double queryCoverageSimilarity(String query, String candidate) {
+        String normQ = normalizeVietnamese(query);
+        String normC = normalizeVietnamese(candidate);
+        if (normQ.isEmpty() || normC.isEmpty()) {
+            return 0.0;
+        }
+        List<String> qTokens = extractCoverageTokens(normQ);
+        List<String> cTokens = extractCoverageTokens(normC);
+        if (qTokens.isEmpty() || cTokens.isEmpty()) {
+            return 0.0;
+        }
+        Set<String> cTokenSet = new HashSet<>(cTokens);
+        Set<String> cBigrams = new HashSet<>();
+        for (int i = 0; i < cTokens.size() - 1; i++) {
+            cBigrams.add(cTokens.get(i) + "_" + cTokens.get(i + 1));
+        }
+
+        double totalTokenWeight = 0.0;
+        double matchedTokenWeight = 0.0;
+        int distinctSubstantiveMatches = 0;
+
+        for (String qt : qTokens) {
+            boolean isFiller = GENERIC_FILLER_TOKENS.contains(qt);
+            double w = isFiller ? 0.35 : (qt.length() >= 4 ? 1.15 : 1.0);
+            totalTokenWeight += w;
+            if (cTokenSet.contains(qt)) {
+                matchedTokenWeight += w;
+                if (!isFiller) {
+                    distinctSubstantiveMatches++;
+                }
+            }
+        }
+
+        Set<String> qConcepts = extractConceptTags(normQ);
+        Set<String> cConcepts = extractConceptTags(normC);
+        int conceptOverlap = 0;
+        for (String qc : qConcepts) {
+            if (cConcepts.contains(qc)) {
+                conceptOverlap++;
+            }
+        }
+
+        if (distinctSubstantiveMatches == 0 && conceptOverlap == 0) {
+            return 0.0;
+        }
+
+        double tokenRecall = totalTokenWeight > 0.0 ? (matchedTokenWeight / totalTokenWeight) : 0.0;
+        double bigramRecall = 0.0;
+        if (qTokens.size() >= 2) {
+            int biMatched = 0;
+            int biTotal = qTokens.size() - 1;
+            for (int i = 0; i < biTotal; i++) {
+                if (cBigrams.contains(qTokens.get(i) + "_" + qTokens.get(i + 1))) {
+                    biMatched++;
+                }
+            }
+            bigramRecall = (double) biMatched / biTotal;
+        }
+        double conceptSupport = qConcepts.isEmpty() ? 0.0 : Math.min(1.0, (double) conceptOverlap / qConcepts.size());
+        double combined = qTokens.size() >= 2
+                ? (0.62 * tokenRecall) + (0.24 * bigramRecall) + (0.14 * conceptSupport)
+                : (0.78 * tokenRecall) + (0.22 * conceptSupport);
+        return Math.max(0.0, Math.min(1.0, combined));
+    }
+
+    private static List<String> extractCoverageTokens(String normText) {
+        List<String> out = new ArrayList<>();
+        for (String tok : normText.split("\\s+")) {
+            if (tok.length() >= 2 && !COVERAGE_STOP_WORDS.contains(tok)) {
+                out.add(tok);
+            }
+        }
+        return out;
+    }
+
     public static double lexicalConceptSimilarity(String query, String candidate) {
         String normQ = normalizeVietnamese(query);
         String normC = normalizeVietnamese(candidate);
@@ -141,8 +239,13 @@ public final class VietnameseSemanticScorer {
             }
         }
 
-        double combined = (0.72 * featureCos) + (0.28 * trigramScore) + conceptBonus;
-        return Math.max(0.0, Math.min(1.0, combined));
+        double classic = (0.72 * featureCos) + (0.28 * trigramScore) + conceptBonus;
+        double coverage = queryCoverageSimilarity(normQ, normC);
+        if (coverage >= 0.35) {
+            double coverageBlend = (0.52 * coverage) + (0.28 * featureCos) + (0.12 * trigramScore) + conceptBonus;
+            return Math.max(0.0, Math.min(1.0, Math.max(classic, coverageBlend)));
+        }
+        return Math.max(0.0, Math.min(1.0, classic));
     }
 
     public static double hybridScore(

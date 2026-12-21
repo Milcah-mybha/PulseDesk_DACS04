@@ -17,32 +17,59 @@ import javafx.scene.layout.*;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 
+import java.text.Normalizer;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
- * Trung tâm Tri thức AI 4 tầng:
- * - Của tôi & Thói quen (PERSONAL + hồ sơ thói quen tự học riêng từng user)
- * - Theo nhóm chat (GROUP cách ly cứng theo thành viên đúng nhóm)
- * - Đang hoạt động / Chờ duyệt / Tài liệu chuẩn / Hiệu quả & Lỗ hổng (tổ chức)
+ * Trung tâm Tri thức & Huấn luyện AI Tư vấn 4 tab gọn gàng:
+ * 1. Kho Tri thức chuẩn (tìm kiếm, lọc, thêm/sửa/xóa mẫu Hỏi–Đáp & Tài liệu chuẩn)
+ * 2. AI tự học & Thói quen (hồ sơ thói quen cá nhân, tri thức tự học & mục chờ duyệt)
+ * 3. Tri thức theo nhóm (cách ly cứng theo đúng nhóm chat)
+ * 4. Thử nghiệm AI & Thống kê (sandbox hỏi thử như khách hàng + KPI + bổ sung lỗ hổng)
  */
 public class KnowledgeHubView extends BorderPane {
+
+    private record ScopeOption(String code, String label) {
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    private static final List<ScopeOption> SCOPE_OPTIONS = List.of(
+            new ScopeOption("PUBLIC_CUSTOMER", "Kho chung (Tất cả dùng để tư vấn)"),
+            new ScopeOption("PERSONAL", "Riêng tôi (Chỉ tài khoản của tôi dùng)"),
+            new ScopeOption("GROUP", "Nhóm chat (Chỉ thành viên nhóm dùng)"),
+            new ScopeOption("INTERNAL_ONLY", "Nội bộ nhân viên (Ẩn với khách ngoài)")
+    );
+
+    private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
 
     private final Stage ownerStage;
     private final UserSession session;
     private final PulseApiClient apiClient;
     private final Consumer<String> onInsertToChat;
 
-    private final VBox personalBox = new VBox(10);
+    private final VBox catalogBox = new VBox(10);
+    private final VBox catalogListBox = new VBox(8);
+    private final VBox learningAndHabitsBox = new VBox(12);
     private final VBox groupBox = new VBox(10);
-    private final VBox approvedBox = new VBox(8);
-    private final VBox pendingBox = new VBox(8);
-    private final VBox docsBox = new VBox(8);
-    private final VBox analyticsBox = new VBox(10);
+    private final VBox testAndStatsBox = new VBox(12);
 
+    private final TextField catalogSearchField = new TextField();
+    private final ComboBox<String> catalogFilterCombo = new ComboBox<>();
     private final ComboBox<ConversationItem> groupSelector = new ComboBox<>();
     private final VBox groupMemoriesList = new VBox(8);
+    private final TabPane tabs = new TabPane();
+
     private List<ConversationItem> cachedGroups = List.of();
+    private List<OrgMemoryDto> cachedPersonal = List.of();
+    private List<OrgMemoryDto> cachedApproved = List.of();
+    private List<OrgMemoryDto> cachedPending = List.of();
+    private List<OfficialDocDto> cachedDocs = List.of();
 
     public KnowledgeHubView(
             Stage ownerStage,
@@ -61,9 +88,9 @@ public class KnowledgeHubView extends BorderPane {
         header.setAlignment(Pos.CENTER_LEFT);
         header.setPadding(new Insets(14, 18, 12, 18));
         VBox titles = new VBox(2);
-        Label title = new Label("Trung tâm Tri thức AI");
+        Label title = new Label("Trung tâm Tri thức & Huấn luyện AI");
         title.getStyleClass().add("title-md");
-        Label sub = new Label("4 tầng phạm vi: Cá nhân → Nhóm chat → Nội bộ → Công khai. Tự ẩn danh (<SĐT>, <EMAIL>, <MÃ_ĐƠN>) trước khi lưu.");
+        Label sub = new Label("Chuẩn bị sẵn câu trả lời tư vấn, tài liệu quy chuẩn và theo dõi AI tự học theo thói quen cá nhân của bạn.");
         sub.getStyleClass().add("muted");
         titles.getChildren().addAll(title, sub);
         Region sp = new Region();
@@ -71,27 +98,30 @@ public class KnowledgeHubView extends BorderPane {
 
         Button refreshBtn = new Button("Làm mới");
         refreshBtn.getStyleClass().add("btn-ghost");
-        UiKit.installTooltip(refreshBtn, "Tải lại danh sách tri thức, thói quen và thống kê");
+        UiKit.installTooltip(refreshBtn, "Tải lại toàn bộ kho tri thức, thói quen và thống kê");
         refreshBtn.setOnAction(e -> reloadAll());
 
-        Button teachBtn = new Button("+ Dạy AI mới");
+        Button importDocBtn = new Button("+ Nạp tài liệu");
+        importDocBtn.getStyleClass().add("btn-secondary");
+        UiKit.installTooltip(importDocBtn, "Thêm tài liệu quy chuẩn dài để AI trích xuất trả lời");
+        importDocBtn.setOnAction(e -> openImportDocDialog());
+
+        Button teachBtn = new Button("+ Thêm mẫu Hỏi–Đáp");
         teachBtn.getStyleClass().add("btn-primary");
-        UiKit.installTooltip(teachBtn, "Thêm cặp hỏi đáp mới cho cá nhân, nhóm chat hoặc tổ chức");
-        teachBtn.setOnAction(e -> openTeachDialog("PERSONAL", selectedGroupId()));
-        header.getChildren().addAll(titles, sp, refreshBtn, teachBtn);
+        UiKit.installTooltip(teachBtn, "Cài đặt câu hỏi mẫu & câu trả lời chuẩn để AI đề xuất khi tư vấn");
+        teachBtn.setOnAction(e -> openMemoryEditorDialog(null, "PUBLIC_CUSTOMER", selectedGroupId(), ""));
+        header.getChildren().addAll(titles, sp, refreshBtn, importDocBtn, teachBtn);
         setTop(header);
 
+        configureCatalogTab();
         configureGroupTab();
 
-        TabPane tabs = new TabPane();
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         tabs.getTabs().addAll(
-                wrapTab("Của tôi & Thói quen", personalBox),
-                wrapTab("Theo nhóm chat", groupBox),
-                wrapTab("Đang hoạt động", approvedBox),
-                wrapTab("Chờ duyệt", pendingBox),
-                wrapTab("Tài liệu chuẩn", docsBox),
-                wrapTab("Hiệu quả & Lỗ hổng", analyticsBox)
+                wrapTab("Kho Tri thức chuẩn", catalogBox),
+                wrapTab("AI tự học & Thói quen", learningAndHabitsBox),
+                wrapTab("Tri thức theo nhóm", groupBox),
+                wrapTab("Thử nghiệm AI & Thống kê", testAndStatsBox)
         );
         tabs.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> {
             if (n != null && n.getContent() != null) UiKit.animateViewEnter(n.getContent());
@@ -99,6 +129,31 @@ public class KnowledgeHubView extends BorderPane {
         setCenter(tabs);
 
         reloadAll();
+    }
+
+    private void configureCatalogTab() {
+        catalogSearchField.setPromptText("Tìm theo câu hỏi, từ khóa sản phẩm, chính sách...");
+        HBox.setHgrow(catalogSearchField, Priority.ALWAYS);
+        VietnameseTelexIme.install(catalogSearchField);
+        catalogSearchField.textProperty().addListener((obs, o, n) -> renderCatalogList());
+
+        catalogFilterCombo.getItems().addAll("Tất cả", "Mẫu Hỏi–Đáp", "Tài liệu chuẩn", "Riêng tôi");
+        catalogFilterCombo.setValue("Tất cả");
+        catalogFilterCombo.setPrefWidth(160);
+        catalogFilterCombo.valueProperty().addListener((obs, o, n) -> renderCatalogList());
+
+        Button addQaBtn = new Button("+ Thêm Hỏi–Đáp");
+        addQaBtn.getStyleClass().add("btn-primary");
+        addQaBtn.setOnAction(e -> openMemoryEditorDialog(null, "PUBLIC_CUSTOMER", selectedGroupId(), ""));
+
+        Button addDocBtn = new Button("+ Tài liệu mới");
+        addDocBtn.getStyleClass().add("btn-secondary");
+        addDocBtn.setOnAction(e -> openImportDocDialog());
+
+        HBox filterBar = new HBox(8, catalogSearchField, catalogFilterCombo, addQaBtn, addDocBtn);
+        filterBar.setAlignment(Pos.CENTER_LEFT);
+        Label hint = mutedLabel("Mọi mẫu Hỏi–Đáp và Tài liệu tại đây sẽ được AI ưu tiên ghép ý khi khách nhắn hỏi và tự tùy biến theo thói quen xưng hô của bạn.");
+        catalogBox.getChildren().addAll(filterBar, hint, catalogListBox);
     }
 
     private void configureGroupTab() {
@@ -113,12 +168,12 @@ public class KnowledgeHubView extends BorderPane {
         addGroupMemBtn.getStyleClass().add("btn-primary");
         addGroupMemBtn.setOnAction(e -> {
             String gid = selectedGroupId();
-            if (!gid.isBlank()) openTeachDialog("GROUP", gid);
+            if (!gid.isBlank()) openMemoryEditorDialog(null, "GROUP", gid, "");
         });
 
         HBox bar = new HBox(10, new Label("Nhóm chat của bạn:"), groupSelector, addGroupMemBtn);
         bar.setAlignment(Pos.CENTER_LEFT);
-        Label note = mutedLabel("Tri thức nhóm chỉ hiển thị và phục vụ AI bên trong đúng nhóm đó — người ngoài nhóm không thấy trộn lẫn.");
+        Label note = mutedLabel("Tri thức nhóm chỉ hiển thị và phục vụ AI bên trong đúng nhóm đó — người ngoài nhóm và khách hàng bên ngoài không nhìn thấy.");
         groupBox.getChildren().addAll(bar, note, groupMemoriesList);
     }
 
@@ -147,14 +202,101 @@ public class KnowledgeHubView extends BorderPane {
             List<OfficialDocDto> docs = apiClient.fetchOfficialDocs();
             KnowledgeAnalyticsDto stats = apiClient.fetchAnalytics();
             Platform.runLater(() -> {
-                renderPersonalTab(habits, personal);
+                this.cachedPersonal = personal;
+                this.cachedApproved = approved;
+                this.cachedPending = pending;
+                this.cachedDocs = docs;
+                renderCatalogList();
+                renderLearningAndHabitsTab(habits, personal, pending);
                 updateGroupSelector(groups);
-                renderMemories(approvedBox, approved, false, false);
-                renderMemories(pendingBox, pending, true, false);
-                renderDocs(docs);
-                renderAnalytics(stats);
+                renderTestAndStatsTab(stats);
             });
         }, "pulsedesk-kb-load").start();
+    }
+
+    private void renderCatalogList() {
+        catalogListBox.getChildren().clear();
+        String kw = normalizeText(catalogSearchField.getText());
+        String filter = catalogFilterCombo.getValue() != null ? catalogFilterCombo.getValue() : "Tất cả";
+
+        boolean showQa = "Tất cả".equals(filter) || "Mẫu Hỏi–Đáp".equals(filter);
+        boolean showDocs = "Tất cả".equals(filter) || "Tài liệu chuẩn".equals(filter);
+        boolean showPersonalOnly = "Riêng tôi".equals(filter);
+
+        int rendered = 0;
+
+        if (showPersonalOnly || "Tất cả".equals(filter)) {
+            for (OrgMemoryDto m : cachedPersonal) {
+                if (!matchesMemorySearch(m, kw)) continue;
+                catalogListBox.getChildren().add(buildMemoryCard(m, false, false, true));
+                rendered++;
+            }
+        }
+
+        if (showQa && !showPersonalOnly) {
+            for (OrgMemoryDto m : cachedApproved) {
+                if (!matchesMemorySearch(m, kw)) continue;
+                catalogListBox.getChildren().add(buildMemoryCard(m, false, false, true));
+                rendered++;
+            }
+        }
+
+        if (showDocs && !showPersonalOnly) {
+            for (OfficialDocDto doc : cachedDocs) {
+                if (!matchesDocSearch(doc, kw)) continue;
+                catalogListBox.getChildren().add(buildOfficialDocCard(doc));
+                rendered++;
+            }
+        }
+
+        if (rendered == 0) {
+            catalogListBox.getChildren().add(mutedLabel(kw.isEmpty()
+                    ? "Chưa có tri thức nào trong mục đang lọc. Hãy bấm '+ Thêm mẫu Hỏi–Đáp' hoặc '+ Nạp tài liệu'."
+                    : "Không tìm thấy tri thức nào khớp với từ khóa \"" + catalogSearchField.getText().trim() + "\"."));
+        }
+    }
+
+    private void renderLearningAndHabitsTab(
+            UserHabitProfileDto habits,
+            List<OrgMemoryDto> personalMemories,
+            List<OrgMemoryDto> pendingMemories
+    ) {
+        learningAndHabitsBox.getChildren().clear();
+        learningAndHabitsBox.getChildren().add(buildHabitsCard(habits));
+
+        if (!pendingMemories.isEmpty()) {
+            HBox pHeader = new HBox(8);
+            pHeader.setAlignment(Pos.CENTER_LEFT);
+            Label pLbl = new Label("Đề xuất tri thức mới chờ duyệt (" + pendingMemories.size() + ")");
+            pLbl.getStyleClass().add("title-md");
+            pHeader.getChildren().add(pLbl);
+            VBox pList = new VBox(8);
+            for (OrgMemoryDto m : pendingMemories) {
+                pList.getChildren().add(buildMemoryCard(m, true, false, false));
+            }
+            learningAndHabitsBox.getChildren().addAll(pHeader, pList);
+        }
+
+        HBox memHeader = new HBox(8);
+        memHeader.setAlignment(Pos.CENTER_LEFT);
+        Label hLbl = new Label("Tri thức AI tự học từ hội thoại & Ghi chú cá nhân (" + personalMemories.size() + ")");
+        hLbl.getStyleClass().add("title-md");
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+        Button addPersonalBtn = new Button("+ Thêm ghi chú riêng");
+        addPersonalBtn.getStyleClass().add("btn-secondary");
+        addPersonalBtn.setOnAction(e -> openMemoryEditorDialog(null, "PERSONAL", "", ""));
+        memHeader.getChildren().addAll(hLbl, sp, addPersonalBtn);
+
+        VBox listBox = new VBox(8);
+        if (personalMemories.isEmpty()) {
+            listBox.getChildren().add(mutedLabel("Khi bạn tư vấn khách qua chat 1-1, AI sẽ tự rút câu Hỏi–Đáp chuẩn xác vào đây (lọc bỏ câu xã giao) hoặc bạn có thể tự thêm ghi chú riêng."));
+        } else {
+            for (OrgMemoryDto m : personalMemories) {
+                listBox.getChildren().add(buildMemoryCard(m, false, true, true));
+            }
+        }
+        learningAndHabitsBox.getChildren().addAll(memHeader, listBox);
     }
 
     private void updateGroupSelector(List<ConversationItem> groups) {
@@ -175,28 +317,17 @@ public class KnowledgeHubView extends BorderPane {
         if (groupId == null || groupId.isBlank()) return;
         new Thread(() -> {
             List<OrgMemoryDto> items = apiClient.fetchScopedMemories("ALL", session.role(), "GROUP", groupId);
-            Platform.runLater(() -> renderMemories(groupMemoriesList, items, false, true));
+            Platform.runLater(() -> {
+                groupMemoriesList.getChildren().clear();
+                if (items.isEmpty()) {
+                    groupMemoriesList.getChildren().add(mutedLabel("Nhóm này chưa có tri thức riêng nào. Hãy bấm '+ Thêm cho nhóm' hoặc trò chuyện trong nhóm để AI tự học."));
+                } else {
+                    for (OrgMemoryDto m : items) {
+                        groupMemoriesList.getChildren().add(buildMemoryCard(m, false, false, true));
+                    }
+                }
+            });
         }, "pulsedesk-kb-group").start();
-    }
-
-    private void renderPersonalTab(UserHabitProfileDto habits, List<OrgMemoryDto> personalMemories) {
-        personalBox.getChildren().clear();
-        personalBox.getChildren().add(buildHabitsCard(habits));
-
-        HBox memHeader = new HBox(8);
-        memHeader.setAlignment(Pos.CENTER_LEFT);
-        Label hLbl = new Label("Trí nhớ cá nhân của riêng bạn (" + personalMemories.size() + ")");
-        hLbl.getStyleClass().add("title-md");
-        Region sp = new Region();
-        HBox.setHgrow(sp, Priority.ALWAYS);
-        Button addPersonalBtn = new Button("+ Thêm riêng");
-        addPersonalBtn.getStyleClass().add("btn-secondary");
-        addPersonalBtn.setOnAction(e -> openTeachDialog("PERSONAL", ""));
-        memHeader.getChildren().addAll(hLbl, sp, addPersonalBtn);
-
-        VBox listBox = new VBox(8);
-        renderMemories(listBox, personalMemories, false, true);
-        personalBox.getChildren().addAll(memHeader, listBox);
     }
 
     private VBox buildHabitsCard(UserHabitProfileDto habits) {
@@ -206,12 +337,12 @@ public class KnowledgeHubView extends BorderPane {
 
         HBox top = new HBox(10);
         top.setAlignment(Pos.CENTER_LEFT);
-        Label title = new Label("Hồ sơ thói quen tự học (chỉ riêng bạn)");
+        Label title = new Label("Hồ sơ thói quen tư vấn cá nhân (áp dụng vào gợi ý trả lời)");
         title.getStyleClass().add("title-md");
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
 
-        CheckBox enableChk = new CheckBox("Bật tự động học thói quen");
+        CheckBox enableChk = new CheckBox("Tự động học thói quen");
         enableChk.setSelected(habits == null || habits.learningEnabled());
         enableChk.setOnAction(e -> {
             boolean next = enableChk.isSelected();
@@ -221,7 +352,7 @@ public class KnowledgeHubView extends BorderPane {
             }, "pulsedesk-habit-toggle").start();
         });
 
-        Button clearAllBtn = new Button("Xóa toàn bộ");
+        Button clearAllBtn = new Button("Xóa thói quen");
         clearAllBtn.getStyleClass().add("btn-danger-soft");
         clearAllBtn.setOnAction(e -> new Thread(() -> {
             apiClient.removeMyHabitItem("all", "");
@@ -239,16 +370,15 @@ public class KnowledgeHubView extends BorderPane {
         String peak = habits.peakHour() >= 0 ? (habits.peakHour() + ":00") : "Chưa đủ dữ liệu";
         Label meta = new Label("Tin nhắn đã học: " + habits.messageCount()
                 + " • Khung giờ hoạt động chính: " + peak
-                + " • Trạng thái: " + (habits.learningEnabled() ? "Đang học" : "Đã tạm dừng"));
+                + " • Trạng thái: " + (habits.learningEnabled() ? "Đang học liên tục" : "Đã tạm dừng"));
         meta.getStyleClass().add("caption");
         card.getChildren().add(meta);
 
-        // Xưng hô quen thuộc
         HBox salRow = new HBox(8);
         salRow.setAlignment(Pos.CENTER_LEFT);
         salRow.getChildren().add(new Label("Xưng hô quen thuộc:"));
         if (habits.preferredSalutation().isBlank()) {
-            salRow.getChildren().add(mutedLabel("Chưa nhận diện rõ"));
+            salRow.getChildren().add(mutedLabel("Chưa nhận diện rõ (hãy nhắn 'Dạ ... anh/chị ... ạ' hoặc trao đổi tự nhiên)"));
         } else {
             Label chip = new Label(habits.preferredSalutation());
             chip.getStyleClass().add("chip-blue");
@@ -257,8 +387,7 @@ public class KnowledgeHubView extends BorderPane {
         }
         card.getChildren().add(salRow);
 
-        // Chủ đề thường quan tâm
-        Label topicHdr = new Label("Chủ đề bạn hay hỏi / tư vấn:");
+        Label topicHdr = new Label("Chủ đề bạn hay tư vấn:");
         topicHdr.getStyleClass().add("field-label");
         FlowPane topicPane = new FlowPane(8, 6);
         if (habits.topTopics().isEmpty()) {
@@ -275,12 +404,11 @@ public class KnowledgeHubView extends BorderPane {
         }
         card.getChildren().addAll(topicHdr, topicPane);
 
-        // Câu mẫu thường gửi
-        Label phraseHdr = new Label("Câu mẫu / cụm từ bạn hay dùng (đã ẩn danh PII):");
+        Label phraseHdr = new Label("Câu mẫu bạn hay dùng (tự ẩn danh PII):");
         phraseHdr.getStyleClass().add("field-label");
         VBox phraseList = new VBox(5);
         if (habits.topPhrases().isEmpty()) {
-            phraseList.getChildren().add(mutedLabel("Nhắn tin bình thường để hệ thống tự ghi nhận các câu mẫu hay dùng."));
+            phraseList.getChildren().add(mutedLabel("Nhắn tin bình thường để hệ thống ghi nhận phong cách trả lời của riêng bạn."));
         } else {
             for (UserHabitProfileDto.HabitEntry p : habits.topPhrases()) {
                 HBox row = new HBox(8);
@@ -317,127 +445,228 @@ public class KnowledgeHubView extends BorderPane {
         }, "pulsedesk-habit-rm").start();
     }
 
-    private void renderMemories(VBox container, List<OrgMemoryDto> items, boolean isPending, boolean allowDelete) {
-        container.getChildren().clear();
-        if (items.isEmpty()) {
-            container.getChildren().add(mutedLabel(isPending
-                    ? "Không có mục tri thức nào đang chờ duyệt."
-                    : "Chưa có tri thức nào trong mục này."));
-            return;
+    private VBox buildMemoryCard(OrgMemoryDto m, boolean isPending, boolean showPromoteBtn, boolean allowDelete) {
+        VBox card = new VBox(6);
+        card.getStyleClass().add("card");
+        card.setPadding(new Insets(12));
+
+        HBox top = new HBox(8);
+        top.setAlignment(Pos.CENTER_LEFT);
+        Label q = new Label(m.canonicalQuestion());
+        q.setStyle("-fx-font-weight: bold;");
+        q.setWrapText(true);
+        HBox.setHgrow(q, Priority.ALWAYS);
+
+        Label scopeBadge = new Label(scopeLabel(m.scope()));
+        scopeBadge.getStyleClass().add("PERSONAL".equalsIgnoreCase(m.scope()) || "GROUP".equalsIgnoreCase(m.scope())
+                ? "chip-amber" : "chip-blue");
+
+        Label cat = new Label(m.category());
+        cat.getStyleClass().add("chip-blue");
+
+        boolean autoLearned = m.reviewedBy() != null
+                && (m.reviewedBy().contains("Tự động") || m.reviewedBy().contains("Tự cập nhật"));
+        Label originBadge = new Label(autoLearned ? ("AI tự học • v" + Math.max(1, m.version())) : ("v" + Math.max(1, m.version())));
+        originBadge.getStyleClass().add(autoLearned ? "chip-green" : "chip-blue");
+
+        top.getChildren().addAll(q, scopeBadge, cat, originBadge);
+
+        Label ans = new Label(m.verifiedAnswer());
+        ans.setWrapText(true);
+
+        String sourceNote = autoLearned ? "Nguồn: Tự động học từ hội thoại" : "Đóng góp: " + m.contributorName();
+        Label meta = new Label(sourceNote + " • Đã dùng: " + m.reuseCount() + " lần • Hữu ích: " + m.helpfulCount());
+        meta.getStyleClass().add("caption");
+
+        HBox actions = new HBox(8);
+        Button insertBtn = new Button("Chèn vào Chat");
+        insertBtn.getStyleClass().add("btn-secondary");
+        insertBtn.setOnAction(e -> {
+            if (onInsertToChat != null) onInsertToChat.accept(m.verifiedAnswer());
+        });
+        actions.getChildren().add(insertBtn);
+
+        Button editBtn = new Button("Sửa");
+        editBtn.getStyleClass().add("btn-ghost");
+        editBtn.setOnAction(e -> openMemoryEditorDialog(m, m.scope(), selectedGroupId(), ""));
+        actions.getChildren().add(editBtn);
+
+        if (showPromoteBtn && "PERSONAL".equalsIgnoreCase(m.scope())) {
+            Button promoteBtn = new Button("Đẩy lên Kho chung");
+            promoteBtn.getStyleClass().add("btn-secondary");
+            promoteBtn.setOnAction(e -> new Thread(() -> {
+                apiClient.promoteOrgMemoryToShared(m.id(), session);
+                Platform.runLater(this::reloadAll);
+            }, "pulsedesk-kb-promote").start());
+            actions.getChildren().add(promoteBtn);
         }
-        for (OrgMemoryDto m : items) {
-            VBox card = new VBox(6);
-            card.getStyleClass().add("card");
-            card.setPadding(new Insets(12));
 
-            HBox top = new HBox(8);
-            top.setAlignment(Pos.CENTER_LEFT);
-            Label q = new Label(m.canonicalQuestion());
-            q.setStyle("-fx-font-weight: bold;");
-            q.setWrapText(true);
-            HBox.setHgrow(q, Priority.ALWAYS);
-            Label scopeBadge = new Label(scopeLabel(m.scope()));
-            scopeBadge.getStyleClass().add("PERSONAL".equalsIgnoreCase(m.scope()) || "GROUP".equalsIgnoreCase(m.scope())
-                    ? "chip-amber" : "chip-blue");
-            Label cat = new Label(m.category());
-            cat.getStyleClass().add("chip-blue");
-            Label pii = new Label(m.piiRedacted() ? "Đã ẩn danh" : "Cần kiểm tra");
-            pii.getStyleClass().add(m.piiRedacted() ? "chip-green" : "chip-amber");
-            top.getChildren().addAll(q, scopeBadge, cat, pii);
-
-            Label ans = new Label(m.verifiedAnswer());
-            ans.setWrapText(true);
-
-            Label meta = new Label("Đóng góp: " + m.contributorName() + " • Lượt dùng lại: " + m.reuseCount()
-                    + " • Hữu ích: " + m.helpfulCount());
-            meta.getStyleClass().add("caption");
-
-            HBox actions = new HBox(8);
-            Button insertBtn = new Button("Chèn vào Chat");
-            insertBtn.getStyleClass().add("btn-secondary");
-            insertBtn.setOnAction(e -> {
-                if (onInsertToChat != null) onInsertToChat.accept(m.verifiedAnswer());
-            });
-            actions.getChildren().add(insertBtn);
-
-            if (isPending) {
-                Button approveBtn = new Button("Duyệt");
-                approveBtn.getStyleClass().add("btn-success");
-                approveBtn.setOnAction(e -> reviewItem(m.id(), "APPROVE"));
-                Button rejectBtn = new Button("Từ chối");
-                rejectBtn.getStyleClass().add("btn-danger-soft");
-                rejectBtn.setOnAction(e -> reviewItem(m.id(), "REJECT"));
-                actions.getChildren().addAll(approveBtn, rejectBtn);
-            } else if (allowDelete) {
-                Button delBtn = new Button("Xóa");
-                delBtn.getStyleClass().add("btn-danger-soft");
-                delBtn.setOnAction(e -> reviewItem(m.id(), "DELETE"));
-                actions.getChildren().add(delBtn);
-            }
-            card.getChildren().addAll(top, ans, meta, actions);
-            container.getChildren().add(card);
+        if (isPending) {
+            Button approveBtn = new Button("Duyệt");
+            approveBtn.getStyleClass().add("btn-success");
+            approveBtn.setOnAction(e -> reviewItem(m.id(), "APPROVE"));
+            Button rejectBtn = new Button("Từ chối");
+            rejectBtn.getStyleClass().add("btn-danger-soft");
+            rejectBtn.setOnAction(e -> reviewItem(m.id(), "REJECT"));
+            actions.getChildren().addAll(approveBtn, rejectBtn);
+        } else if (allowDelete) {
+            Button delBtn = new Button("Xóa");
+            delBtn.getStyleClass().add("btn-danger-soft");
+            delBtn.setOnAction(e -> reviewItem(m.id(), "DELETE"));
+            actions.getChildren().add(delBtn);
         }
+
+        card.getChildren().addAll(top, ans, meta, actions);
+        return card;
+    }
+
+    private VBox buildOfficialDocCard(OfficialDocDto doc) {
+        VBox card = new VBox(6);
+        card.getStyleClass().add("card");
+        card.setPadding(new Insets(12));
+
+        HBox top = new HBox(8);
+        top.setAlignment(Pos.CENTER_LEFT);
+        Label title = new Label(doc.title());
+        title.setStyle("-fx-font-weight: bold;");
+        title.setWrapText(true);
+        HBox.setHgrow(title, Priority.ALWAYS);
+
+        Label typeChip = new Label("Tài liệu chuẩn");
+        typeChip.getStyleClass().add("chip-blue");
+
+        Label scope = new Label(doc.internalOnly() ? "Nội bộ" : "Công khai");
+        scope.getStyleClass().add(doc.internalOnly() ? "chip-amber" : "chip-green");
+        top.getChildren().addAll(title, typeChip, scope);
+
+        Label content = new Label(doc.content());
+        content.setWrapText(true);
+
+        HBox actions = new HBox(8);
+        Button insertBtn = new Button("Chèn vào Chat");
+        insertBtn.getStyleClass().add("btn-secondary");
+        insertBtn.setOnAction(e -> {
+            if (onInsertToChat != null) onInsertToChat.accept(doc.title() + ": " + doc.content());
+        });
+        actions.getChildren().add(insertBtn);
+
+        Button delBtn = new Button("Xóa");
+        delBtn.getStyleClass().add("btn-danger-soft");
+        delBtn.setOnAction(e -> new Thread(() -> {
+            apiClient.deleteOfficialDoc(doc.id());
+            Platform.runLater(this::reloadAll);
+        }, "pulsedesk-doc-del").start());
+        actions.getChildren().add(delBtn);
+        card.getChildren().addAll(top, content, actions);
+        return card;
     }
 
     private static String scopeLabel(String scope) {
-        if ("PERSONAL".equalsIgnoreCase(scope)) return "Cá nhân";
+        if ("PERSONAL".equalsIgnoreCase(scope)) return "Riêng tôi";
         if ("GROUP".equalsIgnoreCase(scope)) return "Nhóm chat";
         if ("INTERNAL_ONLY".equalsIgnoreCase(scope)) return "Nội bộ";
-        return "Công khai";
+        return "Kho chung";
     }
 
-    private void renderDocs(List<OfficialDocDto> docs) {
-        docsBox.getChildren().clear();
-        Button importBtn = new Button("+ Nạp tài liệu chuẩn mới");
-        importBtn.getStyleClass().add("btn-primary");
-        importBtn.setOnAction(e -> openImportDocDialog());
-        docsBox.getChildren().add(importBtn);
-        if (docs.isEmpty()) {
-            docsBox.getChildren().add(mutedLabel("Chưa có tài liệu quy chuẩn nào."));
-            return;
-        }
-        for (OfficialDocDto doc : docs) {
-            VBox card = new VBox(6);
-            card.getStyleClass().add("card");
-            card.setPadding(new Insets(12));
+    private void renderTestAndStatsTab(KnowledgeAnalyticsDto s) {
+        testAndStatsBox.getChildren().clear();
 
-            HBox top = new HBox(8);
-            top.setAlignment(Pos.CENTER_LEFT);
-            Label title = new Label(doc.title());
-            title.setStyle("-fx-font-weight: bold;");
-            title.setWrapText(true);
-            HBox.setHgrow(title, Priority.ALWAYS);
-            Label scope = new Label(doc.internalOnly() ? "Nội bộ" : "Công khai");
-            scope.getStyleClass().add(doc.internalOnly() ? "chip-amber" : "chip-green");
-            top.getChildren().addAll(title, scope);
+        // 1. Playground Thử hỏi AI trực tiếp
+        VBox playgroundCard = new VBox(10);
+        playgroundCard.getStyleClass().add("card");
+        playgroundCard.setPadding(new Insets(14));
 
-            Label content = new Label(doc.content());
-            content.setWrapText(true);
+        Label pgTitle = new Label("Thử hỏi AI như khách hàng (Kiểm tra độ chuẩn trước khi tư vấn)");
+        pgTitle.getStyleClass().add("title-md");
 
-            HBox actions = new HBox(8);
-            Button insertBtn = new Button("Chèn vào Chat");
-            insertBtn.getStyleClass().add("btn-secondary");
-            insertBtn.setOnAction(e -> {
-                if (onInsertToChat != null) onInsertToChat.accept(doc.title() + ": " + doc.content());
+        TextField testInput = new TextField();
+        testInput.setPromptText("Nhập câu hỏi khách thường hỏi (VD: Sản phẩm này còn không? / Sinh viên IT mua laptop nào?)");
+        HBox.setHgrow(testInput, Priority.ALWAYS);
+        VietnameseTelexIme.install(testInput);
+
+        CheckBox customerOnlyChk = new CheckBox("Chỉ nguồn Công khai (ẩn Nội bộ)");
+        Button askBtn = new Button("Thử hỏi AI");
+        askBtn.getStyleClass().add("btn-primary");
+
+        Label statusLbl = mutedLabel("Bấm chọn nhanh câu hỏi mẫu bên dưới hoặc gõ câu hỏi bất kỳ để kiểm tra AI.");
+        VBox resultCard = new VBox(6);
+        resultCard.setStyle("-fx-padding: 10; -fx-background-radius: 10; -fx-background-color: rgba(56, 189, 248, 0.08);");
+        Label answerLbl = new Label("");
+        answerLbl.setWrapText(true);
+        Label metaLbl = new Label("");
+        metaLbl.getStyleClass().add("caption");
+        Button insertAnswerBtn = new Button("Chèn câu trả lời vào Chat");
+        insertAnswerBtn.getStyleClass().add("btn-secondary");
+        insertAnswerBtn.setVisible(false);
+        insertAnswerBtn.setManaged(false);
+        insertAnswerBtn.setOnAction(e -> {
+            if (onInsertToChat != null && !answerLbl.getText().isBlank()) {
+                onInsertToChat.accept(answerLbl.getText());
+            }
+        });
+        resultCard.getChildren().addAll(answerLbl, metaLbl, insertAnswerBtn);
+        resultCard.setVisible(false);
+        resultCard.setManaged(false);
+
+        Runnable runSimulation = () -> {
+            String q = testInput.getText() != null ? testInput.getText().trim() : "";
+            if (q.isBlank()) {
+                statusLbl.setText("Vui lòng nhập câu hỏi cần thử.");
+                return;
+            }
+            boolean asCust = customerOnlyChk.isSelected();
+            askBtn.setDisable(true);
+            statusLbl.setText("Đang truy xuất tri thức & kiểm chứng câu trả lời...");
+            new Thread(() -> {
+                var sim = apiClient.simulateKnowledge(q, asCust);
+                Platform.runLater(() -> {
+                    askBtn.setDisable(false);
+                    if (sim == null) {
+                        statusLbl.setText("Không thể kết nối máy chủ để mô phỏng.");
+                        return;
+                    }
+                    long confPct = Math.round(sim.confidence() * 100);
+                    statusLbl.setText("Độ tin cậy: " + confPct + "% • Tuyến xử lý: " + routingLabel(sim.routingDecision())
+                            + " • Nguồn khớp: " + sim.matchedMemoryCount() + " mẫu Hỏi–Đáp, " + sim.matchedDocCount() + " tài liệu chuẩn.");
+                    answerLbl.setText(sim.answer());
+                    metaLbl.setText("Gợi ý: Nếu độ khớp < 65%, hãy thêm câu Hỏi–Đáp vào Kho Tri thức chuẩn.");
+                    insertAnswerBtn.setVisible(true);
+                    insertAnswerBtn.setManaged(true);
+                    resultCard.setVisible(true);
+                    resultCard.setManaged(true);
+                });
+            }, "pulsedesk-kb-sim").start();
+        };
+        askBtn.setOnAction(e -> runSimulation.run());
+        testInput.setOnAction(e -> runSimulation.run());
+
+        HBox askRow = new HBox(8, testInput, customerOnlyChk, askBtn);
+        askRow.setAlignment(Pos.CENTER_LEFT);
+
+        FlowPane quickChips = new FlowPane(8, 6);
+        List<String> quickQuestions = List.of(
+                "Sản phẩm này còn không?",
+                "Sinh viên CNTT 20 triệu mua laptop nào?",
+                "Trả góp 0% cần giấy tờ gì?",
+                "Laptop bị sọc màn hình đổi 1-1 không?",
+                "Nâng cấp RAM có mất bảo hành không?"
+        );
+        for (String qq : quickQuestions) {
+            Button chip = new Button(qq);
+            chip.getStyleClass().add("btn-ghost");
+            chip.setOnAction(e -> {
+                testInput.setText(qq);
+                runSimulation.run();
             });
-            actions.getChildren().add(insertBtn);
-
-            Button delBtn = new Button("Xóa");
-            delBtn.getStyleClass().add("btn-danger-soft");
-            delBtn.setOnAction(e -> new Thread(() -> {
-                apiClient.deleteOfficialDoc(doc.id());
-                Platform.runLater(this::reloadAll);
-            }, "pulsedesk-doc-del").start());
-            actions.getChildren().add(delBtn);
-            card.getChildren().addAll(top, content, actions);
-            docsBox.getChildren().add(card);
+            quickChips.getChildren().add(chip);
         }
-    }
 
-    private void renderAnalytics(KnowledgeAnalyticsDto s) {
-        analyticsBox.getChildren().clear();
+        playgroundCard.getChildren().addAll(pgTitle, askRow, quickChips, statusLbl, resultCard);
+        testAndStatsBox.getChildren().add(playgroundCard);
+
+        // 2. KPI + Lỗ hổng tri thức
         if (s == null) {
-            analyticsBox.getChildren().add(mutedLabel("Chưa tải được dữ liệu thống kê."));
+            testAndStatsBox.getChildren().add(mutedLabel("Chưa tải được dữ liệu thống kê."));
             return;
         }
         FlowPane grid = new FlowPane(10, 10,
@@ -446,24 +675,37 @@ public class KnowledgeHubView extends BorderPane {
                 kpiCard("Tỷ lệ tự phục vụ", String.format("%.1f%%", s.deflectionRatePercent()), "Chuyển nhân viên: " + s.escalatedCount()),
                 kpiCard("Độ hài lòng", String.format("%.1f%%", s.satisfactionRatePercent()), "Hữu ích: " + s.helpfulFeedbackCount())
         );
-        analyticsBox.getChildren().add(grid);
+        testAndStatsBox.getChildren().add(grid);
 
-        VBox gapsCard = new VBox(6);
+        VBox gapsCard = new VBox(8);
         gapsCard.getStyleClass().add("card");
         gapsCard.setPadding(new Insets(12));
-        Label gTitle = new Label("Lỗ hổng tri thức cần bổ sung");
+        Label gTitle = new Label("Lỗ hổng tri thức cần bổ sung (AI từng chưa trả lời được)");
         gTitle.getStyleClass().add("title-md");
         gapsCard.getChildren().add(gTitle);
         if (s.knowledgeGaps().isEmpty()) {
-            gapsCard.getChildren().add(mutedLabel("Chưa ghi nhận câu hỏi nào bị thiếu tri thức."));
+            gapsCard.getChildren().add(mutedLabel("Tuyệt vời — chưa ghi nhận câu hỏi nào bị thiếu tri thức."));
         } else {
             for (KnowledgeAnalyticsDto.GapStat g : s.knowledgeGaps()) {
+                HBox gapRow = new HBox(8);
+                gapRow.setAlignment(Pos.CENTER_LEFT);
                 Label lbl = new Label("• " + g.question() + " (" + g.askCount() + " lượt hỏi)");
                 lbl.setWrapText(true);
-                gapsCard.getChildren().add(lbl);
+                HBox.setHgrow(lbl, Priority.ALWAYS);
+                Button fillBtn = new Button("+ Bổ sung ngay");
+                fillBtn.getStyleClass().add("btn-secondary");
+                fillBtn.setOnAction(e -> openMemoryEditorDialog(null, "PUBLIC_CUSTOMER", selectedGroupId(), g.question()));
+                gapRow.getChildren().addAll(lbl, fillBtn);
+                gapsCard.getChildren().add(gapRow);
             }
         }
-        analyticsBox.getChildren().add(gapsCard);
+        testAndStatsBox.getChildren().add(gapsCard);
+    }
+
+    private static String routingLabel(String routingDecision) {
+        if ("AUTO_ANSWERED".equalsIgnoreCase(routingDecision)) return "Tự trả lời chuẩn";
+        if ("COPILOT_ASSIST".equalsIgnoreCase(routingDecision)) return "Gợi ý Copilot";
+        return "Cần bổ sung tri thức";
     }
 
     private VBox kpiCard(String title, String value, String sub) {
@@ -489,25 +731,44 @@ public class KnowledgeHubView extends BorderPane {
         }, "pulsedesk-kb-review").start();
     }
 
-    private void openTeachDialog(String defaultScope, String defaultGroupId) {
+    private void openMemoryEditorDialog(
+            OrgMemoryDto existing,
+            String defaultScope,
+            String defaultGroupId,
+            String prefillQuestion
+    ) {
+        boolean isEdit = existing != null;
         Stage d = new Stage();
         d.initOwner(ownerStage);
         d.initModality(Modality.APPLICATION_MODAL);
-        d.setTitle("Dạy AI tri thức mới");
+        d.setTitle(isEdit ? "Chỉnh sửa tri thức AI" : "Thêm mẫu Hỏi–Đáp chuẩn mới");
 
-        TextField qField = new TextField();
-        qField.setPromptText("Câu hỏi chuẩn (hệ thống sẽ tự ẩn danh SĐT/email/mã đơn)");
+        TextField qField = new TextField(isEdit
+                ? existing.canonicalQuestion()
+                : (prefillQuestion != null ? prefillQuestion : ""));
+        qField.setPromptText("VD: Sản phẩm này còn không? (tự ẩn danh SĐT/email/mã đơn)");
         VietnameseTelexIme.install(qField);
-        TextArea aField = new TextArea();
+
+        TextArea aField = new TextArea(isEdit ? existing.verifiedAnswer() : "");
         aField.setPrefRowCount(4);
-        aField.setPromptText("Nội dung câu trả lời chuẩn...");
+        aField.setWrapText(true);
+        aField.setPromptText("Nhập câu trả lời chuẩn mà bạn muốn AI đề xuất cho khách...");
         VietnameseTelexIme.install(aField);
-        TextField catField = new TextField("Tư vấn CSKH");
+
+        TextField catField = new TextField(isEdit && !existing.category().isBlank() ? existing.category() : "Tư vấn Sản phẩm");
         VietnameseTelexIme.install(catField);
 
-        ComboBox<String> scopeBox = new ComboBox<>();
-        scopeBox.getItems().addAll("PERSONAL", "GROUP", "PUBLIC_CUSTOMER", "INTERNAL_ONLY");
-        scopeBox.setValue(defaultScope != null && !defaultScope.isBlank() ? defaultScope : "PERSONAL");
+        ComboBox<ScopeOption> scopeBox = new ComboBox<>();
+        scopeBox.getItems().addAll(SCOPE_OPTIONS);
+        String targetScopeCode = isEdit ? existing.scope() : (defaultScope != null && !defaultScope.isBlank() ? defaultScope : "PUBLIC_CUSTOMER");
+        ScopeOption initialScope = SCOPE_OPTIONS.stream()
+                .filter(opt -> opt.code().equalsIgnoreCase(targetScopeCode))
+                .findFirst()
+                .orElse(SCOPE_OPTIONS.get(0));
+        scopeBox.setValue(initialScope);
+        if (isEdit && "GROUP".equalsIgnoreCase(existing.scope())) {
+            scopeBox.setDisable(true);
+        }
 
         ComboBox<ConversationItem> targetGroupBox = new ComboBox<>();
         targetGroupBox.getItems().setAll(cachedGroups);
@@ -522,7 +783,7 @@ public class KnowledgeHubView extends BorderPane {
         HBox groupRow = new HBox(8, new Label("Nhóm áp dụng:"), targetGroupBox);
         groupRow.setAlignment(Pos.CENTER_LEFT);
         Runnable syncGroupRow = () -> {
-            boolean isGrp = "GROUP".equals(scopeBox.getValue());
+            boolean isGrp = !isEdit && scopeBox.getValue() != null && "GROUP".equals(scopeBox.getValue().code());
             groupRow.setVisible(isGrp);
             groupRow.setManaged(isGrp);
         };
@@ -541,38 +802,25 @@ public class KnowledgeHubView extends BorderPane {
                     qField.setText(p.question());
                     aField.setText(p.answer());
                     catField.setText(p.category());
-                    if ("PUBLIC_CUSTOMER".equals(scopeBox.getValue()) || "INTERNAL_ONLY".equals(scopeBox.getValue())) {
-                        scopeBox.setValue(p.suggestedScope());
-                    }
-                    info.setText("Đã chuẩn hóa và ẩn danh " + p.piiRedactedCount() + " trường nhạy cảm.");
+                    info.setText("Đã chuẩn hóa câu hỏi/trả lời và ẩn danh " + p.piiRedactedCount() + " trường nhạy cảm.");
                 }
             });
         }, "pulsedesk-polish").start());
 
-        Button simBtn = new Button("Mô phỏng trả lời");
-        simBtn.getStyleClass().add("btn-ghost");
-        simBtn.setOnAction(e -> new Thread(() -> {
-            var sim = apiClient.simulateKnowledge(qField.getText(), true);
-            Platform.runLater(() -> {
-                if (sim != null) {
-                    info.setText("Mô phỏng (" + Math.round(sim.confidence() * 100) + "%): " + sim.answer());
-                }
-            });
-        }, "pulsedesk-sim").start());
-
-        Button saveBtn = new Button("Lưu tri thức");
+        Button saveBtn = new Button(isEdit ? "Cập nhật tri thức" : "Lưu vào Kho AI");
         saveBtn.getStyleClass().add("btn-primary");
         saveBtn.setOnAction(e -> {
-            String chosenScope = scopeBox.getValue();
+            String chosenScope = scopeBox.getValue() != null ? scopeBox.getValue().code() : "PUBLIC_CUSTOMER";
             String grpId = "GROUP".equals(chosenScope) && targetGroupBox.getValue() != null
                     ? targetGroupBox.getValue().id() : "";
-            if ("GROUP".equals(chosenScope) && grpId.isBlank()) {
+            if (!isEdit && "GROUP".equals(chosenScope) && grpId.isBlank()) {
                 info.setText("Vui lòng chọn nhóm chat áp dụng.");
                 return;
             }
             new Thread(() -> {
-                var res = apiClient.captureScopedMemory(
-                        qField.getText(), aField.getText(), catField.getText(), chosenScope, grpId, session);
+                PulseApiClient.ActionResponse res = isEdit
+                        ? apiClient.updateOrgMemory(existing.id(), qField.getText(), aField.getText(), catField.getText(), chosenScope, session)
+                        : apiClient.captureScopedMemory(qField.getText(), aField.getText(), catField.getText(), chosenScope, grpId, session);
                 Platform.runLater(() -> {
                     info.setText(res.message());
                     if (res.success()) {
@@ -584,17 +832,17 @@ public class KnowledgeHubView extends BorderPane {
         });
 
         VBox box = new VBox(9,
-                new Label("Câu hỏi thường gặp") {{ getStyleClass().add("field-label"); }}, qField,
-                new Label("Câu trả lời chuẩn") {{ getStyleClass().add("field-label"); }}, aField,
+                new Label("Câu hỏi khách thường hỏi") {{ getStyleClass().add("field-label"); }}, qField,
+                new Label("Câu trả lời chuẩn của bạn / CSKH") {{ getStyleClass().add("field-label"); }}, aField,
                 new HBox(8, new Label("Danh mục:"), catField, new Label("Phạm vi:"), scopeBox),
                 groupRow,
-                new HBox(8, polishBtn, simBtn, saveBtn),
+                new HBox(8, polishBtn, saveBtn),
                 info
         );
         box.getStyleClass().add("dialog-card");
         box.setPadding(new Insets(18));
         StackPane root = UiKit.wrapAmbientBackdrop(new VBox(box) {{ setPadding(new Insets(12)); }});
-        Scene sc = new Scene(root, 600, 480);
+        Scene sc = new Scene(root, 640, 490);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
         UiKit.enhanceScene(sc);
@@ -609,13 +857,16 @@ public class KnowledgeHubView extends BorderPane {
         d.setTitle("Nạp tài liệu quy chuẩn mới");
 
         TextField titleF = new TextField();
+        titleF.setPromptText("VD: Bảng giá & Cấu hình Laptop 2026");
         VietnameseTelexIme.install(titleF);
-        TextField catF = new TextField("Chính sách CSKH");
+        TextField catF = new TextField("Tư vấn Sản phẩm");
         VietnameseTelexIme.install(catF);
         TextArea bodyF = new TextArea();
         bodyF.setPrefRowCount(5);
+        bodyF.setWrapText(true);
+        bodyF.setPromptText("Dán nội dung chính sách, thông số kỹ thuật hoặc hướng dẫn chuẩn...");
         VietnameseTelexIme.install(bodyF);
-        CheckBox internalChk = new CheckBox("Chỉ dành cho nội bộ nhân viên");
+        CheckBox internalChk = new CheckBox("Chỉ dành cho nội bộ nhân viên (ẩn với khách ngoài)");
         Button save = new Button("Lưu tài liệu");
         save.getStyleClass().add("btn-primary");
         save.setOnAction(e -> new Thread(() -> {
@@ -632,18 +883,40 @@ public class KnowledgeHubView extends BorderPane {
         VBox box = new VBox(9,
                 new Label("Tiêu đề tài liệu") {{ getStyleClass().add("field-label"); }}, titleF,
                 new Label("Danh mục") {{ getStyleClass().add("field-label"); }}, catF,
-                new Label("Nội dung") {{ getStyleClass().add("field-label"); }}, bodyF,
+                new Label("Nội dung chi tiết") {{ getStyleClass().add("field-label"); }}, bodyF,
                 internalChk, save
         );
         box.getStyleClass().add("dialog-card");
         box.setPadding(new Insets(18));
         StackPane root = UiKit.wrapAmbientBackdrop(new VBox(box) {{ setPadding(new Insets(12)); }});
-        Scene sc = new Scene(root, 540, 420);
+        Scene sc = new Scene(root, 560, 440);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
         UiKit.enhanceScene(sc);
         d.setScene(sc);
         d.show();
+    }
+
+    private static boolean matchesMemorySearch(OrgMemoryDto m, String normKw) {
+        if (normKw.isEmpty()) return true;
+        String combined = normalizeText(m.canonicalQuestion() + " " + m.verifiedAnswer() + " " + m.category() + " " + String.join(" ", m.tags()));
+        return combined.contains(normKw);
+    }
+
+    private static boolean matchesDocSearch(OfficialDocDto d, String normKw) {
+        if (normKw.isEmpty()) return true;
+        String combined = normalizeText(d.title() + " " + d.content() + " " + d.category() + " " + String.join(" ", d.tags()));
+        return combined.contains(normKw);
+    }
+
+    private static String normalizeText(String s) {
+        if (s == null || s.isBlank()) return "";
+        String decomposed = Normalizer.normalize(s, Normalizer.Form.NFD);
+        return COMBINING_MARKS.matcher(decomposed).replaceAll("")
+                .replace('\u0111', 'd').replace('\u0110', 'd')
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("\\s+", " ")
+                .trim();
     }
 
     private static void configureGroupCombo(ComboBox<ConversationItem> combo) {

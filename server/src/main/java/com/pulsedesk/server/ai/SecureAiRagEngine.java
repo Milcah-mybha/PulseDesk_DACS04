@@ -45,7 +45,7 @@ public class SecureAiRagEngine {
     private final GeminiAiService geminiAiService;
     private final OrgKnowledgeInheritanceService orgKnowledgeService;
 
-    private static final double CONTEXTUAL_RELEVANCE_THRESHOLD = 0.52;
+    private static final double CONTEXTUAL_RELEVANCE_THRESHOLD = 0.40;
 
     public record UserHabitProfile(
             String dominantPronoun,
@@ -730,8 +730,10 @@ public class SecureAiRagEngine {
         }
 
         StringBuilder retrievalBuilder = new StringBuilder();
-        if (!cleanRecentLines.isEmpty()) {
-            int start = Math.max(0, cleanRecentLines.size() - 3);
+        if (!lastSpeakerIsMe && safeLatest.length() >= 15) {
+            retrievalBuilder.append(safeLatest);
+        } else if (!cleanRecentLines.isEmpty()) {
+            int start = Math.max(0, cleanRecentLines.size() - 2);
             for (int i = start; i < cleanRecentLines.size(); i++) {
                 String stripped = cleanRecentLines.get(i).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
                 if (!stripped.isBlank()) {
@@ -772,6 +774,11 @@ public class SecureAiRagEngine {
         mergeRelevantDbDocsStrict(retrievalQuery, queryVector, allowInternal, relevantDocs);
 
         UserHabitProfile habits = analyzeUserHabits(ownRecentMessages, memberRole, conversationType);
+        OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
+        String globalHabit = scopeCtx != null ? scopeCtx.habitHint() : "";
+        String mergedHabitSummary = (!globalHabit.isBlank() && habits.summary() != null && !habits.summary().isBlank())
+                ? (habits.summary() + " | " + globalHabit)
+                : (!globalHabit.isBlank() ? globalHabit : habits.summary());
 
         List<GeminiAiService.ContextualSuggestionOption> suggestions;
         try {
@@ -781,7 +788,7 @@ public class SecureAiRagEngine {
                     memberRole,
                     memberDisplayName,
                     memberNickname,
-                    habits.summary(),
+                    mergedHabitSummary,
                     habits.sampleMessages(),
                     cleanRecentLines,
                     lastSpeakerIsMe,

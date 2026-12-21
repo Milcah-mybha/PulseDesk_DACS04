@@ -2910,8 +2910,16 @@ public class PulseDeskApiController {
             );
         }
         boolean allowInternal = !"CUSTOMER".equals(simulateRole);
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        Set<String> callerKeys = resolveViewerKeys(session);
+        String habitHint = userHabitLearningService != null
+                ? userHabitLearningService.buildPersonalizationHint(session.preferredSenderId())
+                : "";
         return CompletableFuture.supplyAsync(() -> {
-            var sim = orgKnowledgeService.simulateQuery(question, allowInternal);
+            OrgKnowledgeInheritanceService.SimulationResult sim;
+            try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(callerKeys, "", habitHint)) {
+                sim = orgKnowledgeService.simulateQuery(question, allowInternal);
+            }
             Map<String, Object> out = new HashMap<>();
             out.put("status", "SUCCESS");
             out.put("answer", sim.answer());

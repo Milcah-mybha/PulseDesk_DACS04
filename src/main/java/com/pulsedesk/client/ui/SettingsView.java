@@ -140,7 +140,7 @@ public class SettingsView extends BorderPane {
         this.tcpClient = tcpClient;
         this.onSessionUpdated = onSessionUpdated != null ? onSessionUpdated : s -> {};
         this.onPreferencesChanged = onPreferencesChanged != null ? onPreferencesChanged : () -> {};
-        this.onOpenPolicies = onOpenPolicies != null ? onOpenPolicies : () -> {};
+        this.onOpenPolicies = onOpenPolicies;
         this.onLogout = onLogout != null ? onLogout : () -> {};
 
         setStyle("-fx-background-color: transparent;");
@@ -333,19 +333,21 @@ public class SettingsView extends BorderPane {
         pwdCard.getChildren().addAll(pwdTitle, pwdGrid, new HBox(10, savePwdBtn), pwdFeedback);
         root.getChildren().add(pwdCard);
 
-        // Policies & guide shortcut card (shared for all users)
-        VBox policyCard = new VBox(10);
-        policyCard.getStyleClass().add("card");
-        policyCard.setPadding(new Insets(16));
-        Label cTitle = new Label("Chính sách & Hướng dẫn");
-        cTitle.getStyleClass().add("title-md");
-        Label cSub = new Label("Tra cứu chính sách, quy định & hướng dẫn sử dụng hệ thống.");
-        cSub.getStyleClass().add("muted");
-        Button policyBtn = new Button("Chính sách & Hướng dẫn");
-        policyBtn.getStyleClass().add("btn-secondary");
-        policyBtn.setOnAction(e -> onOpenPolicies.run());
-        policyCard.getChildren().addAll(cTitle, cSub, new HBox(10, policyBtn));
-        root.getChildren().add(policyCard);
+        if (onOpenPolicies != null) {
+            // Policies & guide shortcut card (shared for all users)
+            VBox policyCard = new VBox(10);
+            policyCard.getStyleClass().add("card");
+            policyCard.setPadding(new Insets(16));
+            Label cTitle = new Label("Chính sách & Hướng dẫn");
+            cTitle.getStyleClass().add("title-md");
+            Label cSub = new Label("Tra cứu chính sách, quy định & hướng dẫn sử dụng hệ thống.");
+            cSub.getStyleClass().add("muted");
+            Button policyBtn = new Button("Chính sách & Hướng dẫn");
+            policyBtn.getStyleClass().add("btn-secondary");
+            policyBtn.setOnAction(e -> onOpenPolicies.run());
+            policyCard.getChildren().addAll(cTitle, cSub, new HBox(10, policyBtn));
+            root.getChildren().add(policyCard);
+        }
 
         // Session / Logout card
         VBox sessCard = new VBox(8);
