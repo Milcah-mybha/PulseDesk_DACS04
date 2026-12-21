@@ -2183,6 +2183,7 @@ public class PulseDeskApiController {
             String latestSpeakerName = "";
             String latestMessageText = fallbackCustomerMessage;
 
+            String counterpartName = "";
             if (!conversationId.isBlank()) {
                 try {
                     List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
@@ -2191,14 +2192,15 @@ public class PulseDeskApiController {
                         List<MessageDocument> valid = msgs.stream()
                                 .filter(m -> m != null
                                         && m.getSenderType() != SenderType.SYSTEM
+                                        && m.getSenderType() != SenderType.AI_ASSISTANT
                                         && m.getContent() != null
-                                        && !m.getContent().isBlank())
+                                        && !m.getContent().isBlank()
+                                        && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
                                 .toList();
                         int start = Math.max(0, valid.size() - 14);
                         for (int i = start; i < valid.size(); i++) {
                             MessageDocument m = valid.get(i);
-                            boolean mine = m.getSenderType() != SenderType.AI_ASSISTANT
-                                    && isMemberMatchingSession(session, m.getSenderId());
+                            boolean mine = isMemberMatchingSession(session, m.getSenderId());
                             String label = resolveNicknameLabel(m.getSenderId(), m.getSenderName(), nicknames);
                             if (mine) {
                                 String myTag = !memberNickname.isBlank() ? memberNickname : session.preferredDisplayName();
@@ -2206,13 +2208,15 @@ public class PulseDeskApiController {
                                 ownRecentMessages.add(m.getContent().trim());
                             } else {
                                 recentLines.add("[" + label + "]: " + m.getContent().trim());
+                                counterpartName = label;
                             }
                         }
                         if (!valid.isEmpty()) {
                             MessageDocument last = valid.get(valid.size() - 1);
-                            lastSpeakerIsMe = last.getSenderType() != SenderType.AI_ASSISTANT
-                                    && isMemberMatchingSession(session, last.getSenderId());
-                            latestSpeakerName = resolveNicknameLabel(last.getSenderId(), last.getSenderName(), nicknames);
+                            lastSpeakerIsMe = isMemberMatchingSession(session, last.getSenderId());
+                            latestSpeakerName = lastSpeakerIsMe
+                                    ? counterpartName
+                                    : resolveNicknameLabel(last.getSenderId(), last.getSenderName(), nicknames);
                             latestMessageText = last.getContent().trim();
                         }
                     }
@@ -2224,19 +2228,33 @@ public class PulseDeskApiController {
                 int start = Math.max(0, reqRecentMessages.size() - 14);
                 for (int i = start; i < reqRecentMessages.size(); i++) {
                     String line = reqRecentMessages.get(i);
-                    if (line != null && !line.isBlank()) {
-                        recentLines.add(line.trim());
-                        if (line.trim().startsWith("[BẠN")) {
-                            String ownTxt = line.trim().replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
-                            if (!ownTxt.isBlank()) ownRecentMessages.add(ownTxt);
-                        }
+                    if (line == null || line.isBlank()) continue;
+                    String trimmed = line.trim();
+                    String body = trimmed.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                    if (body.isBlank() || OrgKnowledgeInheritanceService.isAiBoilerplateText(body)) continue;
+                    recentLines.add(trimmed);
+                    if (trimmed.startsWith("[BẠN")) {
+                        ownRecentMessages.add(body);
+                    } else if (trimmed.startsWith("[") && trimmed.contains("]:")) {
+                        counterpartName = trimmed.substring(1, trimmed.indexOf("]:")).trim();
                     }
                 }
-                if (latestMessageText.isBlank() && !recentLines.isEmpty()) {
+                if (!recentLines.isEmpty()) {
                     String lastLine = recentLines.get(recentLines.size() - 1);
                     lastSpeakerIsMe = lastLine.startsWith("[BẠN");
+                    latestSpeakerName = lastSpeakerIsMe
+                            ? counterpartName
+                            : (lastLine.startsWith("[") && lastLine.contains("]:")
+                            ? lastLine.substring(1, lastLine.indexOf("]:")).trim()
+                            : counterpartName);
                     latestMessageText = lastLine.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
                 }
+            }
+            if ((latestSpeakerName == null || latestSpeakerName.isBlank()) && !"GROUP".equals(convType)
+                    && convTitle != null && !convTitle.isBlank()
+                    && !convTitle.equalsIgnoreCase(session.preferredDisplayName())
+                    && !convTitle.equalsIgnoreCase(memberNickname)) {
+                latestSpeakerName = convTitle;
             }
 
             String queryText = !latestMessageText.isBlank() ? latestMessageText : ticketTopic;
@@ -2383,34 +2401,56 @@ public class PulseDeskApiController {
         return CompletableFuture.supplyAsync(() -> {
             List<String> recentLines = new ArrayList<>();
             String callerNickname = "";
+            String convType = SupportShiftAndLockService.isSupportConversation(conversationId)
+                    ? "SUPPORT"
+                    : ((conversationId.startsWith("grp_") || conversationId.startsWith("group_")) ? "GROUP" : "DM");
+            String effectiveTitle = conversationTitle;
             if (!conversationId.isBlank()) {
                 Map<String, String> nicknames = Map.of();
                 try {
                     Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
-                    if (convOpt != null && convOpt.isPresent() && convOpt.get().getMemberNicknames() != null) {
-                        nicknames = convOpt.get().getMemberNicknames();
-                        Set<String> myKeys = ApiSessionManager.candidateAccountKeys(
-                                session.email(), session.staffId(), session.userId());
-                        for (Map.Entry<String, String> e : nicknames.entrySet()) {
-                            if (myKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey()))
-                                    && e.getValue() != null && !e.getValue().isBlank()) {
-                                callerNickname = e.getValue().trim();
-                                break;
+                    if (convOpt != null && convOpt.isPresent()) {
+                        ConversationDocument conv = convOpt.get();
+                        if (conv.isGroup()) {
+                            convType = "GROUP";
+                        }
+                        if (effectiveTitle.isBlank() && conv.getCustomerName() != null) {
+                            effectiveTitle = conv.getCustomerName().trim();
+                        }
+                        if (conv.getMemberNicknames() != null) {
+                            nicknames = conv.getMemberNicknames();
+                            Set<String> myKeys = ApiSessionManager.candidateAccountKeys(
+                                    session.email(), session.staffId(), session.userId());
+                            for (Map.Entry<String, String> e : nicknames.entrySet()) {
+                                if (myKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey()))
+                                        && e.getValue() != null && !e.getValue().isBlank()) {
+                                    callerNickname = e.getValue().trim();
+                                    break;
+                                }
                             }
                         }
                     }
                 } catch (Exception ignored) {
                 }
+                String myTag = !callerNickname.isBlank() ? callerNickname : session.preferredDisplayName();
                 try {
                     List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
                             .get(3, TimeUnit.SECONDS);
                     if (msgs != null && !msgs.isEmpty()) {
-                        int start = Math.max(0, msgs.size() - 16);
-                        for (int i = start; i < msgs.size(); i++) {
-                            MessageDocument m = msgs.get(i);
-                            if (m == null || m.getContent() == null || m.getContent().isBlank()) continue;
+                        List<MessageDocument> valid = msgs.stream()
+                                .filter(m -> m != null
+                                        && m.getSenderType() != SenderType.SYSTEM
+                                        && m.getSenderType() != SenderType.AI_ASSISTANT
+                                        && m.getContent() != null
+                                        && !m.getContent().isBlank()
+                                        && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
+                                .toList();
+                        int start = Math.max(0, valid.size() - 16);
+                        for (int i = start; i < valid.size(); i++) {
+                            MessageDocument m = valid.get(i);
+                            boolean mine = isMemberMatchingSession(session, m.getSenderId());
                             String sender = resolveNicknameLabel(m.getSenderId(), m.getSenderName(), nicknames);
-                            recentLines.add("[" + sender + "]: " + m.getContent().trim());
+                            recentLines.add("[" + (mine ? ("BẠN - " + myTag) : sender) + "]: " + m.getContent().trim());
                         }
                     }
                 } catch (Exception ignored) {
@@ -2420,16 +2460,15 @@ public class PulseDeskApiController {
                 int start = Math.max(0, reqRecentMessages.size() - 16);
                 for (int i = start; i < reqRecentMessages.size(); i++) {
                     String l = reqRecentMessages.get(i);
-                    if (l != null && !l.isBlank()) recentLines.add(l.trim());
+                    if (l == null || l.isBlank()) continue;
+                    String body = l.trim().replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                    if (!body.isBlank() && !OrgKnowledgeInheritanceService.isAiBoilerplateText(body)) {
+                        recentLines.add(l.trim());
+                    }
                 }
             }
 
-            String effectivePrompt = prompt;
-            if (callerNickname != null && !callerNickname.isBlank()) {
-                effectivePrompt = "(Người hỏi: " + session.preferredDisplayName()
-                        + ", biệt danh nhóm: " + callerNickname
-                        + ", vai trò: " + session.role().name() + ")\n" + prompt;
-            }
+            String callerDisplayName = !callerNickname.isBlank() ? callerNickname : session.preferredDisplayName();
 
             if (userHabitLearningService != null) {
                 userHabitLearningService.recordTopicQuery(userId, prompt);
@@ -2437,9 +2476,10 @@ public class PulseDeskApiController {
             Set<String> callerKeys = resolveViewerKeys(session);
             String habitHint = userHabitLearningService != null ? userHabitLearningService.buildPersonalizationHint(userId) : "";
             com.pulsedesk.server.ai.SecureAiRagEngine.RagResponse rag;
-            try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(callerKeys, conversationId, habitHint)) {
+            try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(
+                    callerKeys, conversationId, habitHint, callerDisplayName, convType, false)) {
                 rag = secureAiRagEngine.processInChatAssistantQuery(
-                        effectivePrompt, conversationTitle, recentLines, "STAFF", userId, history
+                        prompt, effectiveTitle, recentLines, "STAFF", userId, history
                 );
             }
             Map<String, Object> result = new HashMap<>();

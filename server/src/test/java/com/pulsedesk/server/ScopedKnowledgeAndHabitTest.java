@@ -249,4 +249,75 @@ class ScopedKnowledgeAndHabitTest {
         assertFalse(ans.contains("Các đầu việc gợi ý"), "Không được lặp lại mẫu AI tự ô nhiễm: " + ans);
         assertFalse(ans.toLowerCase().contains("hoàn tiền"), "Không được kéo tài liệu hoàn tiền không liên quan: " + ans);
     }
+
+    @Test
+    void inChatAssistantAndSuggestionsKeepCleanPromptAndCorrectSubjectWithHabitHint() throws Exception {
+        assertTrue(OrgKnowledgeInheritanceService.isAiBoilerplateText(
+                "Dạ em cảm ơn anh/chị đã trao đổi. Về nội dung \"Kinh nghiệm Tư vấn CSKH).]\", em xin phép kiểm tra kỹ và phản hồi anh/chị ngay trong ít phút tới ạ."));
+        assertTrue(OrgKnowledgeInheritanceService.isAiBoilerplateText(
+                "Giao hàng trong 2 ngày\n(Nguồn: Trí nhớ AI - vux, khớp 70%)"));
+
+        SqliteDatabaseManager db = new SqliteDatabaseManager(tempDir.resolve("inchat_subject.db").toString());
+        ConsultationMemoryRepository memRepo = new ConsultationMemoryRepository(db);
+        ChatbotQueryLogRepository qLogRepo = new ChatbotQueryLogRepository(db);
+        KnowledgeBaseRepository kbRepo = new KnowledgeBaseRepository(db);
+        GeminiAiService ai = new GeminiAiService();
+        OrgKnowledgeInheritanceService org = new OrgKnowledgeInheritanceService(
+                memRepo, qLogRepo, kbRepo, mock(DatabaseService.class), ai
+        );
+        com.pulsedesk.server.ai.SecureAiRagEngine rag = new com.pulsedesk.server.ai.SecureAiRagEngine(
+                mock(DatabaseService.class),
+                new com.pulsedesk.server.security.RsaKeyManager(),
+                ai,
+                org
+        );
+
+        String habitHint = "Thói quen giao tiếp cá nhân của chính người hỏi (xưng hô quen thuộc: Dạ / Anh-Chị; chủ đề thường quan tâm: Kinh nghiệm Tư vấn CSKH).";
+        List<String> transcript = List.of(
+                "[Trần Minh Quân]: cờ",
+                "[BẠN - vux]: Dự án của chúng ta sẽ kết thúc vào ngày bao nhiêu?",
+                "[Trần Minh Quân]: mai nha",
+                "[BẠN - vux]: Dạ em cảm ơn anh/chị đã trao đổi. Về nội dung \"Kinh nghiệm Tư vấn CSKH).]\", em xin phép kiểm tra kỹ và phản hồi anh/chị ngay trong ít phút tới ạ."
+        );
+
+        try (var ignored = OrgKnowledgeInheritanceService.openRetrievalScope(
+                Set.of("nguyenvanvuhkht_gmail_com"), "dm_quan_vux", habitHint, "vux", "DM", false)) {
+            var qRes = rag.processInChatAssistantQuery(
+                    "bao giờ dự án sẽ kết thúc", "Trần Minh Quân", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of()
+            );
+            assertTrue(qRes.answer().contains("mai nha"), "Phải trả lời trúng 'mai nha', nhận: " + qRes.answer());
+            assertTrue(qRes.answer().contains("Trần Minh Quân"), "Phải chỉ rõ chủ thể Trần Minh Quân, nhận: " + qRes.answer());
+            assertTrue(qRes.answer().length() < 120, "Câu trả lời phải ngắn gọn: " + qRes.answer());
+            assertFalse(qRes.answer().contains("Kinh nghiệm Tư vấn CSKH"), "Không được rò habitHint: " + qRes.answer());
+
+            var draftRes = rag.processInChatAssistantQuery(
+                    "Gợi ý 1 câu trả lời lịch sự, đúng trọng tâm dựa trên Trí nhớ AI.", "Trần Minh Quân", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of()
+            );
+            assertFalse(draftRes.answer().contains("Kinh nghiệm Tư vấn CSKH"), "Nút gợi ý không được cắt habitHint làm nội dung viết lại: " + draftRes.answer());
+            assertFalse(draftRes.answer().contains("Dạ em cảm ơn anh/chị đã trao đổi"), "Không lặp mẫu boilerplate: " + draftRes.answer());
+        }
+
+        // Kiểm tra chủ thể ở gợi ý ngữ cảnh khi người gửi cuối chính là mình trong chat 1-1
+        var dmSuggestions = ai.generateContextualReplySuggestionsAsync(
+                "DM",
+                "vux",
+                "USER",
+                "Trần Minh Quân",
+                "",
+                "Xưng hô: mình | Giọng điệu: thân thiện (nhé/nha) | Độ dài thường dùng: ngắn gọn",
+                List.of("mai nha"),
+                List.of("[vux]: Dự án của chúng ta sẽ kết thúc vào ngày bao nhiêu?", "[BẠN - Trần Minh Quân]: mai nha"),
+                true,
+                "Trần Minh Quân",
+                "mai nha",
+                List.of(),
+                List.of()
+        ).get();
+        assertFalse(dmSuggestions.isEmpty());
+        for (var opt : dmSuggestions) {
+            assertFalse(opt.text().startsWith("Trần Minh Quân"), "Không được tự gọi tên chính mình làm người nhận: " + opt.text());
+        }
+        assertTrue(dmSuggestions.stream().anyMatch(o -> o.text().contains("vux")),
+                "Ít nhất 1 gợi ý phải gọi đúng người đối thoại 'vux': " + dmSuggestions);
+    }
 }

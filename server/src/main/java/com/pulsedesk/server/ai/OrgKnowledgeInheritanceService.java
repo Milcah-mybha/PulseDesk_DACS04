@@ -56,7 +56,18 @@ public class OrgKnowledgeInheritanceService {
     public static final String SCOPE_PUBLIC = "PUBLIC_CUSTOMER";
     public static final String SCOPE_INTERNAL = "INTERNAL_ONLY";
 
-    public record RetrievalContext(Set<String> callerKeys, String activeConversationId, String habitHint) {}
+    public record RetrievalContext(
+            Set<String> callerKeys,
+            String activeConversationId,
+            String habitHint,
+            String callerDisplayName,
+            String conversationType,
+            boolean isPublicMention
+    ) {
+        public RetrievalContext(Set<String> callerKeys, String activeConversationId, String habitHint) {
+            this(callerKeys, activeConversationId, habitHint, "", "", false);
+        }
+    }
 
     public static final class RetrievalScopeGuard implements AutoCloseable {
         private final RetrievalContext previous;
@@ -75,11 +86,24 @@ public class OrgKnowledgeInheritanceService {
     private static final ThreadLocal<RetrievalContext> RETRIEVAL_SCOPE = new ThreadLocal<>();
 
     public static RetrievalScopeGuard openRetrievalScope(Set<String> callerKeys, String activeConversationId, String habitHint) {
+        return openRetrievalScope(callerKeys, activeConversationId, habitHint, "", "", false);
+    }
+
+    public static RetrievalScopeGuard openRetrievalScope(
+            Set<String> callerKeys,
+            String activeConversationId,
+            String habitHint,
+            String callerDisplayName,
+            String conversationType,
+            boolean isPublicMention
+    ) {
         RetrievalContext prev = RETRIEVAL_SCOPE.get();
         Set<String> safeKeys = callerKeys == null ? Set.of() : Set.copyOf(callerKeys);
         String safeConv = activeConversationId == null ? "" : activeConversationId.trim();
         String safeHint = habitHint == null ? "" : habitHint.trim();
-        RETRIEVAL_SCOPE.set(new RetrievalContext(safeKeys, safeConv, safeHint));
+        String safeCaller = callerDisplayName == null ? "" : callerDisplayName.trim();
+        String safeConvType = conversationType == null ? "" : conversationType.trim();
+        RETRIEVAL_SCOPE.set(new RetrievalContext(safeKeys, safeConv, safeHint, safeCaller, safeConvType, isPublicMention));
         return new RetrievalScopeGuard(prev);
     }
 
@@ -537,16 +561,19 @@ public class OrgKnowledgeInheritanceService {
         if (text == null || text.isBlank()) {
             return false;
         }
+        // normalizeVietnamese thay ký tự '/', '(', ':', '-' bằng dấu cách nên cần so khớp theo chuỗi đã tách dấu cách
         String n = VietnameseSemanticScorer.normalizeVietnamese(text);
         return n.startsWith("cac dau viec goi y tu doan chat")
                 || n.startsWith("tom tat cuoc hoi thoai")
-                || n.startsWith("da em cam on anh/chi da trao doi")
+                || n.startsWith("tom tat nhanh")
+                || n.startsWith("da em cam on anh chi da trao doi")
                 || n.startsWith("da em da nhan duoc tin nhan ve")
                 || n.startsWith("da em da tiep nhan thong tin")
                 || n.startsWith("theo doan chat gan day")
                 || n.contains("xac nhan lai ket qua xu ly voi nguoi trao doi de luu tri nho ai chuan")
-                || n.contains("(nguon: tri nho ai -")
-                || n.contains("(nguon: tai lieu chinh thuc -");
+                || n.contains("nguon tri nho ai")
+                || n.contains("nguon tai lieu chinh thuc")
+                || (n.contains("ve noi dung") && n.contains("kinh nghiem tu van cskh"));
     }
 
     private static String normalizeSenderKey(MessageDocument msg) {
@@ -1205,7 +1232,7 @@ public class OrgKnowledgeInheritanceService {
             if (!"APPROVED".equalsIgnoreCase(doc.getApprovalStatus())) {
                 continue;
             }
-            if (isAiBoilerplateText(doc.getVerifiedAnswer())) {
+            if (isAiBoilerplateText(doc.getVerifiedAnswer()) || isAiBoilerplateText(doc.getCanonicalQuestion())) {
                 continue;
             }
             String scope = normalizeScope(doc.getScope());

@@ -361,7 +361,9 @@ public class PulseTcpSocketServer {
                 }
 
                 String askerId = userMessage.getSenderId() != null ? userMessage.getSenderId() : "";
+                String askerKey = ApiSessionManager.normalizeAccountKey(askerId);
                 String askerDisplay = resolveDisplayWithNickname(askerId, userMessage.getSenderName(), nicknames);
+                String convType = isGroup ? "GROUP" : (SupportShiftAndLockService.isSupportConversation(conversationId) ? "SUPPORT" : "DM");
 
                 List<String> recentLines = new ArrayList<>();
                 boolean includesCurrent = false;
@@ -369,32 +371,38 @@ public class PulseTcpSocketServer {
                     List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
                             .get(3, TimeUnit.SECONDS);
                     if (msgs != null && !msgs.isEmpty()) {
-                        int start = Math.max(0, msgs.size() - 16);
-                        for (int i = start; i < msgs.size(); i++) {
-                            MessageDocument m = msgs.get(i);
-                            if (m == null || m.getContent() == null || m.getContent().isBlank()) continue;
+                        List<MessageDocument> valid = msgs.stream()
+                                .filter(m -> m != null
+                                        && m.getSenderType() != SenderType.SYSTEM
+                                        && m.getSenderType() != SenderType.AI_ASSISTANT
+                                        && m.getContent() != null
+                                        && !m.getContent().isBlank()
+                                        && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
+                                .toList();
+                        int start = Math.max(0, valid.size() - 16);
+                        for (int i = start; i < valid.size(); i++) {
+                            MessageDocument m = valid.get(i);
                             if (userMessage.getId() != null && userMessage.getId().equals(m.getId())) {
                                 includesCurrent = true;
                             }
+                            boolean mine = !askerKey.isBlank()
+                                    && askerKey.equals(ApiSessionManager.normalizeAccountKey(m.getSenderId()));
                             String label = resolveDisplayWithNickname(m.getSenderId(), m.getSenderName(), nicknames);
-                            recentLines.add("[" + label + "]: " + m.getContent().trim());
+                            recentLines.add("[" + (mine ? ("BẠN - " + askerDisplay) : label) + "]: " + m.getContent().trim());
                         }
                     }
                 } catch (Exception ignored) {
                 }
-                if (!includesCurrent) {
-                    recentLines.add("[" + askerDisplay + "]: " + userMessage.getContent().trim());
+                if (!includesCurrent && userMessage.getContent() != null && !userMessage.getContent().isBlank()) {
+                    recentLines.add("[BẠN - " + askerDisplay + "]: " + userMessage.getContent().trim());
                 }
-
-                String sharedPrompt = "[" + askerDisplay + "] vừa gọi @AI công khai trong "
-                        + (isGroup ? "nhóm \"" + title + "\"" : "đoạn chat \"" + title + "\"")
-                        + " (tất cả thành viên đều thấy câu trả lời này). Yêu cầu: " + prompt;
 
                 com.pulsedesk.server.ai.SecureAiRagEngine.RagResponse rag;
                 // Công khai trong nhóm: CHỈ dùng tri thức của đúng nhóm + tổ chức, KHÔNG lộ trí nhớ cá nhân của người gọi
-                try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(Set.of(), conversationId, "")) {
+                try (var ignoredScope = OrgKnowledgeInheritanceService.openRetrievalScope(
+                        Set.of(), conversationId, "", askerDisplay, convType, true)) {
                     rag = secureAiRagEngine.processInChatAssistantQuery(
-                            sharedPrompt, title, recentLines, "STAFF", askerId, List.of()
+                            prompt, title, recentLines, "STAFF", askerId, List.of()
                     );
                 }
                 if (rag == null || rag.answer() == null || rag.answer().isBlank()) {

@@ -1706,7 +1706,7 @@ public class ChatPaneView extends BorderPane {
         quickPane.setPadding(new Insets(10, 12, 6, 12));
         quickPane.getChildren().addAll(
                 createQuickAiChip("Tóm tắt đoạn chat", () -> submitAiBoxPrompt("Tóm tắt đoạn chat này ngắn gọn theo ý chính.")),
-                createQuickAiChip("Gợi ý trả lời", () -> submitAiBoxPrompt("Gợi ý 1 câu trả lời lịch sự, đúng trọng tâm dựa trên Trí nhớ AI.")),
+                createQuickAiChip("Gợi ý trả lời", () -> submitAiBoxPrompt("Gợi ý 1 câu trả lời ngắn gọn, đúng trọng tâm cho đoạn chat này.")),
                 createQuickAiChip("Đầu việc cần làm", () -> submitAiBoxPrompt("Liệt kê các đầu việc cần làm từ đoạn chat này.")),
                 createQuickAiChip("Soạn lịch sự", () -> {
                     String draft = inputField.getText() == null ? "" : inputField.getText().trim();
@@ -2991,7 +2991,8 @@ public class ChatPaneView extends BorderPane {
         String myLabel = !myNick.isBlank() ? myNick : session.bestDisplayName();
 
         List<ChatMessageItem> valid = messages.stream()
-                .filter(m -> m != null && !m.isSystem() && !m.recalled() && m.content() != null && !m.content().isBlank())
+                .filter(m -> m != null && !m.isSystem() && !m.isAiAssistant() && !m.recalled()
+                        && m.content() != null && !m.content().isBlank())
                 .toList();
         int start = Math.max(0, valid.size() - maxCount);
         for (int i = start; i < valid.size(); i++) {

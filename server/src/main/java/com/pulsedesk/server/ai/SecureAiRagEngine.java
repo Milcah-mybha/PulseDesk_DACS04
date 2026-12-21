@@ -388,6 +388,27 @@ public class SecureAiRagEngine {
             String userId,
             List<Map<String, String>> assistantHistory
     ) {
+        OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
+        String callerDisplayName = scopeCtx != null ? scopeCtx.callerDisplayName() : "";
+        String conversationType = scopeCtx != null ? scopeCtx.conversationType() : "";
+        boolean isPublicMention = scopeCtx != null && scopeCtx.isPublicMention();
+        return processInChatAssistantQuery(
+                userInstruction, conversationTitle, recentConversationLines, userRole, userId, assistantHistory,
+                callerDisplayName, conversationType, isPublicMention
+        );
+    }
+
+    public RagResponse processInChatAssistantQuery(
+            String userInstruction,
+            String conversationTitle,
+            List<String> recentConversationLines,
+            String userRole,
+            String userId,
+            List<Map<String, String>> assistantHistory,
+            String callerDisplayName,
+            String conversationType,
+            boolean isPublicMention
+    ) {
         if (isPotentialPromptInjection(userInstruction)) {
             log.warn("Phát hiện Prompt Injection trong AI chatbox từ User [{}]: '{}'", userId, userInstruction);
             String warning = "Cảnh báo an ninh: Yêu cầu chứa cấu trúc không được phép hoặc vi phạm chính sách an toàn.";
@@ -405,21 +426,33 @@ public class SecureAiRagEngine {
         }
 
         String sanitizedInstruction = sanitizeInput(userInstruction);
+        List<String> cleanTranscript = new ArrayList<>();
+        if (recentConversationLines != null) {
+            for (String line : recentConversationLines) {
+                if (line == null || line.isBlank()) continue;
+                String body = line.trim().replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                if (!body.isBlank() && !OrgKnowledgeInheritanceService.isAiBoilerplateText(body)) {
+                    cleanTranscript.add(line.trim());
+                }
+            }
+        }
+
         boolean transcriptQuestion = GeminiAiService.isTranscriptQuestion(sanitizedInstruction);
+        boolean utilityCommand = isChatLocalUtilityCommand(sanitizedInstruction);
         StringBuilder retrievalBuilder = new StringBuilder(sanitizedInstruction);
-        if (!transcriptQuestion && recentConversationLines != null && !recentConversationLines.isEmpty()) {
-            int start = Math.max(0, recentConversationLines.size() - 2);
-            for (int i = start; i < recentConversationLines.size(); i++) {
-                String line = recentConversationLines.get(i);
-                if (line != null && !line.isBlank() && !OrgKnowledgeInheritanceService.isAiBoilerplateText(line)) {
-                    retrievalBuilder.append("\n").append(line.trim());
+        if (!transcriptQuestion && !utilityCommand && !cleanTranscript.isEmpty()) {
+            int start = Math.max(0, cleanTranscript.size() - 2);
+            for (int i = start; i < cleanTranscript.size(); i++) {
+                String body = cleanTranscript.get(i).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                if (!body.isBlank()) {
+                    retrievalBuilder.append("\n").append(body);
                 }
             }
         }
         String retrievalQuery = retrievalBuilder.toString().trim();
 
         List<Double> queryVector = List.of();
-        if (!transcriptQuestion && geminiAiService != null && geminiAiService.isConfigured() && !retrievalQuery.isBlank()) {
+        if (!transcriptQuestion && !utilityCommand && geminiAiService != null && geminiAiService.isConfigured() && !retrievalQuery.isBlank()) {
             try {
                 queryVector = geminiAiService.generateEmbeddingAsync(retrievalQuery).get(2500, TimeUnit.MILLISECONDS);
             } catch (Exception ex) {
@@ -428,14 +461,18 @@ public class SecureAiRagEngine {
         }
 
         boolean allowInternal = true;
-        List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories = (!transcriptQuestion && orgKnowledgeService != null)
-                ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3)
+        List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories = (!transcriptQuestion && !utilityCommand && orgKnowledgeService != null)
+                ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3).stream()
+                .filter(sm -> sm.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD)
+                .toList()
                 : List.of();
-        List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs = (!transcriptQuestion && orgKnowledgeService != null)
-                ? new ArrayList<>(orgKnowledgeService.searchOfficialDocsHybrid(retrievalQuery, queryVector, allowInternal, 3))
+        List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs = (!transcriptQuestion && !utilityCommand && orgKnowledgeService != null)
+                ? new ArrayList<>(orgKnowledgeService.searchOfficialDocsHybrid(retrievalQuery, queryVector, allowInternal, 3).stream()
+                .filter(sd -> sd.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD)
+                .toList())
                 : new ArrayList<>();
-        if (!transcriptQuestion) {
-            mergeOfficialDocsFromDatabase(retrievalQuery, queryVector, allowInternal, officialDocs);
+        if (!transcriptQuestion && !utilityCommand) {
+            mergeRelevantDbDocsStrict(retrievalQuery, queryVector, allowInternal, officialDocs);
         }
 
         double topOfficial = officialDocs.isEmpty() ? 0.0 : officialDocs.get(0).score();
@@ -471,16 +508,25 @@ public class SecureAiRagEngine {
         String answer;
         try {
             OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
-            String synthesisInstruction = (scopeCtx != null && !scopeCtx.habitHint().isBlank())
-                    ? sanitizedInstruction + "\n[" + scopeCtx.habitHint() + "]"
-                    : sanitizedInstruction;
+            String habitHint = scopeCtx != null ? scopeCtx.habitHint() : "";
+            String effectiveCaller = (callerDisplayName != null && !callerDisplayName.isBlank())
+                    ? callerDisplayName
+                    : (scopeCtx != null ? scopeCtx.callerDisplayName() : "");
+            String effectiveConvType = (conversationType != null && !conversationType.isBlank())
+                    ? conversationType
+                    : (scopeCtx != null ? scopeCtx.conversationType() : "");
+            boolean effectivePublic = isPublicMention || (scopeCtx != null && scopeCtx.isPublicMention());
             answer = geminiAiService.generateInChatAssistantResponseAsync(
-                    synthesisInstruction,
+                    sanitizedInstruction,
                     conversationTitle,
-                    recentConversationLines != null ? recentConversationLines : List.of(),
+                    cleanTranscript,
                     assistantHistory != null ? assistantHistory : List.of(),
                     officialDocs,
-                    inheritedMemories
+                    inheritedMemories,
+                    effectiveCaller,
+                    effectiveConvType,
+                    habitHint,
+                    effectivePublic
             ).get();
         } catch (Exception e) {
             log.warn("Lỗi sinh phản hồi AI chatbox: {}", e.getMessage());
@@ -612,23 +658,37 @@ public class SecureAiRagEngine {
             String latestMessageText
     ) {
         String safeLatest = sanitizeInput(latestMessageText);
+        if (OrgKnowledgeInheritanceService.isAiBoilerplateText(safeLatest)) {
+            safeLatest = "";
+        }
         if (isPotentialPromptInjection(safeLatest)) {
             return new ContextualSuggestionResult(
                     "", List.of(), 0.0, "SECURITY_BLOCKED", List.of(), 0, ""
             );
         }
 
+        List<String> cleanRecentLines = new ArrayList<>();
+        if (recentConversationLines != null) {
+            for (String line : recentConversationLines) {
+                if (line == null || line.isBlank()) continue;
+                String stripped = line.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                if (!stripped.isBlank() && !OrgKnowledgeInheritanceService.isAiBoilerplateText(stripped)) {
+                    cleanRecentLines.add(line.trim());
+                }
+            }
+        }
+        if (safeLatest.isBlank() && !cleanRecentLines.isEmpty()) {
+            safeLatest = cleanRecentLines.get(cleanRecentLines.size() - 1).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+        }
+
         StringBuilder retrievalBuilder = new StringBuilder();
-        if (recentConversationLines != null && !recentConversationLines.isEmpty()) {
-            int start = Math.max(0, recentConversationLines.size() - 3);
-            for (int i = start; i < recentConversationLines.size(); i++) {
-                String line = recentConversationLines.get(i);
-                if (line != null && !line.isBlank()) {
-                    String stripped = line.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
-                    if (!stripped.isBlank()) {
-                        if (!retrievalBuilder.isEmpty()) retrievalBuilder.append("\n");
-                        retrievalBuilder.append(stripped);
-                    }
+        if (!cleanRecentLines.isEmpty()) {
+            int start = Math.max(0, cleanRecentLines.size() - 3);
+            for (int i = start; i < cleanRecentLines.size(); i++) {
+                String stripped = cleanRecentLines.get(i).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                if (!stripped.isBlank()) {
+                    if (!retrievalBuilder.isEmpty()) retrievalBuilder.append("\n");
+                    retrievalBuilder.append(stripped);
                 }
             }
         }
@@ -675,7 +735,7 @@ public class SecureAiRagEngine {
                     memberNickname,
                     habits.summary(),
                     habits.sampleMessages(),
-                    recentConversationLines != null ? recentConversationLines : List.of(),
+                    cleanRecentLines,
                     lastSpeakerIsMe,
                     latestSpeakerName,
                     safeLatest,
@@ -871,6 +931,21 @@ public class SecureAiRagEngine {
         }
         sb.append("- Yêu cầu hiện tại cần tư vấn viên hỗ trợ: ").append(currentQuestion);
         return sb.toString().trim();
+    }
+
+    private static boolean isChatLocalUtilityCommand(String input) {
+        if (input == null || input.isBlank()) return false;
+        String n = VietnameseSemanticScorer.normalizeVietnamese(input);
+        return n.contains("tom tat")
+                || n.contains("summary")
+                || n.contains("tong hop")
+                || n.contains("dau viec")
+                || n.contains("todo")
+                || n.contains("nhiem vu")
+                || n.contains("viec can lam")
+                || n.contains("viet lai")
+                || n.contains("chuan hoa")
+                || n.contains("rewrite");
     }
 
     private boolean isPotentialPromptInjection(String input) {
