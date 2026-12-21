@@ -530,6 +530,9 @@ public class OrgKnowledgeInheritanceService {
                         : actorRole;
                 String department = inferDepartment(category, contributorRole);
 
+                String realSourceMsgId = (lastMsg.getId() != null && !lastMsg.getId().isBlank())
+                        ? lastMsg.getId().trim()
+                        : ("auto_" + System.currentTimeMillis());
                 ConsultationMemoryDocument saved = captureManualKnowledge(
                         cleanQ,
                         cleanA,
@@ -540,7 +543,7 @@ public class OrgKnowledgeInheritanceService {
                         contributorName,
                         contributorRole,
                         conversationId,
-                        "auto_" + System.currentTimeMillis(),
+                        realSourceMsgId,
                         false,
                         true
                 );

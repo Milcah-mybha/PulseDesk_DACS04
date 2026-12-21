@@ -2052,7 +2052,10 @@ public class PulseApiClient {
                     o.optString("category", "Chính sách"),
                     o.optDouble("score", 0.0),
                     o.optString("sourceType", "OFFICIAL_KB"),
-                    o.optString("contributorName", "")
+                    o.optString("contributorName", ""),
+                    o.optString("sourceConversationId", ""),
+                    o.optString("sourceMessageId", ""),
+                    o.optString("messageSnippet", "")
             ));
         }
         return out;

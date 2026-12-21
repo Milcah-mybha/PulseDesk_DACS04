@@ -12,13 +12,20 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.DayOfWeek;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Service tích hợp trực tiếp Google Gemini 1.5/2.0 Flash & text-embedding-004:
@@ -237,7 +244,7 @@ public class GeminiAiService {
             return CompletableFuture.completedFuture(
                     fallbackInChatAssistant(
                             userInstruction, conversationTitle, cleanedTranscript,
-                            officialDocs, inheritedMemories,
+                            assistantHistory, officialDocs, inheritedMemories,
                             callerDisplayName, conversationType, habitHint, isPublicMention
                     )
             );
@@ -247,18 +254,21 @@ public class GeminiAiService {
             String safeTitle = (conversationTitle != null && !conversationTitle.isBlank()) ? conversationTitle.trim() : "Đoạn chat";
             String safeCaller = (callerDisplayName != null && !callerDisplayName.isBlank()) ? callerDisplayName.trim() : "Người dùng";
             String convType = (conversationType != null && !conversationType.isBlank()) ? conversationType.trim().toUpperCase(Locale.ROOT) : "DM";
+            LocalDateTime now = LocalDateTime.now();
 
             StringBuilder context = new StringBuilder();
             context.append("=== THÔNG TIN PHIÊN CHAT ===\n")
+                    .append("- Thời điểm hiện tại: ").append(formatVietnameseDate(now.toLocalDate()))
+                    .append(" lúc ").append(now.format(DateTimeFormatter.ofPattern("HH:mm"))).append("\n")
                     .append("- Cuộc trò chuyện: ").append(safeTitle).append(" (Loại: ").append(convType).append(")\n")
                     .append("- Người đang hỏi AI: ").append(safeCaller)
                     .append(isPublicMention ? " (gọi @AI công khai trong phòng chat)\n\n" : " (hỏi riêng trong Chatbox AI)\n\n");
 
             context.append("=== LỊCH SỬ ĐOẠN CHAT GẦN NHẤT ===\n");
             if (!cleanedTranscript.isEmpty()) {
-                int start = Math.max(0, cleanedTranscript.size() - 16);
-                for (int i = start; i < cleanedTranscript.size(); i++) {
-                    context.append(cleanedTranscript.get(i)).append("\n");
+                List<Integer> promptIndices = selectPromptLineIndices(userInstruction, cleanedTranscript, 20);
+                for (int idx : promptIndices) {
+                    context.append(formatLineForGeminiPrompt(cleanedTranscript.get(idx))).append("\n");
                 }
             } else {
                 context.append("(Chưa có tin nhắn nào trong đoạn chat)\n");
@@ -298,17 +308,23 @@ public class GeminiAiService {
                     ? "Bạn đang trả lời công khai cho @" + safeCaller + " trước các thành viên trong \"" + safeTitle + "\". "
                     : "Người đang hỏi riêng bạn là \"" + safeCaller + "\". Trong lịch sử chat, dòng [BẠN - ...] là lời của chính \"" + safeCaller + "\", còn [<Tên khác>] là của người đối thoại/thành viên khác. ";
 
-            String systemInstruction = "Bạn là Trợ lý AI tích hợp trong khung chat PulseDesk. "
+            String toneRule = "SUPPORT".equals(convType)
+                    ? "Giữ giọng lịch sự, tinh tế, thân thiện vừa phải. "
+                    : "Hãy trò chuyện tự nhiên, duyên dáng, nhanh trí và có thể đùa nhẹ vui vẻ kiểu TikTok Tako (tùy tình huống, không sến hay thô); nếu user hỏi đùa hoặc tâm sự thì đáp hóm hỉnh, gần gũi. ";
+
+            String systemInstruction = "Bạn là Trợ lý AI thông minh tích hợp trong khung chat PulseDesk. "
                     + subjectRule
-                    + "Hãy trả lời TRỰC DIỆN, NGẮN GỌN tối đa 1-3 câu (hoặc tối đa 3 gạch đầu dòng ngắn), đi thẳng vào trọng tâm; "
-                    + "KHÔNG chào hỏi mở đầu dài dòng, KHÔNG lặp lại câu hỏi. "
+                    + toneRule
+                    + "Trả lời NGẮN GỌN 1-3 câu, đi thẳng trọng tâm, KHÔNG dập khuôn hay lặp lại y chang câu cũ một cách máy móc. "
+                    + "Khi tìm kiếm tin nhắn theo chủ đề, hãy trích đúng nguyên văn câu phù hợp nhất trong ngoặc kép \"...\" kèm tên người gửi và giờ nhắn thay vì ghép nhầm sang tin khác chứa từ 'tin nhắn'. "
+                    + "SUY LUẬN THỜI GIAN CHÍNH XÁC: dựa vào mốc thời gian hiện tại và timestamp [Tên | dd/MM/yyyy HH:mm] trên từng tin nhắn để quy đổi các từ như 'hôm nay', 'mai', 'mốt', 'tuần sau', 'thứ mấy' ra đúng ngày lịch thực tế (ví dụ ai đó nhắn 'mai nha' vào 22/12/2026 thì 'mai' là Thứ Tư, 23/12/2026). "
+                    + "Nhớ ngữ cảnh các lượt hỏi trước trong Chatbox AI để hiểu câu hỏi nối tiếp ngắn như 'mai là ngày nào', 'nhắn lúc mấy giờ'. "
                     + "Phân biệt rạch ròi đúng chủ thể (ai hỏi, ai trả lời, ai là người nhận). "
-                    + "Khi được nhờ soạn hoặc viết lại tin nhắn, nhập vai ĐÚNG \"" + safeCaller + "\" với xưng hô tự nhiên phù hợp chat " + convType + ", KHÔNG dùng mẫu câu CSKH cứng nhắc trừ khi là kênh SUPPORT. "
-                    + "Ưu tiên tuyệt đối nội dung thực tế trong đoạn chat hiện tại; tuyệt đối KHÔNG trích dẫn tài liệu không liên quan.";
+                    + "Khi được nhờ soạn hoặc viết lại tin nhắn, nhập vai ĐÚNG \"" + safeCaller + "\" với xưng hô tự nhiên phù hợp chat " + convType + ", KHÔNG dùng mẫu câu CSKH cứng nhắc trừ khi là kênh SUPPORT.";
 
             List<Map<String, Object>> contents = new ArrayList<>();
             if (assistantHistory != null && !assistantHistory.isEmpty()) {
-                int start = Math.max(0, assistantHistory.size() - 4);
+                int start = Math.max(0, assistantHistory.size() - 6);
                 for (int i = start; i < assistantHistory.size(); i++) {
                     Map<String, String> turn = assistantHistory.get(i);
                     String text = turn.getOrDefault("text", "").trim();
@@ -321,13 +337,13 @@ public class GeminiAiService {
             String userPrompt = context + "=== YÊU CẦU HIỆN TẠI ===\n" + userInstruction;
             contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", userPrompt))));
 
-            String answer = callGeminiText(systemInstruction, contents, 0.25, 380, 15);
+            String answer = callGeminiText(systemInstruction, contents, 0.55, 420, 15);
             if (answer != null && !answer.isBlank()) {
                 return answer.trim();
             }
             return fallbackInChatAssistant(
                     userInstruction, conversationTitle, cleanedTranscript,
-                    officialDocs, inheritedMemories,
+                    assistantHistory, officialDocs, inheritedMemories,
                     callerDisplayName, conversationType, habitHint, isPublicMention
             );
         });
@@ -554,12 +570,55 @@ public class GeminiAiService {
             "da", "vua", "dang", "se", "la", "gi", "cua", "chung", "ta", "minh", "toi",
             "em", "anh", "chi", "ban", "co", "khong", "duoc", "nhu", "the", "nao", "voi",
             "ve", "nay", "kia", "thi", "cho", "xem", "giup", "noi", "bao", "gio", "khi",
-            "may", "ngay", "nhieu", "chua", "roi", "ai", "dau", "sao", "nha", "nhe", "a"
+            "may", "ngay", "nhieu", "chua", "roi", "ai", "dau", "sao", "nha", "nhe", "a",
+            "tim", "kiem", "tin", "nhan", "moi", "nhat", "gan", "nhac", "den", "nhung",
+            "cac", "hay", "lai", "cau", "cuoi", "cung", "tien", "som", "kh", "ko", "con"
     );
+
+    public static boolean isMessageSearchQuery(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String n = VietnameseSemanticScorer.normalizeVietnamese(text);
+        String padded = " " + n + " ";
+        if (n.contains("tim tin nhan")
+                || n.contains("tim kiem")
+                || n.contains("tim giup")
+                || n.contains("tim ho")
+                || n.contains("tim lai")
+                || n.contains("tim cau")
+                || n.contains("tim doan")
+                || n.contains("kiem tin nhan")
+                || n.contains("tra lai tin nhan")
+                || n.contains("tin nhan nao")
+                || n.contains("tin nhan moi nhat")
+                || n.contains("tin nhan gan nhat")
+                || n.contains("tin nhan cu nhat")
+                || n.contains("tin nhan dau tien")
+                || n.contains("tin nhan ve ")
+                || n.contains("tin nhan noi ve")
+                || n.contains("tin nhan cua ")
+                || n.contains("cau nao noi ve")
+                || n.contains("co tin nhan nao")
+                || n.contains("co cau nao")
+                || n.contains("liet ke tin nhan")
+                || n.contains("tat ca tin nhan")) {
+            return true;
+        }
+        return padded.contains(" tim ")
+                && (padded.contains(" ve ")
+                || n.contains("noi ve")
+                || n.contains("nhac")
+                || padded.contains(" chua ")
+                || padded.contains(" cua "));
+    }
 
     public static boolean isTranscriptQuestion(String text) {
         if (text == null || text.isBlank()) {
             return false;
+        }
+        if (isMessageSearchQuery(text)) {
+            return true;
         }
         String n = VietnameseSemanticScorer.normalizeVietnamese(text);
         return n.contains("doan chat")
@@ -615,7 +674,26 @@ public class GeminiAiService {
         return out;
     }
 
-    private static String parseLineSender(String line) {
+    private static final DateTimeFormatter CHAT_TIMESTAMP_FORMAT =
+            DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+    private static final DateTimeFormatter DATE_VN_FORMAT =
+            DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final Pattern EXPLICIT_DATE_PATTERN =
+            Pattern.compile("(?<!\\d)(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?(?!\\d)");
+    private static final Pattern DAYS_AFTER_PATTERN =
+            Pattern.compile("\\b(\\d{1,3})\\s*(?:ngay|hom)\\s*(?:nua|toi|sau)\\b");
+    private static final Pattern DAYS_BEFORE_PATTERN =
+            Pattern.compile("\\b(\\d{1,3})\\s*(?:ngay|hom)\\s*(?:truoc|qua)\\b");
+    private static final Pattern MAI_WORD_PATTERN =
+            Pattern.compile("(?iu)(?:^|[\\s\"'(\\[,])(ngày\\s+mai|ngay\\s+mai|sáng\\s+mai|sang\\s+mai|chiều\\s+mai|chieu\\s+mai|tối\\s+mai|toi\\s+mai|mai)(?=$|[\\s.,!?;:\"'\\])])");
+    private static final Pattern MOT_WORD_PATTERN =
+            Pattern.compile("(?iu)(?:^|[\\s\"'(\\[,])(ngày\\s+mốt|ngay\\s+mot|ngày\\s+kia|ngay\\s+kia|mốt)(?=$|[\\s.,!?;:\"'\\])])");
+    private static final Pattern WEEKDAY_PATTERN =
+            Pattern.compile("\\b(?:thu\\s+(2|3|4|5|6|7|hai|ba|tu|nam|sau|bay)|chu\\s+nhat)\\b");
+
+    private record ResolvedDate(LocalDate date, String expressionLabel) {}
+
+    private static String parseLineHeader(String line) {
         if (line == null) return "";
         String trimmed = line.trim();
         if (trimmed.startsWith("[")) {
@@ -623,6 +701,302 @@ public class GeminiAiService {
             if (close > 1) return trimmed.substring(1, close).trim();
         }
         return "";
+    }
+
+    private static String parseLineSender(String line) {
+        String header = parseLineHeader(line);
+        if (header.isEmpty()) return "";
+        int pipe = header.indexOf('|');
+        return (pipe >= 0 ? header.substring(0, pipe) : header).trim();
+    }
+
+    private static LocalDateTime parseLineDateTime(String line) {
+        String header = parseLineHeader(line);
+        if (header.isEmpty() || !header.contains("|")) return null;
+        for (String seg : header.split("\\|")) {
+            String s = seg.trim();
+            if (s.isEmpty() || s.startsWith("#")) continue;
+            try {
+                return LocalDateTime.parse(s, CHAT_TIMESTAMP_FORMAT);
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    public static String parseLineMessageId(String line) {
+        String header = parseLineHeader(line);
+        if (header.isEmpty() || !header.contains("|")) return "";
+        for (String seg : header.split("\\|")) {
+            String s = seg.trim();
+            if (s.startsWith("#") && s.length() > 1) {
+                return s.substring(1).trim();
+            }
+        }
+        return "";
+    }
+
+    private static String formatLineForGeminiPrompt(String line) {
+        String header = parseLineHeader(line);
+        String body = parseLineBody(line);
+        if (header.isEmpty()) return body;
+        String sender = parseLineSender(line);
+        LocalDateTime dt = parseLineDateTime(line);
+        String tsPart = dt != null ? " | " + dt.format(CHAT_TIMESTAMP_FORMAT) : "";
+        return "[" + sender + tsPart + "]: " + body;
+    }
+
+    public static List<SecureAiRagEngine.Citation> extractReferencedChatCitations(
+            String conversationId,
+            String question,
+            String answer,
+            List<String> cleanLines,
+            String callerDisplayName,
+            boolean isPublicMention
+    ) {
+        if (cleanLines == null || cleanLines.isEmpty()) {
+            return List.of();
+        }
+        String safeConvId = conversationId != null ? conversationId.trim() : "";
+        String safeAnswer = answer != null ? answer.trim() : "";
+        String safeQuestion = question != null ? question.trim() : "";
+
+        // Trích mọi đoạn nằm trong ngoặc kép "..." từ câu trả lời AI để ưu tiên khớp chính xác nguồn
+        List<String> quotedPieces = new ArrayList<>();
+        Matcher qm = Pattern.compile("\"([^\"]{2,140})\"").matcher(safeAnswer);
+        while (qm.find()) {
+            String q = qm.group(1).trim();
+            if (!q.isEmpty()) quotedPieces.add(VietnameseSemanticScorer.normalizeVietnamese(q));
+        }
+
+        String normAnswer = VietnameseSemanticScorer.normalizeVietnamese(safeAnswer);
+        if (quotedPieces.isEmpty() && (normAnswer.contains("chua thay tin nhan nao")
+                || normAnswer.contains("chua co tin nhan nao")
+                || normAnswer.startsWith("minh luot doan chat ma chua thay"))) {
+            return List.of();
+        }
+        String questionTopic = isMessageSearchQuery(safeQuestion)
+                ? parseSearchIntent(safeQuestion).normalizedTopic()
+                : safeQuestion;
+        java.util.Set<String> refTokens = extractContentTokens(safeAnswer + " " + questionTopic);
+
+        record ScoredLine(int orderIdx, double score, SecureAiRagEngine.Citation citation) {}
+        List<ScoredLine> candidates = new ArrayList<>();
+
+        for (int i = cleanLines.size() - 1; i >= 0; i--) {
+            String line = cleanLines.get(i);
+            String body = parseLineBody(line);
+            if (body.isBlank() || OrgKnowledgeInheritanceService.isAiBoilerplateText(body)) continue;
+
+            String normBody = VietnameseSemanticScorer.normalizeVietnamese(body);
+            double matchScore = 0.0;
+
+            for (String qp : quotedPieces) {
+                if (!qp.isBlank() && (normBody.equals(qp) || normBody.contains(qp) || qp.contains(normBody))) {
+                    matchScore = 0.99;
+                    break;
+                }
+            }
+            if (matchScore == 0.0 && normBody.length() >= 4 && normAnswer.contains(normBody)) {
+                matchScore = 0.96;
+            }
+            if (matchScore == 0.0 && normBody.length() >= 12) {
+                String prefix = normBody.substring(0, Math.min(28, normBody.length())).trim();
+                if (prefix.length() >= 10 && normAnswer.contains(prefix)) {
+                    matchScore = 0.93;
+                }
+            }
+            if (matchScore == 0.0 && !refTokens.isEmpty()) {
+                java.util.Set<String> lineTokens = extractContentTokens(body);
+                int hits = 0;
+                for (String t : lineTokens) {
+                    if (refTokens.contains(t)) hits++;
+                }
+                if (hits >= 2 || (hits == 1 && lineTokens.size() <= 2 && !lineTokens.isEmpty())) {
+                    matchScore = 0.72 + Math.min(0.18, hits * 0.04);
+                }
+            }
+            if (matchScore <= 0.0) continue;
+
+            String msgId = parseLineMessageId(line);
+            String speaker = formatSpeakerForDisplay(parseLineSender(line), callerDisplayName, isPublicMention);
+            LocalDateTime dt = parseLineDateTime(line);
+            String timeLabel = dt != null ? dt.format(DateTimeFormatter.ofPattern("HH:mm dd/MM")) : "";
+            String compactBody = body.replaceAll("\\s+", " ").trim();
+            String snippet = compactBody.length() > 90 ? compactBody.substring(0, 87) + "..." : compactBody;
+            String shortTitle = compactBody.length() > 42 ? compactBody.substring(0, 39) + "..." : compactBody;
+            String title = speaker + (timeLabel.isEmpty() ? "" : " (" + timeLabel + ")") + ": " + shortTitle;
+
+            var cit = new SecureAiRagEngine.Citation(
+                    title,
+                    "Tin nhắn nguồn",
+                    "pulsedesk://chat/" + safeConvId + "/" + msgId,
+                    Math.round(matchScore * 1000.0) / 1000.0,
+                    "CHAT_MESSAGE",
+                    speaker,
+                    "",
+                    safeConvId,
+                    msgId,
+                    snippet
+            );
+            candidates.add(new ScoredLine(i, matchScore, cit));
+        }
+
+        candidates.sort((a, b) -> {
+            int cmp = Double.compare(b.score(), a.score());
+            return cmp != 0 ? cmp : Integer.compare(b.orderIdx(), a.orderIdx());
+        });
+
+        boolean isMultiBulletAnswer = safeAnswer.contains("\n• ") || safeAnswer.contains("\n- ");
+        if (!candidates.isEmpty() && !isMultiBulletAnswer && candidates.get(0).score() >= 0.93) {
+            candidates.removeIf(c -> c.score() < 0.93);
+        }
+
+        List<SecureAiRagEngine.Citation> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (ScoredLine c : candidates) {
+            if (out.size() >= 3) break;
+            String dedupKey = c.citation().sourceMessageId().isBlank()
+                    ? VietnameseSemanticScorer.normalizeVietnamese(c.citation().messageSnippet())
+                    : c.citation().sourceMessageId();
+            if (seen.add(dedupKey)) {
+                out.add(c.citation());
+            }
+        }
+        return out;
+    }
+
+    private static String formatVietnameseWeekday(DayOfWeek dow) {
+        return switch (dow) {
+            case MONDAY -> "Thứ Hai";
+            case TUESDAY -> "Thứ Ba";
+            case WEDNESDAY -> "Thứ Tư";
+            case THURSDAY -> "Thứ Năm";
+            case FRIDAY -> "Thứ Sáu";
+            case SATURDAY -> "Thứ Bảy";
+            case SUNDAY -> "Chủ Nhật";
+        };
+    }
+
+    private static String formatVietnameseDate(LocalDate date) {
+        if (date == null) return "";
+        return formatVietnameseWeekday(date.getDayOfWeek()) + ", " + date.format(DATE_VN_FORMAT);
+    }
+
+    private static ResolvedDate resolveRelativeDateFromText(String rawText, LocalDate baseDate) {
+        if (rawText == null || rawText.isBlank()) return null;
+        LocalDate anchor = baseDate != null ? baseDate : LocalDate.now();
+        String trimmed = rawText.trim();
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(trimmed);
+
+        Matcher explicit = EXPLICIT_DATE_PATTERN.matcher(trimmed);
+        if (explicit.find()) {
+            try {
+                int day = Integer.parseInt(explicit.group(1));
+                int month = Integer.parseInt(explicit.group(2));
+                String yRaw = explicit.group(3);
+                int year = anchor.getYear();
+                if (yRaw != null && !yRaw.isBlank()) {
+                    year = Integer.parseInt(yRaw);
+                    if (year < 100) year += 2000;
+                }
+                LocalDate parsed = LocalDate.of(year, month, day);
+                return new ResolvedDate(parsed, explicit.group(0));
+            } catch (Exception ignored) {
+            }
+        }
+
+        Matcher daysAfter = DAYS_AFTER_PATTERN.matcher(norm);
+        if (daysAfter.find()) {
+            int n = Math.min(365, Integer.parseInt(daysAfter.group(1)));
+            return new ResolvedDate(anchor.plusDays(n), n + " ngày nữa");
+        }
+
+        Matcher daysBefore = DAYS_BEFORE_PATTERN.matcher(norm);
+        if (daysBefore.find()) {
+            int n = Math.min(365, Integer.parseInt(daysBefore.group(1)));
+            return new ResolvedDate(anchor.minusDays(n), n + " ngày trước");
+        }
+
+        boolean nextWeekMod = norm.contains("tuan sau") || norm.contains("tuan toi");
+        Matcher wd = WEEKDAY_PATTERN.matcher(norm);
+        if (wd.find()) {
+            DayOfWeek targetDow = parseDayOfWeekToken(wd.group(1));
+            if (targetDow != null) {
+                LocalDate targetDate = nextWeekMod
+                        ? anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                        .plusWeeks(1).plusDays(targetDow.getValue() - 1L)
+                        : anchor.with(TemporalAdjusters.nextOrSame(targetDow));
+                String lbl = formatVietnameseWeekday(targetDow) + (nextWeekMod ? " tuần sau" : "");
+                return new ResolvedDate(targetDate, lbl);
+            }
+        }
+
+        if (norm.contains("hom nay") || norm.contains("bua nay")
+                || norm.contains("sang nay") || norm.contains("chieu nay") || norm.contains("toi nay")) {
+            return new ResolvedDate(anchor, "hôm nay");
+        }
+        if (norm.contains("hom kia")) {
+            return new ResolvedDate(anchor.minusDays(2), "hôm kia");
+        }
+        if (norm.contains("hom qua") || norm.contains("sang qua")
+                || norm.contains("chieu qua") || norm.contains("toi qua")) {
+            return new ResolvedDate(anchor.minusDays(1), "hôm qua");
+        }
+        if (MOT_WORD_PATTERN.matcher(trimmed).find()) {
+            return new ResolvedDate(anchor.plusDays(2), "mốt");
+        }
+        if (MAI_WORD_PATTERN.matcher(trimmed).find()) {
+            return new ResolvedDate(anchor.plusDays(1), "mai");
+        }
+        if (norm.contains("cuoi tuan")) {
+            return new ResolvedDate(anchor.with(TemporalAdjusters.nextOrSame(DayOfWeek.SATURDAY)), "cuối tuần");
+        }
+        if (nextWeekMod) {
+            return new ResolvedDate(anchor.plusWeeks(1), "tuần sau");
+        }
+        return null;
+    }
+
+    private static DayOfWeek parseDayOfWeekToken(String token) {
+        if (token == null) return DayOfWeek.SUNDAY;
+        return switch (token.trim()) {
+            case "2", "hai" -> DayOfWeek.MONDAY;
+            case "3", "ba" -> DayOfWeek.TUESDAY;
+            case "4", "tu" -> DayOfWeek.WEDNESDAY;
+            case "5", "nam" -> DayOfWeek.THURSDAY;
+            case "6", "sau" -> DayOfWeek.FRIDAY;
+            case "7", "bay" -> DayOfWeek.SATURDAY;
+            default -> DayOfWeek.SUNDAY;
+        };
+    }
+
+    private static String lastAssistantAnswer(List<Map<String, String>> assistantHistory) {
+        if (assistantHistory == null || assistantHistory.isEmpty()) return "";
+        for (int i = assistantHistory.size() - 1; i >= 0; i--) {
+            Map<String, String> turn = assistantHistory.get(i);
+            if ("model".equalsIgnoreCase(turn.get("role"))) {
+                String t = turn.getOrDefault("text", "").trim();
+                if (!t.isEmpty()) return t;
+            }
+        }
+        return "";
+    }
+
+    private static String extractFirstQuotedText(String text) {
+        if (text == null) return "";
+        int q1 = text.indexOf('"');
+        if (q1 < 0) return "";
+        int q2 = text.indexOf('"', q1 + 1);
+        return (q2 > q1 + 1) ? text.substring(q1 + 1, q2).trim() : "";
+    }
+
+    private static boolean containsAnyWord(String norm, String... words) {
+        String padded = " " + norm + " ";
+        for (String w : words) {
+            if (padded.contains(" " + w + " ")) return true;
+        }
+        return false;
     }
 
     private static boolean isTaggedAsSelf(String rawSender) {
@@ -675,32 +1049,334 @@ public class GeminiAiService {
         return out;
     }
 
+    private record SearchIntent(
+            String normalizedTopic,
+            String displayTopic,
+            boolean preferOldest,
+            boolean hasExplicitOrder,
+            boolean wantsAll
+    ) {}
+
+    private static SearchIntent parseSearchIntent(String rawQuery) {
+        if (rawQuery == null || rawQuery.isBlank()) {
+            return new SearchIntent("", "", false, false, false);
+        }
+        String clean = rawQuery.trim();
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(clean);
+        String padded = " " + norm + " ";
+
+        boolean preferOldest = padded.contains(" dau tien ")
+                || padded.contains(" cu nhat ")
+                || padded.contains(" som nhat ")
+                || padded.contains(" ban dau ");
+        boolean preferNewest = !preferOldest && (padded.contains(" moi nhat ")
+                || padded.contains(" gan day nhat ")
+                || padded.contains(" gan nhat ")
+                || padded.contains(" cuoi cung ")
+                || padded.contains(" vua roi "));
+        boolean hasExplicitOrder = preferOldest || preferNewest;
+        boolean wantsAll = padded.contains(" tat ca ")
+                || padded.contains(" liet ke ")
+                || padded.contains(" toan bo ")
+                || padded.contains(" nhung tin nhan ")
+                || padded.contains(" cac tin nhan ");
+
+        boolean isSearchOrLead = isMessageSearchQuery(norm)
+                || norm.matches("^(?:hay\\s+|vui long\\s+|ban\\s+|nho\\s+|giup\\s+|ho\\s+|cho\\s+)?(?:tim\\b|kiem\\b|tra\\s+cuu\\b|tra\\s+lai\\b|loc\\b|xem\\s+lai\\b|liet\\s+ke\\b|tin\\s+nhan\\b|co\\s+tin\\s+nhan\\b).*");
+        if (!isSearchOrLead) {
+            return new SearchIntent(norm, clean, preferOldest, hasExplicitOrder, wantsAll);
+        }
+
+        String topic = norm.replaceAll(
+                "\\b(?:moi nhat|gan day nhat|gan nhat|gan day|cuoi cung|vua roi|dau tien|cu nhat|som nhat|ban dau|tat ca|liet ke|toan bo)\\b",
+                " "
+        ).replaceAll("\\s+", " ").trim();
+
+        String beforeLead = topic;
+        topic = topic.replaceFirst(
+                "^(?:hay|vui long|ban|nho|giup minh|giup toi|ho minh|cho minh|cho toi|minh muon|toi muon)\\s+",
+                ""
+        ).trim();
+        boolean strippedLead = !topic.equals(beforeLead);
+        boolean strippedSearchMarker = false;
+
+        for (int pass = 0; pass < 4; pass++) {
+            String prev = topic;
+            topic = topic.replaceFirst(
+                    "^(?:co\\s+)?(?:tim kiem|tim lai|tim giup|tim ho|tim|kiem lai|kiem|tra cuu|tra lai|tra|loc|xem lai|xem|lay)(?:\\s+(?:lai|giup|ho|minh|toi|them))*\\b\\s*",
+                    ""
+            ).trim();
+            if (!topic.equals(prev)) {
+                strippedSearchMarker = true;
+            }
+            String afterVerb = topic;
+            topic = topic.replaceFirst(
+                    "^(?:(?:co|con)\\s+)?(?:(?:cac|nhung|mot|1|doan|dong|vai)\\s+)?(?:tin nhan|cau|doan|thong tin|noi dung)(?:\\s+(?:nao|co|da|dang|tung))*\\b\\s*",
+                    ""
+            ).trim();
+            if (!topic.equals(afterVerb)) {
+                strippedSearchMarker = true;
+            }
+            String afterNoun = topic;
+            topic = topic.replaceFirst(
+                    "^(?:nao|co|da|dang)?\\s*(?:noi ve|nhac den|nhac toi|lien quan den|lien quan toi|lien quan|chu de|chua tu khoa|chua tu|chua|ve|cua)\\b\\s*",
+                    ""
+            ).trim();
+            if (!topic.equals(afterNoun)) {
+                strippedSearchMarker = true;
+            }
+            if (strippedSearchMarker || strippedLead) {
+                topic = topic.replaceFirst("^(?:chu de|tu khoa|van de|noi dung)\\b\\s*", "").trim();
+            }
+            if (topic.equals(prev)) {
+                break;
+            }
+        }
+        if (strippedSearchMarker) {
+            topic = topic.replaceFirst("\\s+(?:khong|ko|kh|nhe|nha|a|ha|vay|giup minh|giup|voi)$", "").trim();
+        }
+        String displayTopic = extractDisplayTopic(clean, topic);
+        return new SearchIntent(topic, displayTopic, preferOldest, hasExplicitOrder, wantsAll);
+    }
+
+    private static String extractDisplayTopic(String cleanInstr, String normalizedTopic) {
+        if (normalizedTopic == null || normalizedTopic.isBlank()) {
+            return "";
+        }
+        String[] words = cleanInstr != null ? cleanInstr.trim().split("\\s+") : new String[0];
+        String target = normalizedTopic.trim();
+        for (int start = 0; start < words.length; start++) {
+            StringBuilder joinedNorm = new StringBuilder();
+            for (int end = start; end < words.length; end++) {
+                String wNorm = VietnameseSemanticScorer.normalizeVietnamese(words[end]);
+                if (!wNorm.isEmpty()) {
+                    if (!joinedNorm.isEmpty()) joinedNorm.append(' ');
+                    joinedNorm.append(wNorm);
+                }
+                String cur = joinedNorm.toString();
+                if (cur.equals(target)) {
+                    StringBuilder slice = new StringBuilder();
+                    for (int k = start; k <= end; k++) {
+                        if (!slice.isEmpty()) slice.append(' ');
+                        slice.append(words[k]);
+                    }
+                    return slice.toString().replaceAll("[?.!,;:]+$", "").trim();
+                }
+                if (cur.length() > target.length()) {
+                    break;
+                }
+            }
+        }
+        return target;
+    }
+
+    private List<Integer> selectPromptLineIndices(String userInstruction, List<String> cleanedTranscript, int recentCap) {
+        int n = cleanedTranscript.size();
+        if (n <= recentCap) {
+            List<Integer> all = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) all.add(i);
+            return all;
+        }
+        java.util.TreeSet<Integer> indices = new java.util.TreeSet<>();
+        for (int i = n - recentCap; i < n; i++) {
+            indices.add(i);
+        }
+        if (isMessageSearchQuery(userInstruction) || isTranscriptQuestion(userInstruction)) {
+            SearchIntent intent = parseSearchIntent(userInstruction);
+            for (ScoredTranscriptMatch m : findRankedTranscriptMatches(
+                    userInstruction, cleanedTranscript, intent.preferOldest(), intent.hasExplicitOrder(), 3)) {
+                indices.add(m.index());
+            }
+        }
+        return new ArrayList<>(indices);
+    }
+
+    private record ScoredTranscriptMatch(int index, double score, int bodyHits, int senderHits, int queryTokenCount) {}
     private record TranscriptMatch(int index, int hits, int queryTokenCount) {}
+
+    private List<ScoredTranscriptMatch> findRankedTranscriptMatches(
+            String userInstruction,
+            List<String> cleanLines,
+            boolean preferOldest,
+            boolean hasExplicitOrder,
+            int limit
+    ) {
+        if (cleanLines == null || cleanLines.isEmpty()) {
+            return List.of();
+        }
+        SearchIntent intent = parseSearchIntent(userInstruction);
+        boolean isSearch = isMessageSearchQuery(userInstruction);
+        String topicSource = isSearch && !intent.normalizedTopic().isBlank()
+                ? intent.normalizedTopic()
+                : userInstruction;
+        java.util.Set<String> qTokens = extractContentTokens(topicSource);
+        String phrase = isSearch ? intent.normalizedTopic() : "";
+        if (qTokens.isEmpty() && phrase.length() < 2) {
+            return List.of();
+        }
+
+        List<ScoredTranscriptMatch> bodyMatches = new ArrayList<>();
+        List<ScoredTranscriptMatch> senderMatches = new ArrayList<>();
+
+        for (int i = 0; i < cleanLines.size(); i++) {
+            String line = cleanLines.get(i);
+            String body = parseLineBody(line);
+            if (body.length() < 2) continue;
+
+            String normBody = VietnameseSemanticScorer.normalizeVietnamese(body);
+            java.util.Set<String> bodyTokens = extractContentTokens(body);
+            String senderClean = stripSelfPrefix(parseLineSender(line));
+            String normSender = VietnameseSemanticScorer.normalizeVietnamese(senderClean);
+            java.util.Set<String> senderTokens = extractContentTokens(senderClean);
+
+            int bodyHits = 0;
+            int maxBodyTokenLen = 0;
+            for (String t : qTokens) {
+                if (bodyTokens.contains(t)) {
+                    bodyHits++;
+                    if (t.length() > maxBodyTokenLen) {
+                        maxBodyTokenLen = t.length();
+                    }
+                }
+            }
+            int senderHits = 0;
+            for (String t : qTokens) {
+                if (senderTokens.contains(t)) senderHits++;
+            }
+
+            boolean phraseHit = phrase.length() >= 2 && (" " + normBody + " ").contains(" " + phrase + " ");
+            boolean senderPhraseHit = phrase.length() >= 2 && (" " + normSender + " ").contains(" " + phrase + " ");
+
+            boolean sufficientBodyMatch = phraseHit
+                    || (bodyHits > 0 && (!isSearch || qTokens.size() <= 2 || bodyHits >= 2
+                    || (qTokens.size() == 3 && maxBodyTokenLen >= 5)));
+            boolean sufficientSenderMatch = senderPhraseHit
+                    || (senderHits > 0 && (!isSearch || qTokens.size() <= 2 || senderHits >= 2));
+
+            if (sufficientBodyMatch) {
+                double score = (phraseHit ? 3.0 : 0.0)
+                        + bodyHits * 2.0
+                        + (qTokens.isEmpty() ? 0.0 : ((double) bodyHits / qTokens.size()))
+                        + (senderHits * 0.6);
+                bodyMatches.add(new ScoredTranscriptMatch(i, score, bodyHits, senderHits, Math.max(1, qTokens.size())));
+            } else if (sufficientSenderMatch) {
+                double score = (senderPhraseHit ? 1.5 : 0.0) + senderHits * 1.0;
+                senderMatches.add(new ScoredTranscriptMatch(i, score, 0, senderHits, Math.max(1, qTokens.size())));
+            }
+        }
+
+        List<ScoredTranscriptMatch> pool = !bodyMatches.isEmpty() ? bodyMatches : senderMatches;
+        if (pool.isEmpty()) {
+            return List.of();
+        }
+
+        boolean chronologicalFirst = hasExplicitOrder && !bodyMatches.isEmpty() && qTokens.size() <= 2;
+        pool.sort((a, b) -> {
+            if (chronologicalFirst) {
+                int hitCmp = Integer.compare(b.bodyHits(), a.bodyHits());
+                if (hitCmp != 0) return hitCmp;
+                int senderCmp = Integer.compare(b.senderHits(), a.senderHits());
+                if (senderCmp != 0) return senderCmp;
+                return preferOldest ? Integer.compare(a.index(), b.index()) : Integer.compare(b.index(), a.index());
+            }
+            int scoreCmp = Double.compare(b.score(), a.score());
+            if (scoreCmp != 0) return scoreCmp;
+            return preferOldest ? Integer.compare(a.index(), b.index()) : Integer.compare(b.index(), a.index());
+        });
+
+        int cap = Math.max(1, limit);
+        return pool.size() > cap ? new ArrayList<>(pool.subList(0, cap)) : pool;
+    }
 
     private TranscriptMatch findBestTranscriptMatch(String userInstruction, List<String> cleanLines) {
         if (cleanLines == null || cleanLines.isEmpty()) {
             return new TranscriptMatch(-1, 0, 0);
         }
-        java.util.Set<String> qTokens = extractContentTokens(userInstruction);
-        if (qTokens.isEmpty()) {
-            return new TranscriptMatch(-1, 0, 0);
+        SearchIntent intent = parseSearchIntent(userInstruction);
+        List<ScoredTranscriptMatch> ranked = findRankedTranscriptMatches(
+                userInstruction, cleanLines, intent.preferOldest(), intent.hasExplicitOrder(), 1
+        );
+        if (ranked.isEmpty()) {
+            String topicSource = isMessageSearchQuery(userInstruction) && !intent.normalizedTopic().isBlank()
+                    ? intent.normalizedTopic()
+                    : userInstruction;
+            return new TranscriptMatch(-1, 0, extractContentTokens(topicSource).size());
         }
-        int bestIdx = -1;
-        int bestHits = 0;
-        for (int i = cleanLines.size() - 1; i >= 0; i--) {
-            String body = parseLineBody(cleanLines.get(i));
-            if (body.length() < 2) continue;
-            java.util.Set<String> lTokens = extractContentTokens(body);
-            int hits = 0;
-            for (String t : qTokens) {
-                if (lTokens.contains(t)) hits++;
-            }
-            if (hits > bestHits) {
-                bestHits = hits;
-                bestIdx = i;
-            }
+        ScoredTranscriptMatch top = ranked.get(0);
+        int hits = Math.max(top.bodyHits(), top.senderHits());
+        return new TranscriptMatch(top.index(), hits, top.queryTokenCount());
+    }
+
+    private String formatSingleSearchResult(String line, String safeCaller, boolean isPublicMention) {
+        String spk = formatSpeakerForDisplay(parseLineSender(line), safeCaller, isPublicMention);
+        String body = parseLineBody(line);
+        LocalDateTime dt = parseLineDateTime(line);
+        String timeStr = dt != null
+                ? " (lúc " + dt.format(DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy")) + ")"
+                : "";
+        ResolvedDate rel = resolveRelativeDateFromText(body, dt != null ? dt.toLocalDate() : LocalDate.now());
+        String relStr = rel != null ? " — tức " + formatVietnameseDate(rel.date()) : "";
+        return spk + timeStr + " đã nhắn: \"" + body + "\"" + relStr
+                + ".\n(Bấm thẻ nguồn bên dưới để nhảy thẳng tới tin gốc)";
+    }
+
+    private String answerMessageSearch(
+            String cleanInstr,
+            List<String> cleanLines,
+            String safeCaller,
+            boolean isPublicMention
+    ) {
+        if (cleanLines == null || cleanLines.isEmpty()) {
+            return "Đoạn chat chưa có tin nhắn nào để tìm đâu bạn ơi 😅";
         }
-        return new TranscriptMatch(bestIdx, bestHits, qTokens.size());
+        SearchIntent intent = parseSearchIntent(cleanInstr);
+        java.util.Set<String> topicTokens = extractContentTokens(intent.normalizedTopic());
+
+        if (intent.normalizedTopic().isBlank() || (topicTokens.isEmpty() && intent.normalizedTopic().length() < 2)) {
+            if (intent.wantsAll()) {
+                int cap = Math.min(3, cleanLines.size());
+                StringBuilder sb = new StringBuilder(intent.preferOldest()
+                        ? "Những tin nhắn đầu tiên trong đoạn chat:\n"
+                        : "Những tin nhắn gần nhất trong đoạn chat:\n");
+                for (int k = 0; k < cap; k++) {
+                    int idx = intent.preferOldest() ? k : (cleanLines.size() - 1 - k);
+                    String l = cleanLines.get(idx);
+                    String spk = formatSpeakerForDisplay(parseLineSender(l), safeCaller, isPublicMention);
+                    LocalDateTime dt = parseLineDateTime(l);
+                    String ts = dt != null ? " (" + dt.format(DateTimeFormatter.ofPattern("HH:mm dd/MM")) + ")" : "";
+                    String body = parseLineBody(l);
+                    if (body.length() > 140) body = body.substring(0, 140);
+                    sb.append("• ").append(spk).append(ts).append(": \"").append(body).append("\"\n");
+                }
+                return sb.toString().trim();
+            }
+            int idx = intent.preferOldest() ? 0 : (cleanLines.size() - 1);
+            return formatSingleSearchResult(cleanLines.get(idx), safeCaller, isPublicMention);
+        }
+
+        int limit = intent.wantsAll() ? 3 : 1;
+        List<ScoredTranscriptMatch> matches = findRankedTranscriptMatches(
+                cleanInstr, cleanLines, intent.preferOldest(), intent.hasExplicitOrder(), limit
+        );
+        String label = !intent.displayTopic().isBlank() ? intent.displayTopic() : cleanInstr.trim();
+        if (matches.isEmpty()) {
+            return "Mình lướt đoạn chat mà chưa thấy tin nhắn nào nhắc tới \"" + label + "\" á bạn 🤔";
+        }
+        if (intent.wantsAll() && matches.size() > 1) {
+            StringBuilder sb = new StringBuilder("Mình tìm thấy " + matches.size()
+                    + " tin nhắn liên quan tới \"" + label + "\" (bấm thẻ nguồn bên dưới để nhảy tới tin gốc):\n");
+            for (ScoredTranscriptMatch m : matches) {
+                String l = cleanLines.get(m.index());
+                String spk = formatSpeakerForDisplay(parseLineSender(l), safeCaller, isPublicMention);
+                LocalDateTime dt = parseLineDateTime(l);
+                String ts = dt != null ? " (" + dt.format(DateTimeFormatter.ofPattern("HH:mm dd/MM")) + ")" : "";
+                String body = parseLineBody(l);
+                if (body.length() > 140) body = body.substring(0, 140);
+                sb.append("• ").append(spk).append(ts).append(": \"").append(body).append("\"\n");
+            }
+            return sb.toString().trim();
+        }
+        return formatSingleSearchResult(cleanLines.get(matches.get(0).index()), safeCaller, isPublicMention);
     }
 
     private String formatTranscriptAnswer(
@@ -734,21 +1410,33 @@ public class GeminiAiService {
                 boolean differentSender = rawMatchedSender.isBlank() || rawNextSender.isBlank()
                         || !stripSelfPrefix(rawMatchedSender).equalsIgnoreCase(stripSelfPrefix(rawNextSender));
                 if (differentSender) {
+                    LocalDateTime nextDt = parseLineDateTime(nextLine);
+                    ResolvedDate resolved = resolveRelativeDateFromText(
+                            nextBody, nextDt != null ? nextDt.toLocalDate() : LocalDate.now()
+                    );
+                    String dateSuffix = resolved != null
+                            ? " (tức " + formatVietnameseDate(resolved.date()) + (resolved.date().equals(LocalDate.now().plusDays(1)) ? " đó 😉" : "") + ")"
+                            : "";
                     if (!isPublicMention && matchedIsMe && !nextIsMe) {
-                        return nextSpeaker + " trả lời bạn: \"" + nextBody + "\".";
+                        return nextSpeaker + " trả lời bạn: \"" + nextBody + "\"" + dateSuffix + ".";
                     }
                     if (!isPublicMention && !matchedIsMe && nextIsMe) {
-                        return "Bạn đã trả lời " + matchedSpeaker + ": \"" + nextBody + "\".";
+                        return "Bạn đã trả lời " + matchedSpeaker + ": \"" + nextBody + "\"" + dateSuffix + ".";
                     }
-                    return nextSpeaker + " trả lời " + matchedSpeaker + ": \"" + nextBody + "\".";
+                    return nextSpeaker + " trả lời " + matchedSpeaker + ": \"" + nextBody + "\"" + dateSuffix + ".";
                 }
             }
         }
 
+        LocalDateTime matchedDt = parseLineDateTime(matchedLine);
+        ResolvedDate resolved = resolveRelativeDateFromText(
+                matchedBody, matchedDt != null ? matchedDt.toLocalDate() : LocalDate.now()
+        );
+        String dateSuffix = resolved != null ? " (tức " + formatVietnameseDate(resolved.date()) + ")" : "";
         if (!isPublicMention && matchedIsMe) {
-            return "Bạn đã nhắn: \"" + matchedBody + "\".";
+            return "Bạn đã nhắn: \"" + matchedBody + "\"" + dateSuffix + ".";
         }
-        return matchedSpeaker + " đã nhắn: \"" + matchedBody + "\".";
+        return matchedSpeaker + " đã nhắn: \"" + matchedBody + "\"" + dateSuffix + ".";
     }
 
     private String answerFromTranscript(
@@ -758,19 +1446,228 @@ public class GeminiAiService {
             boolean isPublicMention
     ) {
         if (cleanLines == null || cleanLines.isEmpty()) {
-            return "Đoạn chat chưa có tin nhắn phù hợp để trả lời.";
+            return "Đoạn chat chưa có tin nào luôn bạn ơi, nhắn thử vài câu rồi gọi mình nha 😄";
         }
         TranscriptMatch match = findBestTranscriptMatch(userInstruction, cleanLines);
         if (match.index() < 0 || match.hits() == 0) {
-            return "Mình chưa thấy đoạn chat nhắc tới \"" + userInstruction.trim() + "\".";
+            return "Mình lướt đoạn chat mà chưa thấy nhắc tới \"" + userInstruction.trim() + "\" á bạn 🤔";
         }
         return formatTranscriptAnswer(cleanLines, match.index(), callerDisplayName, isPublicMention);
+    }
+
+    private String tryAnswerDateOrTimeQuestion(
+            String cleanInstr,
+            String norm,
+            List<String> lines,
+            List<Map<String, String>> assistantHistory,
+            String safeCaller,
+            String convType,
+            boolean isPublicMention
+    ) {
+        LocalDateTime now = LocalDateTime.now();
+        boolean isSupport = "SUPPORT".equals(convType);
+
+        // 1. Hỏi ngày giờ hiện tại
+        boolean askingCurrentClock = (norm.contains("hom nay") && (norm.contains("ngay may") || norm.contains("ngay bao nhieu") || norm.contains("thu may")))
+                || norm.contains("bay gio may gio")
+                || norm.equals("may gio roi")
+                || norm.equals("may gio");
+        if (askingCurrentClock) {
+            return isSupport
+                    ? "Hiện tại là " + now.format(DateTimeFormatter.ofPattern("HH:mm")) + ", " + formatVietnameseDate(now.toLocalDate()) + " ạ."
+                    : "Bây giờ là " + now.format(DateTimeFormatter.ofPattern("HH:mm")) + " — " + formatVietnameseDate(now.toLocalDate()) + " nha bạn ✨";
+        }
+
+        // 2. Hỏi thời điểm hoặc tác giả của tin nhắn vừa nhắc tới ("nhắn lúc mấy giờ", "gửi khi nào", "ai nói vậy")
+        boolean askingWhenOrWhoSent = norm.contains("luc may gio") || norm.contains("may gio nhan") || norm.contains("may gio gui")
+                || norm.contains("nhan luc nao") || norm.contains("gui luc nao") || norm.contains("noi luc nao")
+                || norm.contains("nhan khi nao") || norm.contains("gui khi nao")
+                || norm.contains("ai noi vay") || norm.contains("ai nhan vay") || norm.contains("ai nhan cau");
+        if (askingWhenOrWhoSent && !lines.isEmpty()) {
+            String prevAnswer = lastAssistantAnswer(assistantHistory);
+            String quoted = extractFirstQuotedText(prevAnswer);
+            String targetLine = "";
+            if (!quoted.isBlank()) {
+                for (int i = lines.size() - 1; i >= 0; i--) {
+                    if (parseLineBody(lines.get(i)).contains(quoted)) {
+                        targetLine = lines.get(i);
+                        break;
+                    }
+                }
+            }
+            if (targetLine.isBlank()) {
+                targetLine = lines.get(lines.size() - 1);
+            }
+            String spk = formatSpeakerForDisplay(parseLineSender(targetLine), safeCaller, isPublicMention);
+            String body = parseLineBody(targetLine);
+            LocalDateTime dt = parseLineDateTime(targetLine);
+            String timeDesc = dt != null
+                    ? "lúc " + dt.format(DateTimeFormatter.ofPattern("HH:mm")) + " ngày " + dt.toLocalDate().format(DATE_VN_FORMAT)
+                    : "trong đoạn chat gần đây";
+            if (norm.contains("ai noi") || norm.contains("ai nhan")) {
+                return spk + " là người nhắn câu \"" + body + "\" (" + timeDesc + ") đó bạn!";
+            }
+            return spk + " nhắn câu \"" + body + "\" " + timeDesc + " nha bạn!";
+        }
+
+        // 3. Hỏi suy luận ngày lịch thực tế ("mai là ngày nào", "mốt là thứ mấy", "3 ngày nữa là ngày nào", "đó là ngày nào"...)
+        boolean askingCalendarDate = norm.contains("la ngay nao") || norm.contains("la ngay may")
+                || norm.contains("la thu may") || norm.contains("roi vao ngay") || norm.contains("tinh ra ngay")
+                || norm.contains("ngay nao") || norm.contains("ngay may") || norm.contains("ngay bao nhieu")
+                || norm.contains("thu may");
+        ResolvedDate queryRel = resolveRelativeDateFromText(cleanInstr, now.toLocalDate());
+        boolean isBareFollowUpDate = norm.equals("la ngay nao") || norm.equals("la ngay may")
+                || norm.equals("do la ngay nao") || norm.equals("do la ngay may")
+                || norm.equals("vay la ngay nao") || norm.equals("la thu may");
+        if (!askingCalendarDate || (queryRel == null && !isBareFollowUpDate)) {
+            return null;
+        }
+
+        // Tìm dòng tin nhắn liên quan (ưu tiên câu được AI nhắc ở lượt trước hoặc dòng chứa biểu thức ngày tương đối giống câu hỏi)
+        String prevAnswer = lastAssistantAnswer(assistantHistory);
+        String quoted = extractFirstQuotedText(prevAnswer);
+        String matchedChatLine = null;
+        ResolvedDate matchedChatDate = null;
+
+        if (!quoted.isBlank()) {
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                String line = lines.get(i);
+                String body = parseLineBody(line);
+                if (body.contains(quoted)) {
+                    LocalDateTime dt = parseLineDateTime(line);
+                    ResolvedDate r = resolveRelativeDateFromText(body, dt != null ? dt.toLocalDate() : now.toLocalDate());
+                    if (r != null && (queryRel == null || r.expressionLabel().equalsIgnoreCase(queryRel.expressionLabel()))) {
+                        matchedChatLine = line;
+                        matchedChatDate = r;
+                        break;
+                    }
+                }
+            }
+        }
+        if (matchedChatLine == null) {
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                String line = lines.get(i);
+                String body = parseLineBody(line);
+                LocalDateTime dt = parseLineDateTime(line);
+                ResolvedDate r = resolveRelativeDateFromText(body, dt != null ? dt.toLocalDate() : now.toLocalDate());
+                if (r != null && (queryRel == null || r.expressionLabel().equalsIgnoreCase(queryRel.expressionLabel()))) {
+                    matchedChatLine = line;
+                    matchedChatDate = r;
+                    break;
+                }
+            }
+        }
+
+        if (matchedChatLine != null && matchedChatDate != null) {
+            String spk = formatSpeakerForDisplay(parseLineSender(matchedChatLine), safeCaller, isPublicMention);
+            String body = parseLineBody(matchedChatLine);
+            LocalDateTime dt = parseLineDateTime(matchedChatLine);
+            String atTime = dt != null
+                    ? " (" + dt.format(DateTimeFormatter.ofPattern("HH:mm")) + " ngày " + dt.toLocalDate().format(DATE_VN_FORMAT) + ")"
+                    : " (hôm nay " + now.toLocalDate().format(DATE_VN_FORMAT) + ")";
+            String formattedTarget = formatVietnameseDate(matchedChatDate.date());
+            String whoVerb = (!isPublicMention && "Bạn".equals(spk)) ? "bạn nhắn" : spk + " nhắn";
+            if (isSupport) {
+                return "Theo tin nhắn lúc " + whoVerb + " \"" + body + "\"" + atTime + ", \"" + matchedChatDate.expressionLabel() + "\" tương ứng với " + formattedTarget + " ạ.";
+            }
+            String banter = matchedChatDate.date().equals(now.toLocalDate())
+                    ? " — ngay hôm nay luôn rồi đó, chạy lẹ kẻo muộn nha 😅"
+                    : " — nhớ note lịch kẻo trôi nha 😉";
+            return "Tính theo lúc " + whoVerb + " \"" + body + "\"" + atTime + " thì \"" + matchedChatDate.expressionLabel() + "\" là " + formattedTarget + " đó bạn" + banter;
+        }
+
+        if (queryRel != null) {
+            return "Hôm nay là " + formatVietnameseDate(now.toLocalDate())
+                    + ", nên \"" + queryRel.expressionLabel() + "\" sẽ là " + formatVietnameseDate(queryRel.date()) + " nha bạn 📅";
+        }
+        return null;
+    }
+
+    private String tryTakoConversationalReply(
+            String cleanInstr,
+            String norm,
+            List<String> lines,
+            List<Map<String, String>> assistantHistory,
+            String safeCaller,
+            String convType,
+            boolean isPublicMention,
+            boolean onlyPreTranscriptSocial
+    ) {
+        boolean isSupport = "SUPPORT".equals(convType);
+
+        // Chào hỏi / Gọi AI
+        if (containsAnyWord(norm, "chao", "hello", "hi", "alo", "hey", "yo")) {
+            if (isSupport) {
+                return "Dạ em chào anh/chị ạ! Em có thể tóm tắt đoạn chat, tra cứu tri thức hoặc hỗ trợ soạn câu trả lời cho anh/chị nhé.";
+            }
+            String nameHint = !safeCaller.isBlank() ? (" " + safeCaller) : " bạn";
+            return "Hello" + nameHint + "! Mình là AI nằm vùng sẵn trong đoạn chat đây — soi deadline, tóm tắt chuyện, soạn tin mượt hay chém gió nhẹ cho đỡ căng thẳng cứ ới mình nha ✨";
+        }
+
+        // Hỏi danh tính / khả năng AI
+        if (norm.contains("ban la ai") || norm.contains("may la ai") || norm.contains("ai day")
+                || norm.contains("ten gi") || norm.contains("lam duoc gi") || norm.contains("giup duoc gi")
+                || norm.contains("tako")) {
+            return "Mình là Trợ lý AI của PulseDesk (kiểu Tako riêng trong đoạn chat của bạn á 😎): đọc được ngữ cảnh chat, tự tính ngày giờ kiểu 'mai/mốt là ngày nào', tóm tắt nhanh, rút đầu việc với soạn tin tự nhiên không bị sượng!";
+        }
+
+        // Cảm ơn
+        if (norm.contains("cam on") || containsAnyWord(norm, "thanks", "thank", "tks", "ty", "camon")) {
+            return isSupport
+                    ? "Dạ không có gì ạ, cần hỗ trợ thêm anh/chị cứ nhắn em ngay nhé!"
+                    : "Không có gì nè 🙌 Có kèo gì khó hay lười đọc tin nhắn dài cứ gọi mình phát ăn ngay!";
+        }
+
+        // Kể chuyện cười / Đùa
+        if (norm.contains("chuyen cuoi") || norm.contains("ke chuyen") || norm.contains("vui tinh")
+                || norm.contains("troll") || containsAnyWord(norm, "dua", "hai")) {
+            return "Code chạy ngon lành từ tối qua, sáng nay mở máy lên tự dưng báo lỗi — đó không phải bug đâu, là máy đang test độ kiên nhẫn của bạn trước deadline đó 😂 Muốn mình tóm tắt hay soạn tin gì tiếp hông?";
+        }
+
+        // Cười / Tán thưởng / Xác nhận ngắn
+        if (containsAnyWord(norm, "haha", "hahaha", "hehe", "hihi", "kkk", "lol", "ok", "oke", "okie")
+                || norm.contains("gioi qua") || norm.contains("hay qua") || norm.contains("xin qua") || norm.contains("thong minh")) {
+            return "Hehe chuẩn bài luôn 😎 Cần mình chốt đầu việc hay chế giúp một câu trả lời cực mượt thì nhắn nha!";
+        }
+
+        // Than mệt / Áp lực / Deadline
+        if (containsAnyWord(norm, "met", "oai", "chan", "buon", "nan", "cuu", "help")
+                || norm.contains("ap luc") || norm.contains("deadline")) {
+            return "Nghe mùi deadline đang dí sát nút hả 😅 Uống ngụm nước đi đã, rồi cần mình gom nhanh đầu việc trong đoạn chat hay soạn tin khéo xin dời lịch không nè?";
+        }
+
+        if (onlyPreTranscriptSocial) {
+            return null;
+        }
+
+        // Hỏi nối tiếp ngắn sau câu trả lời trước ("thật không", "chắc không", "ý là sao", "cụ thể hơn")
+        String prevAnswer = lastAssistantAnswer(assistantHistory);
+        if (!prevAnswer.isBlank() && (norm.contains("that khong") || norm.contains("thiet khong")
+                || norm.contains("chac khong") || norm.contains("y la sao") || norm.contains("cu the hon")
+                || norm.contains("sao vay") || norm.contains("roi sao"))) {
+            String quoted = extractFirstQuotedText(prevAnswer);
+            if (!quoted.isBlank()) {
+                return "Mình đọc y nguyên từ đoạn chat phía trên đó bạn (câu \"" + quoted + "\") — muốn mình soạn sẵn một câu hỏi lại cho chắc kèo không?";
+            }
+            return "Ý mình là dựa trên những gì mọi người vừa nhắn ở trên á bạn — bạn muốn mình giải thích kỹ hơn đoạn nào nè?";
+        }
+
+        // Tám chuyện vặt ("ăn gì", "ngủ", "đói", "trời mưa"...)
+        if (norm.contains("an gi") || norm.contains("doi bung") || norm.contains("di ngu") || norm.contains("buon ngu")) {
+            return "Chuyện ăn ngủ thì mình không ăn hộ được nhưng làm xong việc lẹ để bạn đi nghỉ sớm thì mình phụ một tay được liền 😄";
+        }
+
+        if (lines.isEmpty()) {
+            return "Đoạn chat chưa có tin nhắn nào để soi á bạn — cứ nhắn tự nhiên đi, có gì cần hỏi hoặc tám xíu mình tiếp hết!";
+        }
+        return "Hmm cái này trong đoạn chat lẫn kho tri thức chưa thấy nhắc tới á bạn 🤔 Bạn hỏi rõ thêm chút hoặc cần mình tóm tắt/soạn tin giúp thì ới nha!";
     }
 
     private String fallbackInChatAssistant(
             String userInstruction,
             String conversationTitle,
             List<String> recentConversationLines,
+            List<Map<String, String>> assistantHistory,
             List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs,
             List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories,
             String callerDisplayName,
@@ -789,10 +1686,10 @@ public class GeminiAiService {
                 : "DM";
         boolean isGroup = "GROUP".equals(convType);
 
-        // 1. Tóm tắt nhanh
+        // 1. Tóm tắt nhanh (kèm quy đổi ngày nếu tin có mốc thời gian)
         if (norm.contains("tom tat") || norm.contains("summary") || norm.contains("tong hop")) {
             if (lines.isEmpty()) {
-                return "Đoạn chat hiện chưa có tin nhắn nào để tóm tắt.";
+                return "Đoạn chat hiện chưa có tin nhắn nào để tóm tắt đâu bạn.";
             }
             StringBuilder sb = new StringBuilder("Tóm tắt nhanh:\n");
             int start = Math.max(0, lines.size() - 4);
@@ -800,17 +1697,26 @@ public class GeminiAiService {
                 String l = lines.get(i);
                 String spk = formatSpeakerForDisplay(parseLineSender(l), safeCaller, isPublicMention);
                 String body = parseLineBody(l);
-                if (body.length() > 110) body = body.substring(0, 107) + "...";
-                sb.append("• ").append(spk).append(": ").append(body).append("\n");
+                LocalDateTime dt = parseLineDateTime(l);
+                ResolvedDate rel = resolveRelativeDateFromText(body, dt != null ? dt.toLocalDate() : LocalDate.now());
+                if (body.length() > 105) body = body.substring(0, 102) + "...";
+                sb.append("• ").append(spk).append(": ").append(body);
+                if (rel != null) {
+                    sb.append(" (→ ").append(rel.date().format(DATE_VN_FORMAT)).append(")");
+                }
+                sb.append("\n");
             }
             return sb.toString().trim();
         }
 
-        // 2. Đầu việc cần làm (không chèn dòng mẫu giả)
-        if (norm.contains("dau viec") || norm.contains("todo") || norm.contains("action")
-                || norm.contains("nhiem vu") || norm.contains("viec can lam")) {
+        // 2. Đầu việc / task cần làm (không chèn dòng mẫu giả)
+        boolean askingTodoOrTasks = norm.contains("dau viec") || norm.contains("todo") || norm.contains("action")
+                || norm.contains("nhiem vu") || norm.contains("viec can lam")
+                || norm.contains("task") || norm.contains("chua lam") || norm.contains("chua xong")
+                || norm.contains("cong viec") || norm.contains("viec gi");
+        if (askingTodoOrTasks) {
             if (lines.isEmpty()) {
-                return "Chưa có tin nhắn gần đây để rút trích đầu việc.";
+                return "Chưa có tin nhắn gần đây để tìm đầu việc hay task đâu bạn.";
             }
             List<String> picked = new ArrayList<>();
             for (int i = lines.size() - 1; i >= 0 && picked.size() < 3; i--) {
@@ -819,18 +1725,22 @@ public class GeminiAiService {
                 String ln = VietnameseSemanticScorer.normalizeVietnamese(body);
                 if (body.contains("?") || ln.contains("can ") || ln.contains("nho ")
                         || ln.contains("gui ") || ln.contains("kiem tra") || ln.contains("xu ly")
-                        || ln.contains("chot ") || ln.contains("cap nhat")) {
+                        || ln.contains("chot ") || ln.contains("cap nhat") || ln.contains("task")
+                        || ln.contains("deadline") || ln.contains("xong") || ln.contains("nop")
+                        || ln.contains("sua ") || ln.contains("hoan thanh")) {
                     String spk = formatSpeakerForDisplay(parseLineSender(l), safeCaller, isPublicMention);
-                    if (body.length() > 110) body = body.substring(0, 107) + "...";
-                    picked.add("• " + spk + ": " + body);
+                    LocalDateTime dt = parseLineDateTime(l);
+                    ResolvedDate rel = resolveRelativeDateFromText(body, dt != null ? dt.toLocalDate() : LocalDate.now());
+                    if (body.length() > 105) body = body.substring(0, 102) + "...";
+                    picked.add("• " + spk + ": " + body + (rel != null ? " (→ " + rel.date().format(DATE_VN_FORMAT) + ")" : ""));
                 }
             }
             if (picked.isEmpty()) {
                 String spk = formatSpeakerForDisplay(parseLineSender(latestLine), safeCaller, isPublicMention);
-                String body = latestBody.length() > 110 ? latestBody.substring(0, 107) + "..." : latestBody;
+                String body = latestBody.length() > 105 ? latestBody.substring(0, 102) + "..." : latestBody;
                 picked.add("• " + spk + ": " + body);
             }
-            return "Đầu việc cần chú ý:\n" + String.join("\n", picked);
+            return "Đầu việc / task đáng chú ý trong đoạn chat (nhấn nguồn bên dưới để nhảy tới tin gốc):\n" + String.join("\n", picked);
         }
 
         // Lọc KB/Trí nhớ liên quan cao trước cho bước gợi ý hoặc hỏi đáp
@@ -845,7 +1755,7 @@ public class GeminiAiService {
                 ? officialDocs.stream().filter(d -> d != null && d.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD).toList()
                 : List.of();
 
-        // 3. Gợi ý / Soạn tin trả lời (đặt TRƯỚC nhánh lịch sự/viết lại để không bị cướp bởi chữ "lịch sự")
+        // 3. Gợi ý / Soạn tin trả lời
         boolean askingDraftReply = norm.contains("goi y") || norm.contains("soan")
                 || norm.contains("tra loi sao") || norm.contains("rep sao")
                 || norm.contains("nhan gi") || norm.contains("tra loi gi");
@@ -892,7 +1802,24 @@ public class GeminiAiService {
             return "Nhờ bạn kiểm tra giúp mình nội dung \"" + base + "\" và phản hồi lại mình nhé!";
         }
 
-        // 5. Hỏi nội dung trực tiếp trong đoạn chat (ưu tiên trước KB nếu có từ khóa hỏi đáp hoặc khớp từ rõ)
+        // 5. Xã giao / Đùa nhẹ trước khi soi transcript (tránh "chào bạn" đi nhầm vào tìm kiếm tin nhắn cũ)
+        String preSocial = tryTakoConversationalReply(cleanInstr, norm, lines, assistantHistory, safeCaller, convType, isPublicMention, true);
+        if (preSocial != null) {
+            return preSocial;
+        }
+
+        // 6. Suy luận ngày tháng, thời gian nhắn & hỏi đáp nối tiếp (vd: "mai là ngày nào", "nhắn lúc mấy giờ")
+        String dateOrTimeAns = tryAnswerDateOrTimeQuestion(cleanInstr, norm, lines, assistantHistory, safeCaller, convType, isPublicMention);
+        if (dateOrTimeAns != null) {
+            return dateOrTimeAns;
+        }
+
+        // 6b. Tìm kiếm tin nhắn theo chủ đề / thời điểm / người gửi trong đoạn chat
+        if (isMessageSearchQuery(cleanInstr)) {
+            return answerMessageSearch(cleanInstr, lines, safeCaller, isPublicMention);
+        }
+
+        // 7. Hỏi nội dung trực tiếp trong đoạn chat
         if (isTranscriptQuestion(cleanInstr)) {
             return answerFromTranscript(cleanInstr, lines, safeCaller, isPublicMention);
         }
@@ -902,7 +1829,7 @@ public class GeminiAiService {
             return formatTranscriptAnswer(lines, chatMatch.index(), safeCaller, isPublicMention);
         }
 
-        // 6. Kiến thức từ Trí nhớ AI / Tài liệu chính thức (chỉ dùng khi khớp đủ cao >= 0.52)
+        // 8. Kiến thức từ Trí nhớ AI / Tài liệu chính thức
         boolean hasInherited = !cleanInherited.isEmpty();
         boolean hasOfficial = !relevantDocs.isEmpty();
         if (hasInherited || hasOfficial) {
@@ -926,7 +1853,8 @@ public class GeminiAiService {
             return sb.toString().trim();
         }
 
-        return "Đoạn chat và kho tri thức hiện chưa có thông tin trực tiếp cho câu hỏi này.";
+        // 9. Trả lời linh hoạt kiểu Tako (follow-up, đùa nhẹ hoặc gợi ý tiếp)
+        return tryTakoConversationalReply(cleanInstr, norm, lines, assistantHistory, safeCaller, convType, isPublicMention, false);
     }
 
     /**

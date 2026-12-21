@@ -34,6 +34,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -2093,7 +2095,7 @@ public class PulseDeskApiController {
             Map<String, Object> result = new HashMap<>();
             result.put("status", "SUCCESS");
             result.put("answer", ragResponse.answer());
-            result.put("citations", ragResponse.citations());
+            result.put("citations", sanitizeCitationsForSession(ragResponse.citations(), session));
             result.put("isSecurityBlocked", ragResponse.isSecurityBlocked());
             result.put("warningMessage", ragResponse.warningMessage() != null ? ragResponse.warningMessage() : "");
             result.put("sha256Digest", ragResponse.sha256Digest() != null ? ragResponse.sha256Digest() : "");
@@ -2445,19 +2447,24 @@ public class PulseDeskApiController {
                                         && !m.getContent().isBlank()
                                         && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
                                 .toList();
-                        int start = Math.max(0, valid.size() - 16);
+                        int start = Math.max(0, valid.size() - 80);
                         for (int i = start; i < valid.size(); i++) {
                             MessageDocument m = valid.get(i);
                             boolean mine = isMemberMatchingSession(session, m.getSenderId());
                             String sender = resolveNicknameLabel(m.getSenderId(), m.getSenderName(), nicknames);
-                            recentLines.add("[" + (mine ? ("BẠN - " + myTag) : sender) + "]: " + m.getContent().trim());
+                            String tsPart = m.getTimestamp() != null
+                                    ? " | " + DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                                    .withZone(ZoneId.systemDefault()).format(m.getTimestamp())
+                                    : "";
+                            String idPart = (m.getId() != null && !m.getId().isBlank()) ? " | #" + m.getId().trim() : "";
+                            recentLines.add("[" + (mine ? ("BẠN - " + myTag) : sender) + tsPart + idPart + "]: " + m.getContent().trim());
                         }
                     }
                 } catch (Exception ignored) {
                 }
             }
             if (recentLines.isEmpty() && !reqRecentMessages.isEmpty()) {
-                int start = Math.max(0, reqRecentMessages.size() - 16);
+                int start = Math.max(0, reqRecentMessages.size() - 80);
                 for (int i = start; i < reqRecentMessages.size(); i++) {
                     String l = reqRecentMessages.get(i);
                     if (l == null || l.isBlank()) continue;
@@ -2485,7 +2492,7 @@ public class PulseDeskApiController {
             Map<String, Object> result = new HashMap<>();
             result.put("status", "SUCCESS");
             result.put("answer", rag.answer());
-            result.put("citations", rag.citations());
+            result.put("citations", sanitizeCitationsForSession(rag.citations(), session));
             result.put("confidenceScore", rag.confidenceScore());
             result.put("routingDecision", rag.routingDecision());
             result.put("isSecurityBlocked", rag.isSecurityBlocked());
@@ -2494,6 +2501,29 @@ public class PulseDeskApiController {
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.ok(result);
         });
+    }
+
+    private List<com.pulsedesk.server.ai.SecureAiRagEngine.Citation> sanitizeCitationsForSession(
+            List<com.pulsedesk.server.ai.SecureAiRagEngine.Citation> citations,
+            ApiSessionManager.ApiSession session
+    ) {
+        if (citations == null || citations.isEmpty()) {
+            return List.of();
+        }
+        List<com.pulsedesk.server.ai.SecureAiRagEngine.Citation> safe = new ArrayList<>(citations.size());
+        for (var c : citations) {
+            if (c == null) continue;
+            String srcConv = c.sourceConversationId() != null ? c.sourceConversationId().trim() : "";
+            if (!srcConv.isEmpty() && !canAccessConversationWithGroupCheck(session, srcConv)) {
+                safe.add(new com.pulsedesk.server.ai.SecureAiRagEngine.Citation(
+                        c.title(), c.category(), c.sourceUrl(), c.score(), c.sourceType(),
+                        c.contributorName(), c.memoryId(), "", "", c.messageSnippet()
+                ));
+            } else {
+                safe.add(c);
+            }
+        }
+        return safe;
     }
 
     /**

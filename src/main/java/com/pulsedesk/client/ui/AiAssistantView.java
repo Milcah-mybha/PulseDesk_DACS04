@@ -23,6 +23,7 @@ public class AiAssistantView extends BorderPane {
     private final UserSession session;
     private final PulseApiClient apiClient;
     private final Consumer<String> onHandoffToSupport;
+    private Consumer<AiAnswerDto.Citation> onOpenSourceCitation;
     private final List<String[]> history = new ArrayList<>();
 
     private final VBox feed = new VBox(12);
@@ -89,6 +90,10 @@ public class AiAssistantView extends BorderPane {
         bottom.getStyleClass().add("glass-composer");
         bottom.setPadding(new Insets(8, 0, 2, 0));
         setBottom(bottom);
+    }
+
+    public void setOnOpenSourceCitation(Consumer<AiAnswerDto.Citation> onOpenSourceCitation) {
+        this.onOpenSourceCitation = onOpenSourceCitation;
     }
 
     private Button quickChip(String text) {
@@ -168,10 +173,18 @@ public class AiAssistantView extends BorderPane {
             ctTitle.getStyleClass().add("lg-text-secondary");
             citBox.getChildren().add(ctTitle);
             for (AiAnswerDto.Citation c : ans.citations()) {
-                Label cLbl = new Label("• " + c.title() + " (" + c.section() + ")");
-                cLbl.getStyleClass().add("caption");
-                cLbl.setWrapText(true);
-                citBox.getChildren().add(cLbl);
+                if (c.hasMessageTarget() && onOpenSourceCitation != null) {
+                    Button jumpBtn = new Button("↗ Nguồn chat: " + c.title() + " (" + c.section() + ")");
+                    jumpBtn.getStyleClass().add("ai-quick-task-btn");
+                    jumpBtn.setStyle("-fx-font-size: 0.808em; -fx-padding: 3 8; -fx-cursor: hand; -fx-text-fill: #2563EB;");
+                    jumpBtn.setOnAction(e -> onOpenSourceCitation.accept(c));
+                    citBox.getChildren().add(jumpBtn);
+                } else {
+                    Label cLbl = new Label("• " + c.title() + " (" + c.section() + ")");
+                    cLbl.getStyleClass().add("caption");
+                    cLbl.setWrapText(true);
+                    citBox.getChildren().add(cLbl);
+                }
             }
             card.getChildren().add(citBox);
         }

@@ -27,6 +27,9 @@ import java.io.PrintWriter;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.Pattern;
@@ -379,7 +382,9 @@ public class PulseTcpSocketServer {
                                         && !m.getContent().isBlank()
                                         && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
                                 .toList();
-                        int start = Math.max(0, valid.size() - 16);
+                        int start = Math.max(0, valid.size() - 80);
+                        DateTimeFormatter tsFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                                .withZone(ZoneId.systemDefault());
                         for (int i = start; i < valid.size(); i++) {
                             MessageDocument m = valid.get(i);
                             if (userMessage.getId() != null && userMessage.getId().equals(m.getId())) {
@@ -388,13 +393,19 @@ public class PulseTcpSocketServer {
                             boolean mine = !askerKey.isBlank()
                                     && askerKey.equals(ApiSessionManager.normalizeAccountKey(m.getSenderId()));
                             String label = resolveDisplayWithNickname(m.getSenderId(), m.getSenderName(), nicknames);
-                            recentLines.add("[" + (mine ? ("BẠN - " + askerDisplay) : label) + "]: " + m.getContent().trim());
+                            String tsPart = m.getTimestamp() != null ? " | " + tsFmt.format(m.getTimestamp()) : "";
+                            String idPart = (m.getId() != null && !m.getId().isBlank()) ? " | #" + m.getId().trim() : "";
+                            recentLines.add("[" + (mine ? ("BẠN - " + askerDisplay) : label) + tsPart + idPart + "]: " + m.getContent().trim());
                         }
                     }
                 } catch (Exception ignored) {
                 }
                 if (!includesCurrent && userMessage.getContent() != null && !userMessage.getContent().isBlank()) {
-                    recentLines.add("[BẠN - " + askerDisplay + "]: " + userMessage.getContent().trim());
+                    Instant ts = userMessage.getTimestamp() != null ? userMessage.getTimestamp() : Instant.now();
+                    String tsNow = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                            .withZone(ZoneId.systemDefault()).format(ts);
+                    String idNow = (userMessage.getId() != null && !userMessage.getId().isBlank()) ? " | #" + userMessage.getId().trim() : "";
+                    recentLines.add("[BẠN - " + askerDisplay + " | " + tsNow + idNow + "]: " + userMessage.getContent().trim());
                 }
 
                 com.pulsedesk.server.ai.SecureAiRagEngine.RagResponse rag;

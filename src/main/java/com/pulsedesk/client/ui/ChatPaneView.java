@@ -89,6 +89,10 @@ public class ChatPaneView extends BorderPane {
     private final HBox searchInChatBar = new HBox(8);
     private final TextField searchInChatField = new TextField();
     private final Label searchMatchLabel = new Label("0/0");
+    private java.util.function.Consumer<com.pulsedesk.client.model.AiAnswerDto.Citation> onOpenSourceCitation;
+    private String pendingJumpConvId = "";
+    private String pendingJumpMsgId = "";
+    private String pendingJumpSnippet = "";
 
     private enum RightPanelMode { NONE, INFO, AI_BOX }
 
@@ -659,6 +663,14 @@ public class ChatPaneView extends BorderPane {
                 renderMessages();
                 syncPinnedMessageBanner();
                 syncComposerPermissions();
+                if (!pendingJumpConvId.isBlank() && pendingJumpConvId.equals(conv.id())) {
+                    String targetMsgId = pendingJumpMsgId;
+                    String targetSnippet = pendingJumpSnippet;
+                    pendingJumpConvId = "";
+                    pendingJumpMsgId = "";
+                    pendingJumpSnippet = "";
+                    Platform.runLater(() -> jumpToMessageOrSnippet(targetMsgId, targetSnippet));
+                }
                 if (rightPanelMode == RightPanelMode.INFO) {
                     renderInfoDrawer();
                 }
@@ -1832,16 +1844,29 @@ public class ChatPaneView extends BorderPane {
                 botCard.getChildren().add(ansLbl);
 
                 if (entry.citations() != null && !entry.citations().isEmpty()) {
-                    FlowPane citPane = new FlowPane(4, 4);
-                    int limit = Math.min(2, entry.citations().size());
+                    FlowPane citPane = new FlowPane(5, 5);
+                    int limit = Math.min(3, entry.citations().size());
                     for (int i = 0; i < limit; i++) {
                         AiAnswerDto.Citation cit = entry.citations().get(i);
-                        String prefix = "INHERITED_MEMORY".equalsIgnoreCase(cit.sourceType()) ? "Trí nhớ: " : "TL: ";
-                        String txt = prefix + (cit.title().length() > 26 ? cit.title().substring(0, 23) + "..." : cit.title());
-                        Label chip = new Label(txt);
-                        chip.getStyleClass().add("chip-blue");
-                        chip.setStyle("-fx-font-size: 0.731em; -fx-padding: 2 6;");
-                        citPane.getChildren().add(chip);
+                        if (cit.hasMessageTarget()) {
+                            String rawTitle = cit.title() != null ? cit.title() : "Tin nhắn nguồn";
+                            String shortTitle = rawTitle.length() > 36 ? rawTitle.substring(0, 33) + "..." : rawTitle;
+                            Button srcBtn = new Button("↗ " + shortTitle);
+                            srcBtn.getStyleClass().add("ai-quick-task-btn");
+                            srcBtn.setStyle("-fx-font-size: 0.75em; -fx-padding: 3 8; -fx-cursor: hand; -fx-text-fill: #2563EB;");
+                            String tip = "Nhấn để đi tới tin nhắn nguồn"
+                                    + (cit.messageSnippet() != null && !cit.messageSnippet().isBlank() ? "\n\"" + cit.messageSnippet() + "\"" : "");
+                            UiKit.installTooltip(srcBtn, tip);
+                            srcBtn.setOnAction(e -> handleCitationClick(cit));
+                            citPane.getChildren().add(srcBtn);
+                        } else {
+                            String prefix = "INHERITED_MEMORY".equalsIgnoreCase(cit.sourceType()) ? "Trí nhớ: " : "TL: ";
+                            String txt = prefix + (cit.title().length() > 26 ? cit.title().substring(0, 23) + "..." : cit.title());
+                            Label chip = new Label(txt);
+                            chip.getStyleClass().add("chip-blue");
+                            chip.setStyle("-fx-font-size: 0.731em; -fx-padding: 2 6;");
+                            citPane.getChildren().add(chip);
+                        }
                     }
                     botCard.getChildren().add(citPane);
                 }
@@ -3001,7 +3026,8 @@ public class ChatPaneView extends BorderPane {
             String label = mine
                     ? "BẠN - " + myLabel
                     : (m.isAiAssistant() ? "Trợ lý AI" : resolveSenderDisplayName(currentConv, m.senderId(), m.senderName()));
-            out.add("[" + label + "]: " + m.content().trim());
+            String idPart = (m.id() != null && !m.id().isBlank()) ? " | #" + m.id().trim() : "";
+            out.add("[" + label + idPart + "]: " + m.content().trim());
         }
         return out;
     }
@@ -3387,6 +3413,102 @@ public class ChatPaneView extends BorderPane {
             return "[Tệp: " + msg.attachment().fileName() + "]";
         }
         return txt.length() > 90 ? txt.substring(0, 87) + "..." : txt;
+    }
+
+    public void setOnOpenSourceCitation(java.util.function.Consumer<AiAnswerDto.Citation> handler) {
+        this.onOpenSourceCitation = handler;
+    }
+
+    public void scheduleJumpAfterLoad(String convId, String msgId, String snippet) {
+        this.pendingJumpConvId = convId != null ? convId.trim() : "";
+        this.pendingJumpMsgId = msgId != null ? msgId.trim() : "";
+        this.pendingJumpSnippet = snippet != null ? snippet.trim() : "";
+    }
+
+    private void handleCitationClick(AiAnswerDto.Citation cit) {
+        if (cit == null) return;
+        String srcConv = cit.sourceConversationId() != null ? cit.sourceConversationId().trim() : "";
+        if (srcConv.isBlank() || (currentConv != null && srcConv.equals(currentConv.id()))) {
+            jumpToMessageOrSnippet(cit.sourceMessageId(), cit.messageSnippet());
+        } else if (onOpenSourceCitation != null) {
+            onOpenSourceCitation.accept(cit);
+        } else {
+            showTransientInfo("Tin nhắn nguồn thuộc cuộc hội thoại khác (" + srcConv + ").");
+        }
+    }
+
+    public void jumpToMessageOrSnippet(String messageId, String fallbackSnippet) {
+        if (messageId != null && !messageId.isBlank()) {
+            for (int i = 0; i < messages.size() && i < renderedBubbles.size(); i++) {
+                if (messageId.equals(messages.get(i).id()) && renderedBubbles.get(i) != null) {
+                    jumpToMessage(messageId);
+                    return;
+                }
+            }
+        }
+        int matchedIdx = findMessageIndexBySnippet(fallbackSnippet);
+        if (matchedIdx >= 0 && matchedIdx < messages.size() && renderedBubbles.get(matchedIdx) != null) {
+            String resolvedId = messages.get(matchedIdx).id();
+            if (resolvedId != null && !resolvedId.isBlank()) {
+                jumpToMessage(resolvedId);
+            } else {
+                VBox target = renderedBubbles.get(matchedIdx);
+                Node row = target.getParent();
+                Platform.runLater(() -> scrollToNode(row != null ? row : target));
+            }
+            return;
+        }
+        showTransientInfo("Không tìm thấy tin nhắn gốc trong lịch sử đoạn chat này.");
+    }
+
+    private int findMessageIndexBySnippet(String snippet) {
+        if (snippet == null || snippet.isBlank()) return -1;
+        String normSnip = normalizeForMatch(snippet);
+        if (normSnip.endsWith("...")) {
+            normSnip = normSnip.substring(0, normSnip.length() - 3).trim();
+        }
+        if (normSnip.length() < 3) return -1;
+
+        for (int i = Math.min(messages.size(), renderedBubbles.size()) - 1; i >= 0; i--) {
+            ChatMessageItem m = messages.get(i);
+            if (m == null || m.isSystem() || m.isAiAssistant() || m.recalled() || m.content() == null) continue;
+            String normMsg = normalizeForMatch(m.content());
+            if (normMsg.contains(normSnip) || normSnip.contains(normMsg)) {
+                return i;
+            }
+        }
+
+        Set<String> snipTokens = new LinkedHashSet<>();
+        for (String t : normSnip.split("\\s+")) {
+            if (t.length() >= 2) snipTokens.add(t);
+        }
+        if (snipTokens.isEmpty()) return -1;
+
+        int bestIdx = -1;
+        int bestHits = 0;
+        for (int i = Math.min(messages.size(), renderedBubbles.size()) - 1; i >= 0; i--) {
+            ChatMessageItem m = messages.get(i);
+            if (m == null || m.isSystem() || m.isAiAssistant() || m.recalled() || m.content() == null) continue;
+            Set<String> msgTokens = Set.of(normalizeForMatch(m.content()).split("\\s+"));
+            int hits = 0;
+            for (String st : snipTokens) {
+                if (msgTokens.contains(st)) hits++;
+            }
+            if (hits > bestHits) {
+                bestHits = hits;
+                bestIdx = i;
+            }
+        }
+        return (bestHits >= 2 || (snipTokens.size() == 1 && bestHits == 1)) ? bestIdx : -1;
+    }
+
+    private static String normalizeForMatch(String text) {
+        if (text == null) return "";
+        String nfd = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD);
+        String stripped = nfd.replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('\u0111', 'd').replace('\u0110', 'd')
+                .toLowerCase(Locale.ROOT);
+        return stripped.replaceAll("[^\\p{Alnum}]+", " ").trim();
     }
 
     private void jumpToMessage(String messageId) {

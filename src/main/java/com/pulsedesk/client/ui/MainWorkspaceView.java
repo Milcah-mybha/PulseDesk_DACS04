@@ -159,6 +159,8 @@ public class MainWorkspaceView extends StackPane {
                 () -> new ArrayList<>(allConversations)
         );
         this.aiView = new AiAssistantView(session, apiClient, this::openSupportChatWithDraft);
+        this.chatPane.setOnOpenSourceCitation(this::openCitationSource);
+        this.aiView.setOnOpenSourceCitation(this::openCitationSource);
         this.kbView = new KnowledgeHubView(ownerStage, session, apiClient, draft -> {
             switchNav(NavSection.CHAT);
             chatPane.insertDraftText(draft);
@@ -353,6 +355,19 @@ public class MainWorkspaceView extends StackPane {
     private void openConversationFromSettings(String convId) {
         switchNav(NavSection.CHAT);
         selectConversationById(convId);
+    }
+
+    private void openCitationSource(com.pulsedesk.client.model.AiAnswerDto.Citation cit) {
+        if (cit == null) return;
+        switchNav(NavSection.CHAT);
+        String targetConv = cit.sourceConversationId() != null ? cit.sourceConversationId().trim() : "";
+        var cur = chatPane.getCurrentConversation();
+        if (targetConv.isBlank() || (cur != null && targetConv.equals(cur.id()))) {
+            chatPane.jumpToMessageOrSnippet(cit.sourceMessageId(), cit.messageSnippet());
+            return;
+        }
+        chatPane.scheduleJumpAfterLoad(targetConv, cit.sourceMessageId(), cit.messageSnippet());
+        selectConversationById(targetConv);
     }
 
     private void refreshRailAvatar() {

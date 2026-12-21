@@ -72,10 +72,25 @@ public class SecureAiRagEngine {
             double score,
             String sourceType,
             String contributorName,
-            String memoryId
+            String memoryId,
+            String sourceConversationId,
+            String sourceMessageId,
+            String messageSnippet
     ) {
         public Citation(String title, String category, String sourceUrl) {
-            this(title, category, sourceUrl, 0.90, "OFFICIAL_KB", "", "");
+            this(title, category, sourceUrl, 0.90, "OFFICIAL_KB", "", "", "", "", "");
+        }
+
+        public Citation(
+                String title,
+                String category,
+                String sourceUrl,
+                double score,
+                String sourceType,
+                String contributorName,
+                String memoryId
+        ) {
+            this(title, category, sourceUrl, score, sourceType, contributorName, memoryId, "", "", "");
         }
     }
 
@@ -369,6 +384,15 @@ public class SecureAiRagEngine {
                 : (OrgKnowledgeInheritanceService.SCOPE_GROUP.equals(memScope)
                 ? "Tri thức nhóm"
                 : (showContributorName ? (mem.getContributorName() + " (" + mem.getDepartment() + ")") : mem.getDepartment()));
+        String srcConvId = mem.getSourceConversationId() != null ? mem.getSourceConversationId().trim() : "";
+        String rawMsgId = mem.getSourceMessageId() != null ? mem.getSourceMessageId().trim() : "";
+        String realMsgId = (!rawMsgId.isEmpty() && !rawMsgId.startsWith("auto_") && !rawMsgId.startsWith("distill_"))
+                ? rawMsgId
+                : "";
+        String rawAns = mem.getVerifiedAnswer() != null && !mem.getVerifiedAnswer().isBlank()
+                ? mem.getVerifiedAnswer().trim()
+                : (mem.getCanonicalQuestion() != null ? mem.getCanonicalQuestion().trim() : "");
+        String snippet = rawAns.length() > 90 ? rawAns.substring(0, 87) + "..." : rawAns;
         return new Citation(
                 mem.getCanonicalQuestion(),
                 catLabel,
@@ -376,7 +400,10 @@ public class SecureAiRagEngine {
                 Math.round(sm.score() * 1000.0) / 1000.0,
                 "INHERITED_MEMORY",
                 contributorDisplay,
-                mem.getId() != null ? mem.getId() : ""
+                mem.getId() != null ? mem.getId() : "",
+                srcConvId,
+                realMsgId,
+                snippet
         );
     }
 
@@ -506,16 +533,20 @@ public class SecureAiRagEngine {
         citations.sort((a, b) -> Double.compare(b.score(), a.score()));
 
         String answer;
+        String activeConvId = "";
+        String effectiveCaller = "";
+        boolean effectivePublic = isPublicMention;
         try {
             OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
+            activeConvId = scopeCtx != null ? scopeCtx.activeConversationId() : "";
             String habitHint = scopeCtx != null ? scopeCtx.habitHint() : "";
-            String effectiveCaller = (callerDisplayName != null && !callerDisplayName.isBlank())
+            effectiveCaller = (callerDisplayName != null && !callerDisplayName.isBlank())
                     ? callerDisplayName
                     : (scopeCtx != null ? scopeCtx.callerDisplayName() : "");
             String effectiveConvType = (conversationType != null && !conversationType.isBlank())
                     ? conversationType
                     : (scopeCtx != null ? scopeCtx.conversationType() : "");
-            boolean effectivePublic = isPublicMention || (scopeCtx != null && scopeCtx.isPublicMention());
+            effectivePublic = isPublicMention || (scopeCtx != null && scopeCtx.isPublicMention());
             answer = geminiAiService.generateInChatAssistantResponseAsync(
                     sanitizedInstruction,
                     conversationTitle,
@@ -531,6 +562,23 @@ public class SecureAiRagEngine {
         } catch (Exception e) {
             log.warn("Lỗi sinh phản hồi AI chatbox: {}", e.getMessage());
             answer = "Xin lỗi, hiện Trợ lý AI đang bận khi xử lý yêu cầu. Vui lòng thử lại sau giây lát.";
+        }
+
+        // Gắn các tin nhắn nguồn trực tiếp từ đoạn chat để người dùng bấm nhảy thẳng tới tin gốc
+        List<Citation> chatSourceCitations = GeminiAiService.extractReferencedChatCitations(
+                activeConvId, sanitizedInstruction, answer, cleanTranscript, effectiveCaller, effectivePublic
+        );
+        if (!chatSourceCitations.isEmpty()) {
+            List<Citation> merged = new ArrayList<>(chatSourceCitations);
+            for (Citation c : citations) {
+                if (merged.size() >= 4) break;
+                boolean duplicateMsg = c.sourceMessageId() != null && !c.sourceMessageId().isBlank()
+                        && merged.stream().anyMatch(m -> c.sourceMessageId().equals(m.sourceMessageId()));
+                if (!duplicateMsg) {
+                    merged.add(c);
+                }
+            }
+            citations = merged;
         }
 
         String queryLogId = "";
@@ -941,6 +989,11 @@ public class SecureAiRagEngine {
                 || n.contains("tong hop")
                 || n.contains("dau viec")
                 || n.contains("todo")
+                || n.contains("task")
+                || n.contains("chua lam")
+                || n.contains("chua xong")
+                || n.contains("cong viec")
+                || n.contains("viec gi")
                 || n.contains("nhiem vu")
                 || n.contains("viec can lam")
                 || n.contains("viet lai")

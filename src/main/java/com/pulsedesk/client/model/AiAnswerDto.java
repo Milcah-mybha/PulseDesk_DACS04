@@ -18,6 +18,24 @@ public record AiAnswerDto(
             String section,
             double score,
             String sourceType,
-            String contributorName
-    ) {}
+            String contributorName,
+            String sourceConversationId,
+            String sourceMessageId,
+            String messageSnippet
+    ) {
+        public Citation(
+                String title,
+                String section,
+                double score,
+                String sourceType,
+                String contributorName
+        ) {
+            this(title, section, score, sourceType, contributorName, "", "", "");
+        }
+
+        public boolean hasMessageTarget() {
+            return (sourceMessageId != null && !sourceMessageId.isBlank())
+                    || (sourceConversationId != null && !sourceConversationId.isBlank());
+        }
+    }
 }
