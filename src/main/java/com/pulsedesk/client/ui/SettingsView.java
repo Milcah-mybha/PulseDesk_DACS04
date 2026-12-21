@@ -5,6 +5,7 @@ import com.pulsedesk.client.model.HealthStatusDto;
 import com.pulsedesk.client.model.ServerEndpoint;
 import com.pulsedesk.client.model.UserSession;
 import com.pulsedesk.client.service.FileTransferClient;
+import com.pulsedesk.client.service.LinuxDesktopNotifier;
 import com.pulsedesk.client.service.LocalClientConfig;
 import com.pulsedesk.client.service.PulseApiClient;
 import com.pulsedesk.client.service.PulseRmiClient;
@@ -77,6 +78,28 @@ public class SettingsView extends BorderPane {
     private final Label downloadDirLabel = new Label("");
     private final Label pinnedMutedSummary = new Label("");
     private final Label previewBubbleText = new Label("Dạ em đã tiếp nhận thông tin và đang kiểm tra ngay ạ!");
+    private LinuxDesktopNotifier desktopNotifier;
+    private final Label desktopNotifStatusLbl = new Label("");
+    private CheckBox desktopNotifCb;
+    private CheckBox desktopOnlyUnfocusedCb;
+    private Button desktopNotifTestBtn;
+
+    public void setDesktopNotifier(LinuxDesktopNotifier notifier) {
+        this.desktopNotifier = notifier;
+        syncDesktopNotifAvailability();
+    }
+
+    private void syncDesktopNotifAvailability() {
+        boolean supported = desktopNotifier != null && desktopNotifier.isSupported();
+        if (desktopNotifCb != null) desktopNotifCb.setDisable(!supported);
+        if (desktopOnlyUnfocusedCb != null) {
+            desktopOnlyUnfocusedCb.setDisable(!supported || !desktopNotifCb.isSelected());
+        }
+        if (desktopNotifTestBtn != null) desktopNotifTestBtn.setDisable(!supported);
+        desktopNotifStatusLbl.setText(supported
+                ? "Sẵn sàng đẩy thông báo qua notify-send (bấm \"Mở\" để nhảy tới đoạn chat)."
+                : "Không khả dụng trên hệ thống này (cần Linux và gói libnotify / notify-send).");
+    }
     private final Runnable themeListener = () -> Platform.runLater(this::refreshThemeControls);
     private final Runnable scaleListener = () -> Platform.runLater(this::syncScaleControls);
 
@@ -635,6 +658,30 @@ public class SettingsView extends BorderPane {
             onPreferencesChanged.run();
         });
 
+        desktopNotifCb = new CheckBox("Đẩy thông báo tin nhắn ra màn hình (Linux)");
+        desktopNotifCb.setSelected(cfg.getBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF, true));
+        desktopOnlyUnfocusedCb = new CheckBox("Chỉ đẩy thông báo khi chưa mở đúng cuộc trò chuyện");
+        desktopOnlyUnfocusedCb.setSelected(cfg.getBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF_ONLY_UNFOCUSED, true));
+        desktopNotifCb.setOnAction(e -> {
+            cfg.setBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF, desktopNotifCb.isSelected());
+            syncDesktopNotifAvailability();
+        });
+        desktopOnlyUnfocusedCb.setOnAction(e ->
+                cfg.setBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF_ONLY_UNFOCUSED, desktopOnlyUnfocusedCb.isSelected()));
+
+        desktopNotifTestBtn = new Button("Gửi thử thông báo");
+        desktopNotifTestBtn.getStyleClass().add("btn-ghost");
+        desktopNotifTestBtn.setOnAction(e -> {
+            if (desktopNotifier != null) {
+                desktopNotifier.notifyIncoming("test_notif", "PulseDesk", "Thông báo desktop Linux hoạt động tốt!", null);
+            }
+        });
+        desktopNotifStatusLbl.getStyleClass().add("caption");
+        desktopNotifStatusLbl.setWrapText(true);
+        HBox desktopNotifRow = new HBox(10, desktopNotifCb, desktopNotifTestBtn);
+        desktopNotifRow.setAlignment(Pos.CENTER_LEFT);
+        syncDesktopNotifAvailability();
+
         ComboBox<String> fontBox = new ComboBox<>();
         fontBox.getItems().addAll("Nhỏ (12px)", "Mặc định (13.5px)", "Lớn (15.5px)");
         String curFont = cfg.get(ChatPaneView.KEY_CHAT_FONT_SIZE, "NORMAL").toUpperCase(Locale.ROOT);
@@ -661,7 +708,9 @@ public class SettingsView extends BorderPane {
         Label prevCap = new Label("Xem trước bong bóng tin nhắn:");
         prevCap.getStyleClass().add("caption");
 
-        chatPrefCard.getChildren().addAll(cpTitle, enterCb, copilotCb, soundCb, fontRow, prevCap, previewBubble);
+        chatPrefCard.getChildren().addAll(cpTitle, enterCb, copilotCb, soundCb,
+                desktopNotifRow, desktopOnlyUnfocusedCb, desktopNotifStatusLbl,
+                fontRow, prevCap, previewBubble);
         root.getChildren().add(chatPrefCard);
 
         // Attachments & Downloads card

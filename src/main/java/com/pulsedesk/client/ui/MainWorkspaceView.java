@@ -5,6 +5,7 @@ import com.pulsedesk.client.model.ConversationItem;
 import com.pulsedesk.client.model.RegisteredUserDto;
 import com.pulsedesk.client.model.SupportLockDto;
 import com.pulsedesk.client.model.UserSession;
+import com.pulsedesk.client.service.LinuxDesktopNotifier;
 import com.pulsedesk.client.service.LocalClientConfig;
 import com.pulsedesk.client.service.PulseApiClient;
 import com.pulsedesk.client.service.PulseTcpClient;
@@ -115,6 +116,7 @@ public class MainWorkspaceView extends StackPane {
 
     private final PulseTcpClient.TcpListener tcpListener;
     private final UdpMulticastClient multicastClient;
+    private final LinuxDesktopNotifier desktopNotifier = new LinuxDesktopNotifier();
     private final java.util.function.Consumer<UdpMulticastClient.MulticastAnnouncementItem> multicastListener =
             item -> Platform.runLater(() -> showMulticastBanner(item));
     private final HBox multicastBanner = new HBox(10);
@@ -207,6 +209,7 @@ public class MainWorkspaceView extends StackPane {
         initPopupScaleSection();
         themePopup.getContent().setAll(themePopupBox);
 
+        this.settingsView.setDesktopNotifier(desktopNotifier);
         this.tcpListener = createTcpListener();
         tcpClient.addListener(tcpListener);
         if (this.multicastClient != null) {
@@ -242,6 +245,7 @@ public class MainWorkspaceView extends StackPane {
         GlassThemeManager.removeListener(themeListener);
         GlassThemeManager.removeScaleListener(scaleListener);
         themePopup.hide();
+        desktopNotifier.shutdown();
         settingsView.dispose();
     }
 
@@ -310,6 +314,40 @@ public class MainWorkspaceView extends StackPane {
         chatPane.showConversation(null);
         applyFilter();
         refreshData();
+    }
+
+    private void maybePushLinuxNotification(ChatMessageItem msg, LocalClientConfig cfg) {
+        if (!cfg.getBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF, true)) return;
+        ConversationItem conv = allConversations.stream()
+                .filter(c -> c.id().equals(msg.conversationId()))
+                .findFirst()
+                .orElse(null);
+        if (conv != null && conv.spam()) return;
+
+        boolean onlyUnfocused = cfg.getBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF_ONLY_UNFOCUSED, true);
+        boolean viewingThisConv = ownerStage.isFocused()
+                && activeNav == NavSection.CHAT
+                && chatPane.getCurrentConversation() != null
+                && msg.conversationId().equals(chatPane.getCurrentConversation().id());
+        if (onlyUnfocused && viewingThisConv) return;
+
+        String sender = msg.senderName() != null && !msg.senderName().isBlank() ? msg.senderName() : "Tin nhắn mới";
+        String title = (conv != null && conv.isGroup())
+                ? conv.title() + " • " + sender
+                : sender;
+        String body = (msg.content() != null && !msg.content().isBlank())
+                ? msg.content()
+                : (msg.attachment() != null && msg.attachment().fileName() != null && !msg.attachment().fileName().isBlank()
+                ? "Đã gửi tệp: " + msg.attachment().fileName()
+                : "Bạn có tin nhắn mới trên PulseDesk.");
+        String convId = msg.conversationId();
+        desktopNotifier.notifyIncoming(convId, title, body, () -> Platform.runLater(() -> {
+            ownerStage.setIconified(false);
+            ownerStage.show();
+            ownerStage.toFront();
+            ownerStage.requestFocus();
+            openConversationFromSettings(convId);
+        }));
     }
 
     private void openConversationFromSettings(String convId) {
@@ -1438,6 +1476,9 @@ public class MainWorkspaceView extends StackPane {
                                 java.awt.Toolkit.getDefaultToolkit().beep();
                             } catch (Throwable ignored) {
                             }
+                        }
+                        if (!muted && !msg.isSystem()) {
+                            maybePushLinuxNotification(msg, cfg);
                         }
                     }
                     refreshData();
