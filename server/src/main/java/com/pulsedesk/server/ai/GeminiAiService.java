@@ -258,10 +258,10 @@ public class GeminiAiService {
 
             String systemInstruction = "Bạn là Trợ lý AI tích hợp trực tiếp trong khung chat PulseDesk. "
                     + "Bạn đọc được lịch sử tin nhắn gần nhất của đoạn chat hiện tại, Tài liệu Chính thức (Tầng 1) "
-                    + "và Trí nhớ AI Tổ chức (Tầng 2). Hãy thực hiện yêu cầu của người dùng bằng tiếng Việt rõ ràng, "
-                    + "ngắn gọn, thực dụng: tóm tắt, rút trích đầu việc cần làm, soạn tin nhắn sẵn sàng gửi vào chat, "
-                    + "viết lại lịch sự, dịch hoặc giải đáp chính sách dựa trên trí nhớ. Nếu soạn tin nhắn trả lời, "
-                    + "viết tự nhiên để người dùng bấm Chèn/Gửi ngay.";
+                    + "và Trí nhớ AI Tổ chức (Tầng 2). Hãy trả lời trực tiếp, đúng trọng tâm câu hỏi bằng tiếng Việt ngắn gọn, rõ ràng. "
+                    + "Khi người dùng hỏi về nội dung đã trao đổi trong đoạn chat (ví dụ: bao giờ, ngày nào, ai nói gì, đã chốt chưa), "
+                    + "hãy ưu tiên trích đúng câu trả lời thực tế từ lịch sử đoạn chat hiện tại; tuyệt đối KHÔNG lặp lại mẫu đầu việc gợi ý, "
+                    + "tin nhắn tự động cũ hoặc tài liệu không liên quan. Nếu soạn tin nhắn trả lời, viết tự nhiên để người dùng bấm Chèn/Gửi ngay.";
 
             List<Map<String, Object>> contents = new ArrayList<>();
             if (assistantHistory != null && !assistantHistory.isEmpty()) {
@@ -502,6 +502,132 @@ public class GeminiAiService {
         return sb.toString().trim();
     }
 
+    private static final java.util.Set<String> TRANSCRIPT_STOP_WORDS = java.util.Set.of(
+            "doan", "chat", "trong", "cuoc", "tro", "chuyen", "hoi", "thoai",
+            "da", "vua", "dang", "se", "la", "gi", "cua", "chung", "ta", "minh", "toi",
+            "em", "anh", "chi", "ban", "co", "khong", "duoc", "nhu", "the", "nao", "voi",
+            "ve", "nay", "kia", "thi", "cho", "xem", "giup", "noi", "bao", "gio", "khi",
+            "may", "ngay", "nhieu", "chua", "roi", "ai", "dau", "sao", "nha", "nhe", "a"
+    );
+
+    public static boolean isTranscriptQuestion(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String n = VietnameseSemanticScorer.normalizeVietnamese(text);
+        return n.contains("doan chat")
+                || n.contains("trong chat")
+                || n.contains("cuoc tro chuyen")
+                || n.contains("hoi thoai")
+                || n.contains("vua noi")
+                || n.contains("da noi")
+                || n.contains("noi gi")
+                || n.contains("ai noi")
+                || n.contains("ai bao")
+                || n.contains("ai gui")
+                || n.contains("bao gio")
+                || n.contains("khi nao")
+                || n.contains("ngay nao")
+                || n.contains("ngay bao nhieu")
+                || n.contains("may gio")
+                || n.contains("da chot")
+                || n.contains("chot chua")
+                || n.contains("da tra loi")
+                || n.contains("tra loi gi")
+                || n.contains("co nhac")
+                || n.contains("nhac den")
+                || n.contains("nhac toi");
+    }
+
+    private static String parseLineSender(String line) {
+        if (line == null) return "";
+        String trimmed = line.trim();
+        if (trimmed.startsWith("[")) {
+            int close = trimmed.indexOf("]:");
+            if (close > 1) return trimmed.substring(1, close).trim();
+        }
+        return "";
+    }
+
+    private static String parseLineBody(String line) {
+        if (line == null) return "";
+        return line.trim().replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+    }
+
+    private static java.util.Set<String> extractContentTokens(String text) {
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(text == null ? "" : text);
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String tok : norm.split("[^a-z0-9]+")) {
+            if (tok.length() >= 2 && !TRANSCRIPT_STOP_WORDS.contains(tok)) {
+                out.add(tok);
+            }
+        }
+        return out;
+    }
+
+    private String answerFromTranscript(String userInstruction, List<String> lines) {
+        List<String> cleanLines = lines.stream()
+                .filter(l -> l != null && !l.isBlank())
+                .filter(l -> !OrgKnowledgeInheritanceService.isAiBoilerplateText(parseLineBody(l)))
+                .toList();
+        if (cleanLines.isEmpty()) {
+            return "Đoạn chat hiện chưa có nội dung trao đổi phù hợp để trả lời câu hỏi này.";
+        }
+
+        java.util.Set<String> qTokens = extractContentTokens(userInstruction);
+        int bestIdx = -1;
+        int bestHits = 0;
+        for (int i = cleanLines.size() - 1; i >= 0; i--) {
+            String body = parseLineBody(cleanLines.get(i));
+            if (body.length() < 3) continue;
+            java.util.Set<String> lTokens = extractContentTokens(body);
+            int hits = 0;
+            for (String t : qTokens) {
+                if (lTokens.contains(t)) hits++;
+            }
+            if (hits > bestHits) {
+                bestHits = hits;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx < 0 || bestHits == 0) {
+            return "Mình chưa thấy đoạn chat nhắc trực tiếp tới nội dung \"" + userInstruction.trim() + "\".";
+        }
+
+        String matchedLine = cleanLines.get(bestIdx);
+        String matchedSender = parseLineSender(matchedLine);
+        String matchedBody = parseLineBody(matchedLine);
+        String matchedNorm = VietnameseSemanticScorer.normalizeVietnamese(matchedBody);
+        boolean matchedIsQuestion = matchedBody.contains("?")
+                || matchedNorm.contains("bao nhieu")
+                || matchedNorm.contains("bao gio")
+                || matchedNorm.contains("khi nao")
+                || matchedNorm.contains("ngay nao")
+                || matchedNorm.contains("may gio");
+
+        if (matchedIsQuestion) {
+            for (int j = bestIdx + 1; j < cleanLines.size(); j++) {
+                String nextLine = cleanLines.get(j);
+                String nextSender = parseLineSender(nextLine);
+                String nextBody = parseLineBody(nextLine);
+                if (nextBody.isBlank()) continue;
+                boolean differentSender = matchedSender.isBlank() || nextSender.isBlank()
+                        || !matchedSender.equalsIgnoreCase(nextSender);
+                if (differentSender) {
+                    String who = nextSender.isBlank() ? "Người trả lời" : nextSender;
+                    String asker = matchedSender.isBlank() ? "người hỏi" : matchedSender;
+                    return "Theo đoạn chat gần đây:\n"
+                            + "• " + who + " trả lời: \"" + nextBody + "\"\n"
+                            + "• (Trả lời cho câu hỏi của " + asker + ": \"" + matchedBody + "\")";
+                }
+            }
+        }
+
+        String speaker = matchedSender.isBlank() ? "Trong đoạn chat" : matchedSender;
+        return "Theo đoạn chat gần đây:\n• " + speaker + " nói: \"" + matchedBody + "\"";
+    }
+
     private String fallbackInChatAssistant(
             String userInstruction,
             String conversationTitle,
@@ -542,10 +668,22 @@ public class GeminiAiService {
             List<String> picked = new ArrayList<>();
             for (int i = lines.size() - 1; i >= 0 && picked.size() < 3; i--) {
                 String l = lines.get(i).trim();
+                if (OrgKnowledgeInheritanceService.isAiBoilerplateText(parseLineBody(l))) {
+                    continue;
+                }
                 String ln = VietnameseSemanticScorer.normalizeVietnamese(l);
                 if (l.contains("?") || ln.contains("can ") || ln.contains("nho ")
                         || ln.contains("gui ") || ln.contains("kiem tra") || ln.contains("xu ly")) {
                     picked.add(l);
+                }
+            }
+            if (picked.isEmpty()) {
+                for (int i = lines.size() - 1; i >= 0; i--) {
+                    String l = lines.get(i).trim();
+                    if (!OrgKnowledgeInheritanceService.isAiBoilerplateText(parseLineBody(l))) {
+                        picked.add(l);
+                        break;
+                    }
                 }
             }
             if (picked.isEmpty()) {
@@ -569,21 +707,34 @@ public class GeminiAiService {
                     + "\", em xin phép kiểm tra kỹ và phản hồi anh/chị ngay trong ít phút tới ạ.";
         }
 
-        boolean hasInherited = inheritedMemories != null && !inheritedMemories.isEmpty();
-        boolean hasOfficial = officialDocs != null && !officialDocs.isEmpty();
+        if (isTranscriptQuestion(userInstruction)) {
+            return answerFromTranscript(userInstruction, lines);
+        }
+
+        List<OrgKnowledgeInheritanceService.ScoredMemory> cleanInherited = inheritedMemories != null
+                ? inheritedMemories.stream()
+                .filter(m -> m != null && m.score() >= 0.45
+                        && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.memory().getVerifiedAnswer()))
+                .toList()
+                : List.of();
+        List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs = officialDocs != null
+                ? officialDocs.stream().filter(d -> d != null && d.score() >= 0.40).toList()
+                : List.of();
+        boolean hasInherited = !cleanInherited.isEmpty();
+        boolean hasOfficial = !relevantDocs.isEmpty();
         if (hasInherited || hasOfficial) {
             StringBuilder sb = new StringBuilder();
-            if (hasInherited && (!hasOfficial || inheritedMemories.get(0).score() >= officialDocs.get(0).score())) {
-                var top = inheritedMemories.get(0);
+            if (hasInherited && (!hasOfficial || cleanInherited.get(0).score() >= relevantDocs.get(0).score())) {
+                var top = cleanInherited.get(0);
                 sb.append(top.memory().getVerifiedAnswer().trim())
                         .append("\n\n(Nguồn: Trí nhớ AI - ")
                         .append(top.memory().getContributorName())
                         .append(", khớp ").append(Math.round(top.score() * 100)).append("%)");
                 if (hasOfficial) {
-                    sb.append("\n• Tài liệu liên quan: ").append(officialDocs.get(0).doc().getTitle());
+                    sb.append("\n• Tài liệu liên quan: ").append(relevantDocs.get(0).doc().getTitle());
                 }
             } else {
-                var top = officialDocs.get(0);
+                var top = relevantDocs.get(0);
                 sb.append(top.doc().getContent().trim())
                         .append("\n\n(Nguồn: Tài liệu chính thức - ")
                         .append(top.doc().getTitle())
@@ -592,10 +743,8 @@ public class GeminiAiService {
             return sb.toString().trim();
         }
 
-        if (!latestLine.isBlank()) {
-            String cleanLatest = latestLine.replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
-            String preview = cleanLatest.length() > 90 ? cleanLatest.substring(0, 87) + "..." : cleanLatest;
-            return "Dạ em đã nhận được tin nhắn về \"" + preview + "\" và đang kiểm tra thông tin để phản hồi anh/chị sớm nhất ạ.";
+        if (!lines.isEmpty()) {
+            return answerFromTranscript(userInstruction, lines);
         }
         return "Dạ em sẵn sàng hỗ trợ! Bạn có thể nhờ em tóm tắt đoạn chat, rút trích đầu việc hoặc soạn câu trả lời theo Trí nhớ AI.";
     }

@@ -405,12 +405,13 @@ public class SecureAiRagEngine {
         }
 
         String sanitizedInstruction = sanitizeInput(userInstruction);
+        boolean transcriptQuestion = GeminiAiService.isTranscriptQuestion(sanitizedInstruction);
         StringBuilder retrievalBuilder = new StringBuilder(sanitizedInstruction);
-        if (recentConversationLines != null && !recentConversationLines.isEmpty()) {
+        if (!transcriptQuestion && recentConversationLines != null && !recentConversationLines.isEmpty()) {
             int start = Math.max(0, recentConversationLines.size() - 2);
             for (int i = start; i < recentConversationLines.size(); i++) {
                 String line = recentConversationLines.get(i);
-                if (line != null && !line.isBlank()) {
+                if (line != null && !line.isBlank() && !OrgKnowledgeInheritanceService.isAiBoilerplateText(line)) {
                     retrievalBuilder.append("\n").append(line.trim());
                 }
             }
@@ -418,7 +419,7 @@ public class SecureAiRagEngine {
         String retrievalQuery = retrievalBuilder.toString().trim();
 
         List<Double> queryVector = List.of();
-        if (geminiAiService != null && geminiAiService.isConfigured() && !retrievalQuery.isBlank()) {
+        if (!transcriptQuestion && geminiAiService != null && geminiAiService.isConfigured() && !retrievalQuery.isBlank()) {
             try {
                 queryVector = geminiAiService.generateEmbeddingAsync(retrievalQuery).get(2500, TimeUnit.MILLISECONDS);
             } catch (Exception ex) {
@@ -427,13 +428,15 @@ public class SecureAiRagEngine {
         }
 
         boolean allowInternal = true;
-        List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories = orgKnowledgeService != null
+        List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories = (!transcriptQuestion && orgKnowledgeService != null)
                 ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3)
                 : List.of();
-        List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs = orgKnowledgeService != null
+        List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs = (!transcriptQuestion && orgKnowledgeService != null)
                 ? new ArrayList<>(orgKnowledgeService.searchOfficialDocsHybrid(retrievalQuery, queryVector, allowInternal, 3))
                 : new ArrayList<>();
-        mergeOfficialDocsFromDatabase(retrievalQuery, queryVector, allowInternal, officialDocs);
+        if (!transcriptQuestion) {
+            mergeOfficialDocsFromDatabase(retrievalQuery, queryVector, allowInternal, officialDocs);
+        }
 
         double topOfficial = officialDocs.isEmpty() ? 0.0 : officialDocs.get(0).score();
         double topInherited = inheritedMemories.isEmpty() ? 0.0 : inheritedMemories.get(0).score();
@@ -833,8 +836,12 @@ public class SecureAiRagEngine {
                 }
                 String combined = titleKey + "\n" + (doc.getContent() != null ? doc.getContent() : "");
                 double base = VietnameseSemanticScorer.hybridScore(sanitizedPrompt, queryVector, combined, doc.getEmbeddingVector());
+                // Không ép điểm tối thiểu 0.45 cho tài liệu không liên quan (tránh kéo tài liệu hoàn tiền vào câu hỏi lịch/dự án).
+                if (base < 0.25) {
+                    continue;
+                }
                 double adjusted = VietnameseSemanticScorer.applyTrustAndRecencyAdjustment(
-                        Math.max(base, 0.45), true, doc.getHelpfulCount(), 0, doc.getViewCount(), doc.getUpdatedAt()
+                        base, true, doc.getHelpfulCount(), 0, doc.getViewCount(), doc.getUpdatedAt()
                 );
                 targetList.add(new OrgKnowledgeInheritanceService.ScoredOfficialDoc(doc, adjusted));
                 if (!idKey.isEmpty()) existingKeys.add(idKey);

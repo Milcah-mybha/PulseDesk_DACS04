@@ -430,7 +430,8 @@ public class OrgKnowledgeInheritanceService {
                                 && m.getSenderType() != SenderType.SYSTEM
                                 && m.getSenderType() != SenderType.AI_ASSISTANT
                                 && m.getContent() != null
-                                && m.getContent().trim().length() >= 6)
+                                && m.getContent().trim().length() >= 6
+                                && !isAiBoilerplateText(m.getContent()))
                         .toList();
                 if (nonSystem.size() < 2) {
                     return Optional.empty();
@@ -526,6 +527,26 @@ public class OrgKnowledgeInheritanceService {
                 return Optional.empty();
             }
         }, distillationExecutor);
+    }
+
+    /**
+     * Nhận diện các mẫu câu phản hồi tự động do AI sinh ra để không tự học ngược vào Trí nhớ AI
+     * (tránh vòng lặp tự ô nhiễm khi người dùng bấm "Gửi vào chat" từ AI Box).
+     */
+    public static boolean isAiBoilerplateText(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String n = VietnameseSemanticScorer.normalizeVietnamese(text);
+        return n.startsWith("cac dau viec goi y tu doan chat")
+                || n.startsWith("tom tat cuoc hoi thoai")
+                || n.startsWith("da em cam on anh/chi da trao doi")
+                || n.startsWith("da em da nhan duoc tin nhan ve")
+                || n.startsWith("da em da tiep nhan thong tin")
+                || n.startsWith("theo doan chat gan day")
+                || n.contains("xac nhan lai ket qua xu ly voi nguoi trao doi de luu tri nho ai chuan")
+                || n.contains("(nguon: tri nho ai -")
+                || n.contains("(nguon: tai lieu chinh thuc -");
     }
 
     private static String normalizeSenderKey(MessageDocument msg) {
@@ -1182,6 +1203,9 @@ public class OrgKnowledgeInheritanceService {
         List<ScoredMemory> scored = new ArrayList<>();
         for (ConsultationMemoryDocument doc : loadAllMemories()) {
             if (!"APPROVED".equalsIgnoreCase(doc.getApprovalStatus())) {
+                continue;
+            }
+            if (isAiBoilerplateText(doc.getVerifiedAnswer())) {
                 continue;
             }
             String scope = normalizeScope(doc.getScope());

@@ -206,4 +206,47 @@ class ScopedKnowledgeAndHabitTest {
         // Separate user remains completely empty
         assertEquals(0, svc.getOrCreateDefaultProfile("bob@pulsedesk.vn").getMessageCount());
     }
+
+    @Test
+    void answersTranscriptQuestionDirectlyAndIgnoresPoisonedAiBoilerplate() throws Exception {
+        com.pulsedesk.server.ai.GeminiAiService ai = new com.pulsedesk.server.ai.GeminiAiService();
+        assertTrue(com.pulsedesk.server.ai.OrgKnowledgeInheritanceService.isAiBoilerplateText(
+                "Các đầu việc gợi ý từ đoạn chat:• Theo dõi / phản hồi: [vux]: Dự án kết thúc?• Xác nhận lại kết quả xử lý với người trao đổi để lưu Trí nhớ AI chuẩn."));
+        assertFalse(com.pulsedesk.server.ai.OrgKnowledgeInheritanceService.isAiBoilerplateText("mai nha"));
+
+        com.pulsedesk.server.model.ConsultationMemoryDocument poisoned = new com.pulsedesk.server.model.ConsultationMemoryDocument();
+        poisoned.setCanonicalQuestion("Hướng dẫn xử lý: Các đầu việc gợi ý từ đoạn chat");
+        poisoned.setVerifiedAnswer("Các đầu việc gợi ý từ đoạn chat:• Theo dõi / phản hồi: [vux]: Dự án của chúng ta sẽ kết thúc vào ngày bao nhiêu?");
+        poisoned.setContributorName("vux");
+        var poisonedScored = new com.pulsedesk.server.ai.OrgKnowledgeInheritanceService.ScoredMemory(poisoned, 0.84);
+
+        com.pulsedesk.server.model.KnowledgeBaseDocument refundDoc = new com.pulsedesk.server.model.KnowledgeBaseDocument(
+                "Quy trình đối soát hoàn tiền & xử lý lỗi thanh toán trùng",
+                "Hoàn tiền trong 3-5 ngày làm việc.",
+                "Thanh toán",
+                List.of("hoan-tien")
+        );
+        var refundScored = new com.pulsedesk.server.ai.OrgKnowledgeInheritanceService.ScoredOfficialDoc(refundDoc, 0.45);
+
+        List<String> transcript = List.of(
+                "[Trần Minh Quân]: cờ",
+                "[vux]: Dự án của chúng ta sẽ kết thúc vào ngày bao nhiêu?",
+                "[Trần Minh Quân]: mai nha",
+                "[vux]: Các đầu việc gợi ý từ đoạn chat:• Theo dõi / phản hồi: [vux]: Dự án của chúng ta sẽ kết thúc vào ngày bao nhiêu?• Xác nhận lại kết quả xử lý với người trao đổi để lưu Trí nhớ AI chuẩn."
+        );
+
+        String ans = ai.generateInChatAssistantResponseAsync(
+                "đoạn chat đã nói bao giờ kết thúc dự án",
+                "Trần Minh Quân",
+                transcript,
+                List.of(),
+                List.of(refundScored),
+                List.of(poisonedScored)
+        ).get();
+
+        assertTrue(ans.contains("mai nha"), "Phải trả lời đúng 'mai nha' từ đoạn chat, nhận được: " + ans);
+        assertTrue(ans.contains("Trần Minh Quân"), "Phải ghi rõ người trả lời: " + ans);
+        assertFalse(ans.contains("Các đầu việc gợi ý"), "Không được lặp lại mẫu AI tự ô nhiễm: " + ans);
+        assertFalse(ans.toLowerCase().contains("hoàn tiền"), "Không được kéo tài liệu hoàn tiền không liên quan: " + ans);
+    }
 }
