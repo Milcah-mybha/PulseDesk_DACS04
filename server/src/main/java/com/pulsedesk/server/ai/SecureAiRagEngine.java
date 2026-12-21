@@ -499,12 +499,20 @@ public class SecureAiRagEngine {
             }
         }
 
+        OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
+        String callerDisplayNameForScope = scopeCtx != null ? scopeCtx.callerDisplayName() : "";
+        String convTypeForScope = scopeCtx != null ? scopeCtx.conversationType() : "";
+        boolean effectivePublicScope = isPublicMention || (scopeCtx != null && scopeCtx.isPublicMention());
+
         boolean allowInternal = true;
         List<OrgKnowledgeInheritanceService.ScoredMemory> inheritedMemories = (!transcriptQuestion && !utilityCommand && orgKnowledgeService != null)
-                ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3).stream()
+                ? new ArrayList<>(orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3).stream()
                 .filter(sm -> sm.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD)
-                .toList()
-                : List.of();
+                .toList())
+                : new ArrayList<>();
+        if (!transcriptQuestion && !utilityCommand && !effectivePublicScope) {
+            inheritedMemories = mergePersonalCatalogMemories(inheritedMemories, scopeCtx, retrievalQuery, cleanTranscript);
+        }
         List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> officialDocs = (!transcriptQuestion && !utilityCommand && orgKnowledgeService != null)
                 ? new ArrayList<>(orgKnowledgeService.searchOfficialDocsHybrid(retrievalQuery, queryVector, allowInternal, 3).stream()
                 .filter(sd -> sd.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD)
@@ -549,16 +557,15 @@ public class SecureAiRagEngine {
         String effectiveCaller = "";
         boolean effectivePublic = isPublicMention;
         try {
-            OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
             activeConvId = scopeCtx != null ? scopeCtx.activeConversationId() : "";
             String habitHint = scopeCtx != null ? scopeCtx.habitHint() : "";
             effectiveCaller = (callerDisplayName != null && !callerDisplayName.isBlank())
                     ? callerDisplayName
-                    : (scopeCtx != null ? scopeCtx.callerDisplayName() : "");
+                    : callerDisplayNameForScope;
             String effectiveConvType = (conversationType != null && !conversationType.isBlank())
                     ? conversationType
-                    : (scopeCtx != null ? scopeCtx.conversationType() : "");
-            effectivePublic = isPublicMention || (scopeCtx != null && scopeCtx.isPublicMention());
+                    : convTypeForScope;
+            effectivePublic = effectivePublicScope;
             answer = geminiAiService.generateInChatAssistantResponseAsync(
                     sanitizedInstruction,
                     conversationTitle,
@@ -624,6 +631,96 @@ public class SecureAiRagEngine {
                 queryLogId,
                 inheritedMemories.size()
         );
+    }
+
+    public static boolean isProductOrShoppingInquiry(String query, List<String> recentLines) {
+        StringBuilder combined = new StringBuilder(query != null ? query : "");
+        if (recentLines != null && !recentLines.isEmpty()) {
+            int start = Math.max(0, recentLines.size() - 4);
+            for (int i = start; i < recentLines.size(); i++) {
+                String line = recentLines.get(i);
+                if (line != null && !line.isBlank()) {
+                    combined.append(" ").append(line.replaceFirst("^\\[[^\\]]+]:\\s*", ""));
+                }
+            }
+        }
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(combined.toString());
+        if (norm.isBlank()) {
+            return false;
+        }
+        if (GeminiAiService.isAvailabilityInquiry(norm) || GeminiAiService.isPriceInquiry(norm)) {
+            return true;
+        }
+        if (!GeminiAiService.extractProductSubjectFromContext(query, recentLines).isBlank()) {
+            return true;
+        }
+        return norm.contains("san pham")
+                || norm.contains("dien thoai")
+                || norm.contains("may nao")
+                || norm.contains("may gi")
+                || norm.contains("dong may")
+                || norm.contains("mau nao")
+                || norm.contains("loai nao")
+                || norm.contains("ban gi")
+                || norm.contains("ban nhung")
+                || norm.contains("co gi")
+                || norm.contains("co ban")
+                || norm.contains("co san")
+                || norm.contains("con hang")
+                || norm.contains("con may")
+                || norm.contains("het hang")
+                || norm.contains("tu van")
+                || norm.contains("goi y")
+                || norm.contains("gioi thieu")
+                || norm.contains("de xuat")
+                || norm.contains("bao gia")
+                || norm.contains("gia bao nhieu")
+                || norm.contains("gia sao")
+                || norm.contains("mua ")
+                || norm.contains("nen chon")
+                || norm.contains("tam gia")
+                || norm.contains("ngan sach")
+                || norm.contains("so sanh");
+    }
+
+    private List<OrgKnowledgeInheritanceService.ScoredMemory> mergePersonalCatalogMemories(
+            List<OrgKnowledgeInheritanceService.ScoredMemory> base,
+            OrgKnowledgeInheritanceService.RetrievalContext scopeCtx,
+            String query,
+            List<String> recentLines
+    ) {
+        if (orgKnowledgeService == null || scopeCtx == null
+                || scopeCtx.callerKeys() == null || scopeCtx.callerKeys().isEmpty()) {
+            return base != null ? base : List.of();
+        }
+        List<com.pulsedesk.server.model.ConsultationMemoryDocument> catalogs =
+                orgKnowledgeService.listPersonalCatalogMemories(scopeCtx.callerKeys(), 5);
+        if (catalogs.isEmpty()) {
+            return base != null ? base : List.of();
+        }
+        boolean shopping = isProductOrShoppingInquiry(query, recentLines);
+        double catalogScore = shopping ? 0.86 : 0.56;
+
+        Map<String, OrgKnowledgeInheritanceService.ScoredMemory> merged = new java.util.LinkedHashMap<>();
+        if (base != null) {
+            for (var sm : base) {
+                if (sm != null && sm.memory() != null && sm.memory().getId() != null) {
+                    merged.put(sm.memory().getId(), sm);
+                }
+            }
+        }
+        for (var cat : catalogs) {
+            if (cat.getId() == null) continue;
+            var existing = merged.get(cat.getId());
+            double effectiveScore = existing != null ? Math.max(existing.score(), catalogScore) : catalogScore;
+            if (existing == null || effectiveScore > existing.score()) {
+                merged.put(cat.getId(), new OrgKnowledgeInheritanceService.ScoredMemory(cat, effectiveScore));
+            }
+        }
+        return merged.values().stream()
+                .sorted((a, b) -> Double.compare(b.score(), a.score()))
+                .limit(6)
+                .toList();
     }
 
     /**
@@ -768,14 +865,18 @@ public class SecureAiRagEngine {
             }
         }
 
+        OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
         boolean allowInternal = true;
         boolean callerIsAsker = GeminiAiService.inferCallerIsAsker(
                 conversationType, memberRole, cleanRecentLines, lastSpeakerIsMe, safeLatest);
         List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories = (!callerIsAsker && orgKnowledgeService != null && !retrievalQuery.isBlank())
-                ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3).stream()
+                ? new ArrayList<>(orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3).stream()
                 .filter(sm -> sm.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD)
-                .toList()
-                : List.of();
+                .toList())
+                : new ArrayList<>();
+        if (!callerIsAsker && orgKnowledgeService != null) {
+            relevantMemories = mergePersonalCatalogMemories(relevantMemories, scopeCtx, safeLatest, cleanRecentLines);
+        }
 
         List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs = new ArrayList<>();
         if (!callerIsAsker && orgKnowledgeService != null && !retrievalQuery.isBlank()) {
@@ -790,7 +891,6 @@ public class SecureAiRagEngine {
         }
 
         UserHabitProfile habits = analyzeUserHabits(ownRecentMessages, memberRole, conversationType);
-        OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();
         String globalHabit = scopeCtx != null ? scopeCtx.habitHint() : "";
         String mergedHabitSummary = (!globalHabit.isBlank() && habits.summary() != null && !habits.summary().isBlank())
                 ? (habits.summary() + " | " + globalHabit)

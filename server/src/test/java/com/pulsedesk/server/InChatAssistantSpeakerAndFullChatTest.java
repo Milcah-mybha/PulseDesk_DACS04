@@ -362,4 +362,93 @@ class InChatAssistantSpeakerAndFullChatTest {
             assertEquals("gemini-3.1-flash-lite", GeminiAiService.resolveEffectiveModelName("gemini-3.1-flash-lite"));
         }
     }
+
+    @Test
+    void recommendsFromSavedPersonalProductCatalogAcrossGeneralInAndOutOfStockQueries() throws Exception {
+        OrgKnowledgeInheritanceService org = buildKnowledgeService(tempDir.resolve("catalog_suggest.db"));
+        GeminiAiService ai = new GeminiAiService();
+        SecureAiRagEngine rag = new SecureAiRagEngine(
+                mock(DatabaseService.class), new RsaKeyManager(), ai, org
+        );
+
+        org.saveOrEvolvePersonalMemory(
+                "lan_cskh_pulsedesk_vn",
+                "lan.cskh@pulsedesk.vn",
+                "Nguyễn Thị Lan",
+                "USER",
+                "Danh sách sản phẩm đang bán",
+                "Danh sách sản phẩm hiện có: Mate 80, Mate 90, Mate 100.",
+                "Danh mục sản phẩm"
+        );
+
+        try (var ignored = OrgKnowledgeInheritanceService.openRetrievalScope(
+                Set.of("lan_cskh_pulsedesk_vn"), "dm_catalog", "Thói quen giao tiếp cá nhân (xưng hô quen thuộc: Dạ / Anh-Chị).", "Nguyễn Thị Lan", "DM", false)) {
+
+            // 1. Khách hỏi chung bán điện thoại gì -> gợi ý từ danh sách Mate 80, Mate 90, Mate 100
+            List<String> generalChat = List.of(
+                    "[Trần Minh Quân | 22/12/2026 05:30 | #m1]: bên b bán những điện thoại nào vậy?"
+            );
+            var copilotGeneral = rag.generateContextualSuggestions(
+                    "dm_catalog", "Trần Minh Quân", "DM", "USER", "Nguyễn Thị Lan", "",
+                    "lan.cskh@pulsedesk.vn", generalChat, List.of(), false, "Trần Minh Quân",
+                    "bên b bán những điện thoại nào vậy?"
+            );
+            assertFalse(copilotGeneral.suggestions().isEmpty());
+            String primaryGeneral = copilotGeneral.primarySuggestion();
+            assertTrue(primaryGeneral.contains("Mate 80") && primaryGeneral.contains("Mate 90") && primaryGeneral.contains("Mate 100"),
+                    "Phải gợi ý đủ 3 máy trong danh mục hiện có: " + primaryGeneral);
+
+            var chatAssistGeneral = rag.processInChatAssistantQuery(
+                    "Gợi ý 1 câu trả lời ngắn gọn, đúng trọng tâm cho đoạn chat này.",
+                    "Trần Minh Quân", generalChat, "STAFF", "lan.cskh@pulsedesk.vn", List.of()
+            );
+            assertTrue(chatAssistGeneral.answer().contains("Mate 80") && chatAssistGeneral.answer().contains("Mate 90")
+                            && chatAssistGeneral.answer().contains("Mate 100"),
+                    "Nút Gợi ý trả lời trong Chatbox AI cũng phải lấy đúng danh mục hiện có: " + chatAssistGeneral.answer());
+
+            // 2. Khách hỏi mẫu CÓ trong danh sách -> xác nhận còn + đề xuất so sánh mẫu khác trong danh sách
+            List<String> inCatalogChat = List.of(
+                    "[Trần Minh Quân | 22/12/2026 05:32 | #m2]: bên b có mate 90 kh"
+            );
+            var copilotIn = rag.generateContextualSuggestions(
+                    "dm_catalog", "Trần Minh Quân", "DM", "USER", "Nguyễn Thị Lan", "",
+                    "lan.cskh@pulsedesk.vn", inCatalogChat, List.of(), false, "Trần Minh Quân",
+                    "bên b có mate 90 kh"
+            );
+            String joinedIn = copilotIn.suggestions().stream().map(GeminiAiService.ContextualSuggestionOption::text).reduce("", (a, b) -> a + " | " + b);
+            assertTrue(joinedIn.contains("Mate 90") && (joinedIn.contains("Mate 80") || joinedIn.contains("Mate 100")),
+                    "Hỏi sản phẩm có trong kho phải xác nhận sẵn hàng và có gợi ý so sánh: " + joinedIn);
+
+            // 3. Khách hỏi mẫu NGOÀI danh sách -> báo chưa kinh doanh mẫu đó và gợi ý Mate 80, Mate 90, Mate 100
+            List<String> outCatalogChat = List.of(
+                    "[Trần Minh Quân | 22/12/2026 05:34 | #m3]: bên b có iPhone 16 Pro không?"
+            );
+            var copilotOut = rag.generateContextualSuggestions(
+                    "dm_catalog", "Trần Minh Quân", "DM", "USER", "Nguyễn Thị Lan", "",
+                    "lan.cskh@pulsedesk.vn", outCatalogChat, List.of(), false, "Trần Minh Quân",
+                    "bên b có iPhone 16 Pro không?"
+            );
+            String primaryOut = copilotOut.primarySuggestion();
+            assertTrue(primaryOut.contains("iPhone 16 Pro")
+                            && primaryOut.contains("Mate 80")
+                            && primaryOut.contains("Mate 90")
+                            && primaryOut.contains("Mate 100"),
+                    "Hỏi mẫu ngoài danh sách phải báo khéo chưa có và gợi ý danh sách hiện có: " + primaryOut);
+        }
+
+        // 4. Cô lập: người dùng khác không bị rò rỉ danh mục cá nhân của Lan
+        try (var ignoredOther = OrgKnowledgeInheritanceService.openRetrievalScope(
+                Set.of("other_user_vn"), "dm_other", "", "Người Khác", "DM", false)) {
+            List<String> otherChat = List.of(
+                    "[Khách B | 22/12/2026 05:36 | #m4]: bên b bán những điện thoại nào vậy?"
+            );
+            var otherSuggest = rag.generateContextualSuggestions(
+                    "dm_other", "Khách B", "DM", "USER", "Người Khác", "",
+                    "other@pulsedesk.vn", otherChat, List.of(), false, "Khách B",
+                    "bên b bán những điện thoại nào vậy?"
+            );
+            assertFalse(otherSuggest.primarySuggestion().contains("Mate 80"),
+                    "Không được rò rỉ danh mục riêng của user này sang user khác: " + otherSuggest.primarySuggestion());
+        }
+    }
 }

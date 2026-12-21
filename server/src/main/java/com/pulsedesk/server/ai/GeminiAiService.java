@@ -68,6 +68,7 @@ public class GeminiAiService {
 
     public record DistilledQa(String question, String answer, String category, List<String> tags) {}
     public record ContextualSuggestionOption(String text, String sourceLabel, double confidence) {}
+    public record ExtractedMemoryDraft(String category, String question, String answer) {}
 
     public static String resolveEffectiveModelName(String configuredModel) {
         if (configuredModel == null || configuredModel.isBlank()) {
@@ -388,16 +389,39 @@ public class GeminiAiService {
                 }
             }
 
+            boolean hasPersonalCatalog = false;
             if (inheritedMemories != null && !inheritedMemories.isEmpty()) {
-                context.append("=== TẦNG 2: TRÍ NHỚ AI LIÊN QUAN ===\n");
-                for (int i = 0; i < inheritedMemories.size(); i++) {
-                    var item = inheritedMemories.get(i);
-                    var mem = item.memory();
-                    context.append("[MEM-").append(i + 1).append("] (Khớp ")
-                            .append(Math.round(item.score() * 100)).append("% | Nguồn: ")
-                            .append(mem.getContributorName()).append(")\n")
-                            .append("Hỏi: ").append(mem.getCanonicalQuestion()).append("\n")
-                            .append("Đáp: ").append(mem.getVerifiedAnswer()).append("\n\n");
+                List<OrgKnowledgeInheritanceService.ScoredMemory> catalogMemories = new ArrayList<>();
+                List<OrgKnowledgeInheritanceService.ScoredMemory> otherMemories = new ArrayList<>();
+                for (var item : inheritedMemories) {
+                    if (item != null && OrgKnowledgeInheritanceService.isProductCatalogMemory(item.memory())) {
+                        catalogMemories.add(item);
+                    } else if (item != null) {
+                        otherMemories.add(item);
+                    }
+                }
+                if (!catalogMemories.isEmpty()) {
+                    hasPersonalCatalog = true;
+                    context.append("=== TẦNG 2A: DANH MỤC SẢN PHẨM / KHO HÀNG HIỆN CÓ CỦA BẠN ===\n");
+                    for (int i = 0; i < catalogMemories.size(); i++) {
+                        var mem = catalogMemories.get(i).memory();
+                        context.append("[SP-").append(i + 1).append("] ")
+                                .append(mem.getCanonicalQuestion()).append(": ")
+                                .append(mem.getVerifiedAnswer()).append("\n");
+                    }
+                    context.append("\n");
+                }
+                if (!otherMemories.isEmpty()) {
+                    context.append("=== TẦNG 2: TRÍ NHỚ AI LIÊN QUAN ===\n");
+                    for (int i = 0; i < otherMemories.size(); i++) {
+                        var item = otherMemories.get(i);
+                        var mem = item.memory();
+                        context.append("[MEM-").append(i + 1).append("] (Khớp ")
+                                .append(Math.round(item.score() * 100)).append("% | Nguồn: ")
+                                .append(mem.getContributorName()).append(")\n")
+                                .append("Hỏi: ").append(mem.getCanonicalQuestion()).append("\n")
+                                .append("Đáp: ").append(mem.getVerifiedAnswer()).append("\n\n");
+                    }
                 }
             }
 
@@ -409,6 +433,10 @@ public class GeminiAiService {
                     ? "Giữ giọng lịch sự, tinh tế, thân thiện vừa phải. "
                     : "Hãy trò chuyện tự nhiên, duyên dáng, nhanh trí và có thể đùa nhẹ vui vẻ kiểu TikTok Tako (tùy tình huống, không sến hay thô); nếu user hỏi đùa hoặc tâm sự thì đáp hóm hỉnh, gần gũi. ";
 
+            String catalogRule = hasPersonalCatalog
+                    ? " ƯU TIÊN DANH MỤC SẢN PHẨM CỦA BẠN: Khi khách hỏi bên mình bán gì, có máy nào, nhờ tư vấn/gợi ý sản phẩm hoặc hỏi mẫu ngoài danh sách, BẮT BUỘC ưu tiên giới thiệu/gợi ý các sản phẩm cụ thể có trong DANH MỤC SẢN PHẨM HIỆN CÓ CỦA BẠN (nếu mẫu khách hỏi chưa có thì báo khéo chưa có và gợi ý các mẫu đang có)."
+                    : "";
+
             String draftDirective = isDraftReplyRequest(userInstruction) ? extractDraftDirective(userInstruction) : "";
             String draftDirectiveRule = !draftDirective.isBlank()
                     ? " ĐẶC BIỆT: Người dùng đang yêu cầu SOẠN NỘI DUNG CỤ THỂ (\"" + draftDirective
@@ -419,6 +447,7 @@ public class GeminiAiService {
             String systemInstruction = "Bạn là Trợ lý AI thông minh (chạy trên Google Gemini) tích hợp trong khung chat PulseDesk. "
                     + subjectRule
                     + toneRule
+                    + catalogRule
                     + "Trả lời tự nhiên, đi thẳng trọng tâm; với câu hỏi nhanh thì súc tích 1-3 câu, còn khi người dùng hỏi thông tin sản phẩm, so sánh hoặc nhờ soạn thông số/chi tiết thì trình bày đủ ý, rõ ràng theo gạch đầu dòng. "
                     + "Khi tìm kiếm tin nhắn theo chủ đề, hãy trích đúng nguyên văn câu phù hợp nhất trong ngoặc kép \"...\" kèm tên người gửi và giờ nhắn thay vì ghép nhầm sang tin khác chứa từ 'tin nhắn'. "
                     + "SUY LUẬN THỜI GIAN CHÍNH XÁC: dựa vào mốc thời gian hiện tại và timestamp [Tên | dd/MM/yyyy HH:mm] trên từng tin nhắn để quy đổi các từ như 'hôm nay', 'mai', 'mốt', 'tuần sau', 'thứ mấy' ra đúng ngày lịch thực tế (ví dụ ai đó nhắn 'mai nha' vào 22/12/2026 thì 'mai' là Thứ Tư, 23/12/2026). "
@@ -3467,6 +3496,12 @@ public class GeminiAiService {
                 String q = sm.memory().getCanonicalQuestion() != null ? sm.memory().getCanonicalQuestion() : "";
                 String a = sm.memory().getVerifiedAnswer() != null ? sm.memory().getVerifiedAnswer().trim() : "";
                 if (a.isBlank() || OrgKnowledgeInheritanceService.isAiBoilerplateText(a)) continue;
+                if ((wantsSpecs || wantsPrice)
+                        && OrgKnowledgeInheritanceService.isProductCatalogMemory(sm.memory())
+                        && !containsRealSpecOrPriceFact(a)
+                        && extractProductItemsFromCatalogText(a).size() >= 2) {
+                    continue;
+                }
                 if (!subject.isBlank() && !matchesProductSubjectTokens(subject, q + " " + a)) continue;
                 return styleKnowledgeAnswerForChat(a, style.selfP(), style.tail(), style.politeAnhChi(), style.isGroup());
             }
@@ -3867,16 +3902,35 @@ public class GeminiAiService {
 
             boolean hasMem = relevantMemories != null && !relevantMemories.isEmpty();
             boolean hasDocs = relevantDocs != null && !relevantDocs.isEmpty();
-            if (hasMem || hasDocs) {
-                prompt.append("=== TRI THỨC LIÊN QUAN ĐÃ XÁC THỰC ===\n");
-                if (hasMem) {
-                    for (int i = 0; i < relevantMemories.size(); i++) {
-                        var sm = relevantMemories.get(i);
-                        prompt.append("[MEM-").append(i + 1).append("] (khớp ")
-                                .append(Math.round(sm.score() * 100)).append("% | ")
-                                .append(sm.memory().getContributorName()).append("): ")
-                                .append(sm.memory().getVerifiedAnswer()).append("\n");
+            List<OrgKnowledgeInheritanceService.ScoredMemory> catalogMemories = new ArrayList<>();
+            List<OrgKnowledgeInheritanceService.ScoredMemory> nonCatalogMemories = new ArrayList<>();
+            if (hasMem) {
+                for (var sm : relevantMemories) {
+                    if (sm != null && OrgKnowledgeInheritanceService.isProductCatalogMemory(sm.memory())) {
+                        catalogMemories.add(sm);
+                    } else if (sm != null) {
+                        nonCatalogMemories.add(sm);
                     }
+                }
+            }
+            if (!catalogMemories.isEmpty()) {
+                prompt.append("=== DANH SÁCH SẢN PHẨM / KHO HÀNG HIỆN CÓ CỦA BẠN ===\n");
+                for (int i = 0; i < catalogMemories.size(); i++) {
+                    var mem = catalogMemories.get(i).memory();
+                    prompt.append("[SP-").append(i + 1).append("] ")
+                            .append(mem.getCanonicalQuestion()).append(": ")
+                            .append(mem.getVerifiedAnswer()).append("\n");
+                }
+                prompt.append("\n");
+            }
+            if (!nonCatalogMemories.isEmpty() || hasDocs) {
+                prompt.append("=== TRI THỨC LIÊN QUAN ĐÃ XÁC THỰC ===\n");
+                for (int i = 0; i < nonCatalogMemories.size(); i++) {
+                    var sm = nonCatalogMemories.get(i);
+                    prompt.append("[MEM-").append(i + 1).append("] (khớp ")
+                            .append(Math.round(sm.score() * 100)).append("% | ")
+                            .append(sm.memory().getContributorName()).append("): ")
+                            .append(sm.memory().getVerifiedAnswer()).append("\n");
                 }
                 if (hasDocs) {
                     for (int i = 0; i < relevantDocs.size(); i++) {
@@ -3888,8 +3942,15 @@ public class GeminiAiService {
                     }
                 }
                 prompt.append("\n");
-            } else {
+            } else if (catalogMemories.isEmpty()) {
                 prompt.append("=== TRI THỨC LIÊN QUAN ===\nKhông có tài liệu/chính sách nào khớp trực tiếp với chủ đề này. TUYỆT ĐỐI không tự bịa nguồn tài liệu hoặc trích dẫn quy trình hoàn tiền/bảo hành không liên quan.\n\n");
+            }
+
+            if (!catalogMemories.isEmpty() && !callerIsAsker) {
+                prompt.append("QUY TẮC GỢI Ý TỪ DANH SÁCH SẢN PHẨM HIỆN CÓ:\n")
+                        .append("- Nếu khách hỏi chung đang bán sản phẩm/máy nào hoặc nhờ tư vấn lựa chọn -> BẮT BUỘC gợi ý cụ thể các sản phẩm đang có trong danh sách của bạn.\n")
+                        .append("- Nếu khách hỏi sản phẩm CÓ trong danh sách -> xác nhận sẵn hàng và mời tư vấn/so sánh cấu hình hoặc báo giá.\n")
+                        .append("- Nếu khách hỏi sản phẩm KHÔNG có trong danh sách -> lịch sự báo chưa có mẫu đó và chủ động gợi ý các sản phẩm hiện có trong danh sách thay thế.\n\n");
             }
 
             prompt.append("Hãy tạo 3 phương án tin nhắn trả lời ngắn gọn, tự nhiên theo đúng phong cách xưng hô cá nhân để người dùng bấm gửi ngay cho khách/người đối thoại. ")
@@ -4078,6 +4139,34 @@ public class GeminiAiService {
                 a.score() - (a.internal() ? 0.08 : 0.0)
         ));
 
+        String roleSrc = "Theo vai trò & thói quen";
+        String flowSrc = "Theo diễn biến đoạn chat";
+        String targetRef = (politeAnhChi && !isGroup) ? "anh/chị" : (isGroup ? "mọi người" : "bạn");
+        String daPrefix = (politeAnhChi && !isGroup) ? "Dạ " : "";
+        String productSubject = extractProductSubjectFromContext(latestClean, recentConversationLines);
+        String subjectOrDefault = productSubject.isBlank() ? "mẫu này" : productSubject;
+        java.util.Set<String> latestConcepts = VietnameseSemanticScorer.extractConceptTags(normLatest);
+        boolean isQuestion = isVietnameseQuestion(latestClean, normLatest);
+        boolean isAvailability = latestConcepts.contains("c_stock")
+                || normLatest.contains("con hang")
+                || normLatest.contains("co ban ")
+                || normLatest.contains("co san ")
+                || (!productSubject.isBlank() && isAvailabilityInquiry(normLatest));
+        boolean isPrice = isPriceInquiry(normLatest) || latestConcepts.contains("c_pricing") || latestConcepts.contains("c_discount_policy");
+        boolean isLeadIn = isLeadInQuestion(normLatest);
+        String conceptFollowUp = buildConceptFollowUpSuggestion(normLatest, pronoun, tail, politeAnhChi, isGroup);
+
+        if (!callerIsAsker && !lastSpeakerIsMe) {
+            List<ContextualSuggestionOption> catalogSuggested = tryBuildCatalogSuggestions(
+                    relevantMemories, latestClean, normLatest, recentConversationLines, productSubject,
+                    isAvailability, isPrice, latestConcepts,
+                    pronoun, capPronoun, tail, politeAnhChi, isGroup, otherRef, daPrefix, targetRef
+            );
+            if (!catalogSuggested.isEmpty()) {
+                return catalogSuggested.size() > 3 ? catalogSuggested.subList(0, 3) : catalogSuggested;
+            }
+        }
+
         if (!callerIsAsker && !candidates.isEmpty()) {
             KnowledgeSuggestCandidate first = candidates.get(0);
             String styledFirst = styleKnowledgeAnswerForChat(first.rawText(), pronoun, tail, politeAnhChi, isGroup);
@@ -4095,7 +4184,6 @@ public class GeminiAiService {
                 }
             }
             if (out.size() < 2) {
-                String conceptFollowUp = buildConceptFollowUpSuggestion(normLatest, pronoun, tail, politeAnhChi, isGroup);
                 if (!conceptFollowUp.isBlank()) {
                     addDistinct(out, conceptFollowUp, "Gợi ý chốt tư vấn • Thói quen của bạn");
                 }
@@ -4108,23 +4196,6 @@ public class GeminiAiService {
                 return out.size() > 3 ? out.subList(0, 3) : out;
             }
         }
-
-        String roleSrc = "Theo vai trò & thói quen";
-        String flowSrc = "Theo diễn biến đoạn chat";
-        String targetRef = (politeAnhChi && !isGroup) ? "anh/chị" : (isGroup ? "mọi người" : "bạn");
-        String daPrefix = (politeAnhChi && !isGroup) ? "Dạ " : "";
-        String productSubject = extractProductSubjectFromContext(latestClean, recentConversationLines);
-        String subjectOrDefault = productSubject.isBlank() ? "mẫu này" : productSubject;
-        java.util.Set<String> latestConcepts = VietnameseSemanticScorer.extractConceptTags(normLatest);
-        boolean isQuestion = isVietnameseQuestion(latestClean, normLatest);
-        boolean isAvailability = latestConcepts.contains("c_stock")
-                || normLatest.contains("con hang")
-                || normLatest.contains("co ban ")
-                || normLatest.contains("co san ")
-                || (!productSubject.isBlank() && isAvailabilityInquiry(normLatest));
-        boolean isPrice = isPriceInquiry(normLatest) || latestConcepts.contains("c_pricing") || latestConcepts.contains("c_discount_policy");
-        boolean isLeadIn = isLeadInQuestion(normLatest);
-        String conceptFollowUp = buildConceptFollowUpSuggestion(normLatest, pronoun, tail, politeAnhChi, isGroup);
 
         if (callerIsAsker && !lastSpeakerIsMe) {
             buildAskerSideSuggestions(out, normLatest, latestClean, subjectOrDefault, productSubject, pronoun, isSupport, roleSrc, flowSrc);
@@ -4417,7 +4488,7 @@ public class GeminiAiService {
                 ? """
                 4. ĐỌC TIN NHẮN ĐOẠN CHAT: Người dùng đã gắn kèm lịch sử đoạn chat bên dưới. Trong đó [BẠN - ...] là tin nhắn của chính %s, còn [<Tên khác>] là của người đối thoại/khách.
                 5. Khi người dùng hỏi về nội dung chat (VD: khách hỏi gì, tôi đã nói gì, tóm tắt), hãy đọc kỹ toàn bộ lịch sử và trả lời chính xác theo đúng chủ thể.
-                6. Khi người dùng nhờ soạn hoặc gợi ý câu trả lời cho đoạn chat này, hãy soạn trực tiếp tin nhắn hoàn chỉnh bằng đúng xưng hô/văn phong của %s (lấy dữ liệu thật từ trí nhớ riêng hoặc kiến thức Gemini nếu cần, KHÔNG bọc lời mở đầu thừa).
+                6. Khi người dùng nhờ soạn hoặc gợi ý câu trả lời cho đoạn chat này, hãy soạn trực tiếp tin nhắn hoàn chỉnh bằng đúng xưng hô/văn phong của %s (ƯU TIÊN gợi ý đúng các sản phẩm hiện có trong TRÍ NHỚ RIÊNG ĐÃ DẠY nếu khách hỏi mua/tư vấn, hoặc dùng kiến thức Gemini nếu cần, KHÔNG bọc lời mở đầu thừa).
                 """.formatted(safeName, safeName)
                 : "4. Nếu người dùng muốn bạn đọc tin nhắn trong một cuộc trò chuyện mà chưa chọn đoạn chat, hãy nhắc nhẹ họ chọn đoạn chat ở thanh 'Đọc đoạn chat' hoặc nêu rõ tên người/nhóm trong câu hỏi.\n";
 
@@ -4425,15 +4496,21 @@ public class GeminiAiService {
                 Bạn là Trợ lý AI Google Gemini riêng của %s trong PulseDesk.
                 NGUYÊN TẮC HOẠT ĐỘNG:
                 1. Bạn hoạt động như một trợ lý Gemini đầy đủ: trả lời tự nhiên, thông minh, chính xác mọi câu hỏi (sản phẩm, công nghệ, kiến thức chung, soạn thảo nội dung, gợi ý câu trả lời...) bằng tiếng Việt, KHÔNG từ chối bằng câu "chưa được dạy" khi người dùng hỏi kiến thức mở.
-                2. NẾU trong phần TRÍ NHỚ RIÊNG ĐÃ DẠY có thông tin cá nhân, quy tắc hoặc giá bán/chính sách riêng do %s tự lưu thì ƯU TIÊN tuân thủ theo dữ liệu đó.
+                2. NẾU trong phần TRÍ NHỚ RIÊNG ĐÃ DẠY có thông tin cá nhân, danh sách sản phẩm, giá bán, quy tắc hoặc chính sách riêng do %s tự lưu thì ƯU TIÊN tuyệt đối theo dữ liệu đó (đặc biệt khi gợi ý sản phẩm cho khách).
                 3. Luôn giữ giọng điệu tự nhiên, gọn gàng và phù hợp xưng hô trong THÓI QUEN GIAO TIẾP; KHÔNG tự bịa quy trình hóa đơn VAT hay CSKH nội bộ nếu không liên quan.
                 %s
+                7. TỰ ĐỘNG LƯU VÀO TRÍ NHỚ RIÊNG KHI CẦN THIẾT:
+                   - Mỗi khi %s cung cấp thông tin cá nhân/kinh doanh để bạn ghi nhớ (nhất là danh sách sản phẩm đang bán, thêm sản phẩm mới, giá bán, thông số, chính sách, vai trò bản thân) HOẶC yêu cầu bạn lưu/nhớ lại nội dung vừa trao đổi (kể cả gõ sai chính tả như "luư vào trí nhớ đi", "lưu đi", "nhớ lại đi"), HÃY LUÔN kèm 1 dòng chỉ thị ẩn ở CUỐI CÙNG phản hồi theo đúng định dạng:
+                     [[SAVE_MEMORY | category=<Danh mục sản phẩm hoặc Hồ sơ cá nhân hoặc Kiến thức đã dạy> | question=<Chủ đề ngắn gọn> | answer=<Nội dung đầy đủ, chính xác cần lưu>]]
+                   - Với danh sách các sản phẩm %s đang bán: LUÔN dùng category=Danh mục sản phẩm và question=Danh sách sản phẩm đang bán, đồng thời gộp cả sản phẩm cũ trong TRÍ NHỚ RIÊNG ĐÃ DẠY lẫn sản phẩm mới (ví dụ answer=Mate 80, Mate 90, Mate 100).
+                   - Với thông tin/giá riêng của một mẫu cụ thể: dùng category=Danh mục sản phẩm và question ngắn gọn chỉ rõ tên mẫu (ví dụ: Mate 90 — giá & thông tin).
+                   - CẤM nói "em đã lưu vào trí nhớ/bộ nhớ" nếu không xuất thẻ [[SAVE_MEMORY | ...]] ở cuối. Nếu chỉ hỏi đáp bình thường không có dữ liệu mới cần lưu thì KHÔNG xuất thẻ này.
                 THÓI QUEN GIAO TIẾP CỦA NGƯỜI DÙNG:
                 %s
 
                 TRÍ NHỚ RIÊNG ĐÃ DẠY:
                 %s%s
-                """.formatted(safeName, safeName, linkedInstruction, safeHabit, safeMemories, chatBlock.toString());
+                """.formatted(safeName, safeName, linkedInstruction, safeName, safeName, safeHabit, safeMemories, chatBlock.toString());
 
         return CompletableFuture.supplyAsync(() -> {
             List<Map<String, Object>> contents = new ArrayList<>();
@@ -4451,6 +4528,264 @@ public class GeminiAiService {
             String out = callGeminiText(systemInstruction, contents, 0.55, 1024, 18, true);
             return out != null ? out.trim() : "";
         });
+    }
+
+    public CompletableFuture<Optional<ExtractedMemoryDraft>> extractMemoryToSaveFromHistoryAsync(
+            String displayName,
+            String existingMemoriesSummary,
+            List<Map<String, String>> recentHistory,
+            String userRequest
+    ) {
+        if (!isConfigured() || recentHistory == null || recentHistory.isEmpty()) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        String safeName = (displayName != null && !displayName.isBlank()) ? displayName.trim() : "bạn";
+        String safeExisting = (existingMemoriesSummary != null && !existingMemoriesSummary.isBlank())
+                ? existingMemoriesSummary.trim()
+                : "(Chưa có)";
+
+        StringBuilder histSb = new StringBuilder();
+        int start = Math.max(0, recentHistory.size() - 8);
+        for (int i = start; i < recentHistory.size(); i++) {
+            Map<String, String> turn = recentHistory.get(i);
+            String t = turn.getOrDefault("text", "").trim();
+            if (t.isBlank()) continue;
+            String roleLabel = "model".equalsIgnoreCase(turn.getOrDefault("role", "user")) ? "AI" : safeName;
+            histSb.append(roleLabel).append(": ").append(t).append("\n");
+        }
+        String sys = "Bạn là bộ trích xuất dữ liệu trí nhớ từ hội thoại tiếng Việt. "
+                + "Hãy trích chính xác thông tin mà người dùng muốn lưu vào Trí nhớ riêng dựa trên lịch sử hội thoại và trả về DUY NHẤT JSON hợp lệ dạng: "
+                + "{\"category\":\"...\",\"question\":\"...\",\"answer\":\"...\"}.\n"
+                + "Quy tắc:\n"
+                + "- Nếu là danh sách các sản phẩm/mặt hàng người dùng đang bán: category = \"Danh mục sản phẩm\", question = \"Danh sách sản phẩm đang bán\", "
+                + "answer = liệt kê đầy đủ các sản phẩm (gộp cả sản phẩm cũ trong TRÍ NHỚ HIỆN CÓ nếu người dùng bổ sung thêm).\n"
+                + "- Nếu là giá hoặc thông số chi tiết 1 sản phẩm <Tên>: category = \"Danh mục sản phẩm\", question = \"<Tên> — giá & thông tin\", answer = thông tin chi tiết.\n"
+                + "- Nếu là thông tin cá nhân/vai trò: category = \"Hồ sơ cá nhân\". Khác thì \"Kiến thức đã dạy\".\n"
+                + "- Chỉ trả JSON thuần, không markdown.";
+
+        String prompt = "=== TRÍ NHỚ HIỆN CÓ ===\n" + safeExisting
+                + "\n\n=== LỊCH SỬ HỘI THOẠI GẦN ĐÂY ===\n" + histSb
+                + "\n=== LỆNH LƯU CỦA NGƯỜI DÙNG ===\n" + (userRequest != null ? userRequest.trim() : "Lưu vào trí nhớ");
+
+        return CompletableFuture.supplyAsync(() -> {
+            String raw = callGeminiText(sys, List.of(Map.of("role", "user", "parts", List.of(Map.of("text", prompt)))), 0.1, 450, 12, false);
+            if (raw == null || raw.isBlank()) {
+                return Optional.empty();
+            }
+            try {
+                int s = raw.indexOf('{');
+                int e = raw.lastIndexOf('}');
+                if (s == -1 || e <= s) return Optional.empty();
+                JsonNode node = objectMapper.readTree(raw.substring(s, e + 1));
+                String cat = node.path("category").asText("Kiến thức đã dạy").trim();
+                String q = node.path("question").asText("").trim();
+                String a = node.path("answer").asText("").trim();
+                if (q.isBlank() || a.isBlank()) return Optional.empty();
+                return Optional.of(new ExtractedMemoryDraft(cat, q, a));
+            } catch (Exception ex) {
+                return Optional.empty();
+            }
+        });
+    }
+
+    public static List<String> extractProductItemsFromCatalogText(String catalogText) {
+        if (catalogText == null || catalogText.isBlank()) {
+            return List.of();
+        }
+        String normalizedRaw = catalogText.replace("**", "").trim();
+        java.util.LinkedHashMap<String, String> itemsByKey = new java.util.LinkedHashMap<>();
+
+        String[] rawLines = normalizedRaw.split("\\r?\\n");
+        for (String rawLine : rawLines) {
+            String line = rawLine.replaceFirst("^[\\s•\\-*\\d.)]+", "").trim();
+            if (line.isBlank()) continue;
+
+            int colonIdx = line.indexOf(':');
+            if (colonIdx > 0 && colonIdx < line.length() - 1) {
+                String prefixNorm = VietnameseSemanticScorer.normalizeVietnamese(line.substring(0, colonIdx));
+                if (prefixNorm.contains("danh sach")
+                        || prefixNorm.contains("san pham")
+                        || prefixNorm.contains("dong may")
+                        || prefixNorm.contains("dong dien thoai")
+                        || prefixNorm.contains("ben minh")
+                        || prefixNorm.contains("ben toi")
+                        || prefixNorm.contains("toi ban")
+                        || prefixNorm.contains("shop")
+                        || prefixNorm.contains("hien co")
+                        || prefixNorm.contains("dang ban")
+                        || prefixNorm.contains("kinh doanh")
+                        || prefixNorm.contains("bao gom")
+                        || prefixNorm.contains("gom")) {
+                    line = line.substring(colonIdx + 1).trim();
+                }
+            }
+
+            line = line.replaceFirst("^(?iu)(?:hiện\\s+)?(?:bên\\s+(?:mình|tôi|em)|tôi|mình|shop)\\s+(?:đang\\s+)?(?:bán|có|kinh\\s+doanh|cung\\s+cấp)\\s*(?:\\d+\\s+(?:dòng|sản\\s+phẩm|mẫu|máy)\\s*)?", "").trim();
+            if (line.isBlank()) continue;
+
+            String[] parts = line.split("\\s*(?:,|;|\\||•|\\bvà\\b|\\b&\\b)\\s*");
+            for (String part : parts) {
+                String cleaned = part.trim()
+                        .replaceFirst("(?iu)\\s+(?:-|–|:)\\s+.*$", "")
+                        .replaceAll("\\s*\\([^)]*\\)$", "")
+                        .replaceAll("^[\\s\"'*•\\-]+|[\\s\"'*.,;!?]+$", "")
+                        .trim();
+                if (cleaned.length() < 2 || cleaned.length() > 48) continue;
+                String normPart = VietnameseSemanticScorer.normalizeVietnamese(cleaned);
+                if (normPart.isBlank()
+                        || normPart.matches("\\d+")
+                        || normPart.equals("vv")
+                        || normPart.equals("v v")
+                        || normPart.equals("san pham")
+                        || normPart.equals("dien thoai")
+                        || normPart.equals("cac dong may")
+                        || normPart.equals("hien co")
+                        || normPart.equals("dang ban")) {
+                    continue;
+                }
+                String compactKey = normPart.replaceAll("\\s+", "");
+                itemsByKey.putIfAbsent(compactKey, cleaned);
+            }
+        }
+        return new ArrayList<>(itemsByKey.values());
+    }
+
+    static boolean productMatchesCatalogItem(String productSubject, String catalogItem) {
+        if (productSubject == null || productSubject.isBlank() || catalogItem == null || catalogItem.isBlank()) {
+            return false;
+        }
+        String subjNorm = VietnameseSemanticScorer.normalizeVietnamese(productSubject);
+        String itemNorm = VietnameseSemanticScorer.normalizeVietnamese(catalogItem);
+        if (subjNorm.isBlank() || itemNorm.isBlank()) return false;
+        String subjCompact = subjNorm.replaceAll("\\s+", "");
+        String itemCompact = itemNorm.replaceAll("\\s+", "");
+        if (subjCompact.equals(itemCompact)
+                || subjCompact.contains(itemCompact)
+                || itemCompact.contains(subjCompact)) {
+            return true;
+        }
+        return matchesProductSubjectTokens(productSubject, catalogItem);
+    }
+
+    private static List<ContextualSuggestionOption> tryBuildCatalogSuggestions(
+            List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories,
+            String latestClean,
+            String normLatest,
+            List<String> recentConversationLines,
+            String productSubject,
+            boolean isAvailability,
+            boolean isPrice,
+            java.util.Set<String> latestConcepts,
+            String pronoun,
+            String capPronoun,
+            String tail,
+            boolean politeAnhChi,
+            boolean isGroup,
+            String otherRef,
+            String daPrefix,
+            String targetRef
+    ) {
+        if (relevantMemories == null || relevantMemories.isEmpty()) {
+            return List.of();
+        }
+        boolean hasCatalogMemory = relevantMemories.stream()
+                .anyMatch(sm -> sm != null && OrgKnowledgeInheritanceService.isProductCatalogMemory(sm.memory()));
+        if (!hasCatalogMemory) {
+            return List.of();
+        }
+        boolean shoppingInquiry = SecureAiRagEngine.isProductOrShoppingInquiry(latestClean, recentConversationLines)
+                || !productSubject.isBlank()
+                || isAvailability
+                || isPrice
+                || latestConcepts.contains("c_stock")
+                || latestConcepts.contains("c_laptop_consult");
+        if (!shoppingInquiry) {
+            return List.of();
+        }
+
+        java.util.LinkedHashMap<String, String> allItemsMap = new java.util.LinkedHashMap<>();
+        String directSpecMatch = "";
+        for (var sm : relevantMemories) {
+            if (sm == null || sm.memory() == null) continue;
+            var mem = sm.memory();
+            String q = mem.getCanonicalQuestion() != null ? mem.getCanonicalQuestion() : "";
+            String a = mem.getVerifiedAnswer() != null ? mem.getVerifiedAnswer().trim() : "";
+            if (a.isBlank()) continue;
+            if (OrgKnowledgeInheritanceService.isProductCatalogMemory(mem)) {
+                List<String> items = extractProductItemsFromCatalogText(a);
+                if (items.isEmpty() && !q.isBlank()) {
+                    items = extractProductItemsFromCatalogText(q);
+                }
+                for (String item : items) {
+                    String k = VietnameseSemanticScorer.normalizeVietnamese(item).replaceAll("\\s+", "");
+                    if (!k.isBlank()) allItemsMap.putIfAbsent(k, item);
+                }
+            }
+            if (!productSubject.isBlank() && directSpecMatch.isBlank()
+                    && matchesProductSubjectTokens(productSubject, q + " " + a)
+                    && containsRealSpecOrPriceFact(a)) {
+                directSpecMatch = a;
+            }
+        }
+        List<String> catalogItems = new ArrayList<>(allItemsMap.values());
+        if (catalogItems.isEmpty()) {
+            return List.of();
+        }
+
+        String catalogSrc = "Danh mục sản phẩm của bạn";
+        String allItemsStr = String.join(", ", catalogItems);
+
+        String cleanSpecificSubject = productSubject != null ? productSubject.trim() : "";
+        String normSubj = VietnameseSemanticScorer.normalizeVietnamese(cleanSpecificSubject);
+        if (java.util.Set.of("dien thoai", "dien thoai nao", "may nao", "san pham nao", "mau nao", "dong nao", "laptop", "may tinh", "dien thoai gi", "may gi", "loai nao")
+                .contains(normSubj)
+                || normSubj.endsWith(" nao")
+                || normSubj.endsWith(" gi")) {
+            cleanSpecificSubject = "";
+        }
+
+        List<ContextualSuggestionOption> out = new ArrayList<>();
+        if (!cleanSpecificSubject.isBlank()) {
+            String matchedItem = null;
+            List<String> otherItems = new ArrayList<>();
+            for (String item : catalogItems) {
+                if (matchedItem == null && productMatchesCatalogItem(cleanSpecificSubject, item)) {
+                    matchedItem = item;
+                } else {
+                    otherItems.add(item);
+                }
+            }
+            if (matchedItem != null || !directSpecMatch.isBlank()) {
+                String label = matchedItem != null ? matchedItem : cleanSpecificSubject;
+                if (!directSpecMatch.isBlank()) {
+                    addDistinct(out, styleKnowledgeAnswerForChat(directSpecMatch, pronoun, tail, politeAnhChi, isGroup), catalogSrc);
+                } else {
+                    addDistinct(out, daPrefix + "hiện mẫu " + label + " bên " + pronoun + " đang có sẵn hàng" + tail
+                            + ". " + capFirst(targetRef) + " quan tâm bản cấu hình hay mức giá như thế nào để " + pronoun + " tư vấn chi tiết" + tail + "?", catalogSrc);
+                }
+                if (!otherItems.isEmpty()) {
+                    addDistinct(out, "Ngoài " + label + ", bên " + pronoun + " còn có sẵn " + String.join(", ", otherItems)
+                            + " nếu " + targetRef + " muốn so sánh thêm trước khi chọn" + tail + ".", catalogSrc);
+                }
+                addDistinct(out, buildQuickSalesClosing(normLatest, otherRef, pronoun, tail, politeAnhChi, isGroup), catalogSrc);
+                return out;
+            }
+            // Sản phẩm khách hỏi KHÔNG nằm trong danh sách hiện có -> gợi ý từ danh sách hiện có
+            addDistinct(out, daPrefix + "hiện " + cleanSpecificSubject + " bên " + pronoun + " chưa kinh doanh rồi" + tail
+                    + ". Hiện bên " + pronoun + " đang có sẵn các dòng: " + allItemsStr + ", " + targetRef + " xem thử có ưng mẫu nào không" + tail + "?", catalogSrc);
+            addDistinct(out, daPrefix + targetRef + " chia sẻ thêm nhu cầu hoặc tầm giá mong muốn để " + pronoun
+                    + " gợi ý mẫu phù hợp nhất trong nhóm " + allItemsStr + tail + ".", catalogSrc);
+            addDistinct(out, capPronoun + " có thể gửi nhanh thông số và giá của " + allItemsStr + " để " + targetRef + " tham khảo nha" + (politeAnhChi ? " ạ" : "") + ".", catalogSrc);
+            return out;
+        }
+
+        // Khách hỏi chung bán sản phẩm gì / có máy nào / cần tư vấn
+        addDistinct(out, daPrefix + "hiện bên " + pronoun + " đang có các sản phẩm: " + allItemsStr + tail
+                + ". " + capFirst(targetRef) + " đang quan tâm mẫu nào để " + pronoun + " tư vấn chi tiết" + tail + "?", catalogSrc);
+        addDistinct(out, daPrefix + targetRef + " đang ưu tiên tầm giá hoặc nhu cầu nào (pin, camera, hiệu năng) để "
+                + pronoun + " gợi ý mẫu hợp nhất trong danh sách " + allItemsStr + tail + "?", catalogSrc);
+        addDistinct(out, capPronoun + " có thể gửi nhanh thông số nổi bật và báo giá của " + allItemsStr + " cho " + targetRef + " chọn nhé" + (politeAnhChi ? " ạ" : "") + ".", catalogSrc);
+        return out;
     }
 
     private static final java.util.regex.Pattern AVAILABILITY_PATTERN = java.util.regex.Pattern.compile(

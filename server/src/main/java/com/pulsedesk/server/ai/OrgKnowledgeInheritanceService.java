@@ -703,6 +703,9 @@ public class OrgKnowledgeInheritanceService {
                 existing.setUpdatedAt(Instant.now());
                 return Optional.of(saveMemory(existing));
             }
+            if (hasConflictingModelNumbers(normQ, existingNormQ)) {
+                continue;
+            }
             double qSim = VietnameseSemanticScorer.lexicalConceptSimilarity(cleanQ, existing.getCanonicalQuestion());
             if (qSim >= 0.72 && qSim > bestSim) {
                 bestSim = qSim;
@@ -734,6 +737,24 @@ public class OrgKnowledgeInheritanceService {
             return Optional.of(saveMemory(bestSemanticMatch));
         }
         return Optional.empty();
+    }
+
+    private static boolean hasConflictingModelNumbers(String normA, String normB) {
+        Set<String> numsA = extractNumberTokens(normA);
+        Set<String> numsB = extractNumberTokens(normB);
+        return !numsA.isEmpty() && !numsB.isEmpty() && Collections.disjoint(numsA, numsB);
+    }
+
+    private static Set<String> extractNumberTokens(String normText) {
+        Set<String> nums = new LinkedHashSet<>();
+        if (normText == null || normText.isBlank()) {
+            return nums;
+        }
+        var m = Pattern.compile("\\d+").matcher(normText);
+        while (m.find()) {
+            nums.add(m.group());
+        }
+        return nums;
     }
 
     /**
@@ -1718,6 +1739,74 @@ public class OrgKnowledgeInheritanceService {
                     return filter.equalsIgnoreCase(st);
                 })
                 .toList();
+    }
+
+    public static boolean isProductCatalogMemory(ConsultationMemoryDocument m) {
+        if (m == null || !SCOPE_PERSONAL.equalsIgnoreCase(normalizeScope(m.getScope()))) {
+            return false;
+        }
+        String st = m.getApprovalStatus() != null ? m.getApprovalStatus().trim().toUpperCase(Locale.ROOT) : "";
+        if ("REJECTED".equals(st) || "DELETED".equals(st) || "SUPERSEDED".equals(st)) {
+            return false;
+        }
+        String normCat = VietnameseSemanticScorer.normalizeVietnamese(m.getCategory());
+        if (normCat.contains("danh muc")
+                || normCat.equals("san pham")
+                || normCat.contains("san pham cua")
+                || normCat.contains("bang gia")
+                || normCat.contains("kho hang")
+                || normCat.contains("catalog")
+                || normCat.contains("dich vu")) {
+            return true;
+        }
+        String combined = (m.getCanonicalQuestion() != null ? m.getCanonicalQuestion() : "")
+                + " "
+                + (m.getVerifiedAnswer() != null ? m.getVerifiedAnswer() : "");
+        String norm = VietnameseSemanticScorer.normalizeVietnamese(combined);
+        return norm.contains("danh sach san pham")
+                || norm.contains("san pham dang ban")
+                || norm.contains("san pham hien co")
+                || norm.contains("san pham cua toi")
+                || norm.contains("san pham cua shop")
+                || norm.contains("cac san pham")
+                || norm.contains("dang ban")
+                || norm.contains("kinh doanh")
+                || norm.contains("bang gia")
+                || norm.contains("thong tin san pham")
+                || norm.contains("cac dong may")
+                || norm.contains("dong dien thoai")
+                || norm.contains("cac mau")
+                || norm.contains("shop ban")
+                || norm.contains("ben minh ban")
+                || norm.contains("ben toi ban")
+                || norm.contains("co ban ")
+                || norm.contains("co san ")
+                || norm.contains("cung cap ");
+    }
+
+    public List<ConsultationMemoryDocument> listPersonalCatalogMemories(Set<String> callerKeys, int maxResults) {
+        if (callerKeys == null || callerKeys.isEmpty()) {
+            return List.of();
+        }
+        int limit = Math.max(1, maxResults);
+        return listPersonalMemories(callerKeys, "ALL").stream()
+                .filter(OrgKnowledgeInheritanceService::isProductCatalogMemory)
+                .sorted(Comparator
+                        .comparingInt((ConsultationMemoryDocument m) -> isPrimaryCatalogList(m) ? 0 : 1)
+                        .thenComparing(Comparator.comparing(
+                                (ConsultationMemoryDocument m) -> m.getUpdatedAt() != null ? m.getUpdatedAt() : Instant.EPOCH
+                        ).reversed()))
+                .limit(limit)
+                .toList();
+    }
+
+    private static boolean isPrimaryCatalogList(ConsultationMemoryDocument m) {
+        if (m == null) return false;
+        String normQ = VietnameseSemanticScorer.normalizeVietnamese(m.getCanonicalQuestion());
+        String normCat = VietnameseSemanticScorer.normalizeVietnamese(m.getCategory());
+        return normQ.contains("danh sach san pham")
+                || normQ.contains("san pham dang ban")
+                || normCat.contains("danh muc");
     }
 
     public List<ConsultationMemoryDocument> listGroupMemories(String conversationId, String statusFilter) {

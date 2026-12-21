@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -62,7 +63,12 @@ public class PersonalAiTrainerService {
     );
 
     private static final Pattern EXPLICIT_LEARN_PREFIX = Pattern.compile(
-            "^(?:ghi\\s+nhớ|nhớ\\s+(?:rằng|giúp(?:\\s+(?:tôi|mình|em))?|kỹ|nhé)|học\\s+(?:đi|thêm|cái\\s+này)|dạy\\s+ai|train|quy\\s+tắc(?:\\s+mới)?|lưu\\s+ý|từ\\s+(?:giờ|nay)\\s+hãy)\\s*[:\\-]?\\s*(.+)$",
+            "^(?:ghi\\s+nhớ|nhớ\\s+(?:rằng|giúp(?:\\s+(?:tôi|mình|em))?|kỹ|nhé|lại)|l[uư]u\\s+(?:vào\\s+trí\\s+nhớ(?:\\s+của\\s+(?:tôi|mình|em))?|trí\\s+nhớ|thông\\s+tin|sản\\s+phẩm|danh\\s+sách(?:\\s+sản\\s+phẩm)?)|thêm\\s+(?:vào\\s+trí\\s+nhớ|thông\\s+tin)|học\\s+(?:đi|thêm|cái\\s+này)|dạy\\s+ai|train|quy\\s+tắc(?:\\s+mới)?|lưu\\s+ý|từ\\s+(?:giờ|nay)\\s+hãy)\\s*[:\\-]?\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL
+    );
+
+    private static final Pattern SAVE_MEMORY_TAG_PATTERN = Pattern.compile(
+            "\\[\\[\\s*SAVE_MEMORY\\s*\\|\\s*(.*?)\\s*]]",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL
     );
 
@@ -202,9 +208,17 @@ public class PersonalAiTrainerService {
             return editRes.get();
         }
 
-        // 7. Dạy mới hoặc cập nhật quy tắc / kiến thức / thông tin cá nhân
+        // 6b. Lệnh lưu lại nội dung vừa trao đổi ở lượt chat trước (VD: "luư vào trí nhớ đi", "lưu lại đi")
+        Optional<PersonalAiReply> saveFromHistRes = tryHandleSaveFromHistoryCommand(
+                cleanMsg, norm, safeUserId, safeName, role, personalMemories, history
+        );
+        if (saveFromHistRes.isPresent()) {
+            return saveFromHistRes.get();
+        }
+
+        // 7. Dạy mới hoặc cập nhật quy tắc / danh mục sản phẩm / kiến thức cá nhân
         Optional<PersonalAiReply> teachRes = tryHandleTeachCommand(
-                cleanMsg, safeUserId, safeName, role
+                cleanMsg, safeUserId, safeName, role, personalMemories
         );
         if (teachRes.isPresent()) {
             return teachRes.get();
@@ -213,14 +227,14 @@ public class PersonalAiTrainerService {
         // 8. Nếu có gắn cuộc hội thoại -> ưu tiên đọc toàn bộ đoạn chat để trả lời hoặc soạn tin
         if (linkedConversationLines != null && !linkedConversationLines.isEmpty()) {
             return handleLinkedConversationRequest(
-                    cleanMsg, safeUserId, safeName, effectiveKeys, personalMemories, history,
+                    cleanMsg, safeUserId, safeName, role, effectiveKeys, personalMemories, history,
                     linkedConversationId, linkedConversationTitle, linkedConversationLines
             );
         }
 
         // 9. Trò chuyện Gemini đầy đủ hoặc kiểm tra trí nhớ đã dạy
         return handleTestOrConversation(
-                cleanMsg, norm, safeUserId, safeName, personalMemories, history
+                cleanMsg, norm, safeUserId, safeName, role, personalMemories, history
         );
     }
 
@@ -458,7 +472,8 @@ public class PersonalAiTrainerService {
             String cleanMsg,
             String userId,
             String displayName,
-            String role
+            String role,
+            List<ConsultationMemoryDocument> personalMemories
     ) {
         String norm = VietnameseSemanticScorer.normalizeVietnamese(cleanMsg);
         boolean endsWithQuestion = cleanMsg.endsWith("?");
@@ -479,12 +494,13 @@ public class PersonalAiTrainerService {
             ));
         }
 
-        // 3. Lệnh tường minh: Ghi nhớ: ..., Nhớ rằng: ..., Học đi: ..., Train: ...
+        // 3. Lệnh tường minh: Ghi nhớ: ..., Lưu vào trí nhớ: ..., Nhớ rằng: ..., Học đi: ..., Train: ...
         Matcher explicit = EXPLICIT_LEARN_PREFIX.matcher(cleanMsg);
         if (explicit.matches()) {
             String inner = explicit.group(1).trim();
-            if (inner.isBlank()) {
-                return Optional.of(simpleReply("Bạn muốn tôi ghi nhớ điều gì? Hãy viết tiếp nội dung ngay sau lệnh nhé.", "CHAT"));
+            String innerNorm = VietnameseSemanticScorer.normalizeVietnamese(inner);
+            if (inner.isBlank() || isSaveFillerOnly(innerNorm)) {
+                return Optional.empty();
             }
             Matcher innerCond = CONDITIONAL_QA_PATTERN.matcher(inner);
             if (innerCond.matches()) {
@@ -504,10 +520,28 @@ public class PersonalAiTrainerService {
                         userId, displayName, role, arrow[0].trim(), arrow[1].trim(), "Kiến thức đã dạy"
                 ));
             }
+            if (isProductCatalogDeclaration(inner, innerNorm)) {
+                return Optional.of(saveCatalogDeclaration(inner, userId, displayName, role, personalMemories, innerNorm));
+            }
+            Optional<PersonalAiReply> detailRes = trySaveProductDetailDeclaration(inner, innerNorm, userId, displayName, role);
+            if (detailRes.isPresent()) {
+                return detailRes;
+            }
             return Optional.of(savePersonalFact(userId, displayName, role, inner));
         }
 
-        // 4. Tự giới thiệu / khai báo sự thật cá nhân (chỉ khi KHÔNG phải câu hỏi)
+        // 4. Khai báo tự nhiên danh sách sản phẩm / thông tin sản phẩm đang bán (không phải câu hỏi)
+        if (!endsWithQuestion && !looksLikeQuestionSentence(norm)) {
+            if (isProductCatalogDeclaration(cleanMsg, norm)) {
+                return Optional.of(saveCatalogDeclaration(cleanMsg, userId, displayName, role, personalMemories, norm));
+            }
+            Optional<PersonalAiReply> detailRes = trySaveProductDetailDeclaration(cleanMsg, norm, userId, displayName, role);
+            if (detailRes.isPresent()) {
+                return detailRes;
+            }
+        }
+
+        // 5. Tự giới thiệu / khai báo sự thật cá nhân (chỉ khi KHÔNG phải câu hỏi)
         if (!endsWithQuestion && !looksLikeQuestionSentence(norm)) {
             Matcher selfFact = SELF_FACT_PATTERN.matcher(cleanMsg);
             if (selfFact.matches()) {
@@ -516,6 +550,269 @@ public class PersonalAiTrainerService {
         }
 
         return Optional.empty();
+    }
+
+    private Optional<PersonalAiReply> tryHandleSaveFromHistoryCommand(
+            String cleanMsg,
+            String norm,
+            String userId,
+            String displayName,
+            String role,
+            List<ConsultationMemoryDocument> personalMemories,
+            List<Map<String, String>> history
+    ) {
+        if (!isSaveFromHistoryCommand(cleanMsg, norm)) {
+            return Optional.empty();
+        }
+        List<Map<String, String>> priorTurns = stripTrailingSelfEcho(history, cleanMsg);
+        if (priorTurns.isEmpty()) {
+            return Optional.of(simpleReply(
+                    "Bạn muốn tôi lưu nội dung gì vào Trí nhớ riêng? Hãy nhắn thông tin hoặc gõ \"Ghi nhớ: <nội dung>\".",
+                    "CHAT"
+            ));
+        }
+
+        if (geminiAiService != null && geminiAiService.isConfigured()) {
+            try {
+                String existingSummary = buildMemoriesSummaryText(personalMemories, 20);
+                Optional<GeminiAiService.ExtractedMemoryDraft> extractedOpt = geminiAiService
+                        .extractMemoryToSaveFromHistoryAsync(displayName, existingSummary, priorTurns, cleanMsg)
+                        .get(12, TimeUnit.SECONDS);
+                if (extractedOpt.isPresent()) {
+                    GeminiAiService.ExtractedMemoryDraft draft = extractedOpt.get();
+                    String normCat = VietnameseSemanticScorer.normalizeVietnamese(draft.category());
+                    String normQ = VietnameseSemanticScorer.normalizeVietnamese(draft.question());
+                    boolean isCatalog = normCat.contains("danh muc")
+                            || normQ.contains("danh sach san pham")
+                            || normQ.contains("san pham dang ban");
+                    if (isCatalog) {
+                        return Optional.of(saveCatalogDeclaration(
+                                draft.answer(), userId, displayName, role, personalMemories,
+                                VietnameseSemanticScorer.normalizeVietnamese(draft.answer())
+                        ));
+                    }
+                    String cat = draft.category().isBlank() ? "Kiến thức đã dạy" : draft.category();
+                    return Optional.of(saveLearnedRule(userId, displayName, role, draft.question(), draft.answer(), cat));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        return Optional.of(saveFallbackFromHistory(priorTurns, userId, displayName, role, personalMemories));
+    }
+
+    private PersonalAiReply saveFallbackFromHistory(
+            List<Map<String, String>> priorTurns,
+            String userId,
+            String displayName,
+            String role,
+            List<ConsultationMemoryDocument> personalMemories
+    ) {
+        String latestSubstantiveUser = "";
+        String latestSubstantiveModel = "";
+        for (int i = priorTurns.size() - 1; i >= 0; i--) {
+            Map<String, String> turn = priorTurns.get(i);
+            String turnRole = turn.getOrDefault("role", "user");
+            String text = turn.getOrDefault("text", "").trim();
+            if (text.isBlank()) continue;
+            String n = VietnameseSemanticScorer.normalizeVietnamese(text);
+            if ("model".equalsIgnoreCase(turnRole)) {
+                if (latestSubstantiveModel.isBlank()) {
+                    latestSubstantiveModel = text;
+                }
+            } else {
+                if (!isSaveFromHistoryCommand(text, n) && !isGreeting(n) && text.length() >= 4 && latestSubstantiveUser.isBlank()) {
+                    latestSubstantiveUser = text;
+                }
+            }
+            if (!latestSubstantiveUser.isBlank() && !latestSubstantiveModel.isBlank()) {
+                break;
+            }
+        }
+
+        // Ưu tiên danh sách sản phẩm nếu phát hiện từ câu người dùng hoặc từ phần liệt kê trong phản hồi AI ngay trước đó
+        if (!latestSubstantiveUser.isBlank()) {
+            String uNorm = VietnameseSemanticScorer.normalizeVietnamese(latestSubstantiveUser);
+            List<String> uItems = GeminiAiService.extractProductItemsFromCatalogText(latestSubstantiveUser);
+            if (isProductCatalogDeclaration(latestSubstantiveUser, uNorm) || uItems.size() >= 2) {
+                return saveCatalogDeclaration(latestSubstantiveUser, userId, displayName, role, personalMemories, uNorm);
+            }
+        }
+        if (!latestSubstantiveModel.isBlank()) {
+            String firstLine = latestSubstantiveModel.split("\\r?\\n")[0];
+            List<String> mItems = GeminiAiService.extractProductItemsFromCatalogText(firstLine);
+            if (mItems.isEmpty()) {
+                mItems = GeminiAiService.extractProductItemsFromCatalogText(latestSubstantiveModel);
+            }
+            String mNorm = VietnameseSemanticScorer.normalizeVietnamese(latestSubstantiveModel);
+            if (mItems.size() >= 2 && (mNorm.contains("san pham") || mNorm.contains("danh sach") || mNorm.contains("dong may"))) {
+                return saveCatalogDeclaration(String.join(", ", mItems), userId, displayName, role, personalMemories, mNorm);
+            }
+        }
+        String candidateFact = !latestSubstantiveUser.isBlank() ? latestSubstantiveUser : shorten(latestSubstantiveModel, 220);
+        if (candidateFact.isBlank()) {
+            return simpleReply("Tôi chưa thấy nội dung cụ thể ở lượt trước để lưu. Bạn hãy nhắn: \"Ghi nhớ: <nội dung>\".", "CHAT");
+        }
+        return savePersonalFact(userId, displayName, role, candidateFact);
+    }
+
+    private PersonalAiReply saveCatalogDeclaration(
+            String rawText,
+            String userId,
+            String displayName,
+            String role,
+            List<ConsultationMemoryDocument> personalMemories,
+            String normText
+    ) {
+        List<String> extracted = GeminiAiService.extractProductItemsFromCatalogText(rawText);
+        boolean additive = normText.startsWith("them ")
+                || normText.startsWith("bo sung")
+                || normText.startsWith("nhap them")
+                || normText.contains("them vao danh sach")
+                || normText.contains("them vao danh muc")
+                || normText.contains("co them ");
+
+        List<String> finalItems = new ArrayList<>(extracted);
+        if (additive && personalMemories != null) {
+            for (ConsultationMemoryDocument m : personalMemories) {
+                if (!OrgKnowledgeInheritanceService.isProductCatalogMemory(m)) continue;
+                String mq = VietnameseSemanticScorer.normalizeVietnamese(m.getCanonicalQuestion());
+                if (mq.contains("danh sach san pham") || mq.contains("san pham dang ban")
+                        || VietnameseSemanticScorer.normalizeVietnamese(m.getCategory()).contains("danh muc")) {
+                    List<String> merged = new ArrayList<>();
+                    Set<String> seen = new LinkedHashSet<>();
+                    for (String oldItem : GeminiAiService.extractProductItemsFromCatalogText(m.getVerifiedAnswer())) {
+                        String k = VietnameseSemanticScorer.normalizeVietnamese(oldItem).replaceAll("\\s+", "");
+                        if (!k.isBlank() && seen.add(k)) merged.add(oldItem);
+                    }
+                    for (String newItem : extracted) {
+                        String k = VietnameseSemanticScorer.normalizeVietnamese(newItem).replaceAll("\\s+", "");
+                        if (!k.isBlank() && seen.add(k)) merged.add(newItem);
+                    }
+                    if (!merged.isEmpty()) {
+                        finalItems = merged;
+                    }
+                    break;
+                }
+            }
+        }
+
+        String formattedAnswer = !finalItems.isEmpty()
+                ? "Danh sách sản phẩm hiện có: " + String.join(", ", finalItems) + "."
+                : rawText.replaceAll("\\s+", " ").trim();
+
+        PersonalAiReply base = saveLearnedRule(
+                userId, displayName, role,
+                "Danh sách sản phẩm đang bán",
+                formattedAnswer,
+                "Danh mục sản phẩm"
+        );
+        return new PersonalAiReply(
+                base.reply() + "\n(Khi khách hàng hỏi mua hoặc cần tư vấn, AI sẽ tự gợi ý từ danh sách này.)",
+                base.actionType(),
+                base.affectedMemoryId(),
+                base.affectedQuestion(),
+                base.affectedAnswer(),
+                base.memoryChanged(),
+                base.habitChanged(),
+                base.sources()
+        );
+    }
+
+    private Optional<PersonalAiReply> trySaveProductDetailDeclaration(
+            String cleanMsg,
+            String norm,
+            String userId,
+            String displayName,
+            String role
+    ) {
+        Pattern detailPattern = Pattern.compile(
+                "^(?:giá(?:\\s+bán)?|thông\\s+số|cấu\\s+hình|chi\\s+tiết|mô\\s+tả)\\s+(.+?)\\s*(?:là|[:\\-])\\s*(.+)$",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL
+        );
+        Matcher m = detailPattern.matcher(cleanMsg.trim());
+        if (!m.matches()) {
+            return Optional.empty();
+        }
+        String productName = m.group(1).trim().replaceAll("[,.;:]+$", "").trim();
+        String detailValue = m.group(2).trim();
+        if (productName.isBlank() || detailValue.isBlank() || productName.length() > 48) {
+            return Optional.empty();
+        }
+        String question = norm.startsWith("gia") ? ("Giá " + productName) : ("Thông số " + productName);
+        return Optional.of(saveLearnedRule(
+                userId, displayName, role, question, cleanMsg.trim(), "Danh mục sản phẩm"
+        ));
+    }
+
+    private static boolean isSaveFromHistoryCommand(String cleanMsg, String norm) {
+        if (norm == null || norm.isBlank()) return false;
+        int colonIdx = cleanMsg != null ? cleanMsg.indexOf(':') : -1;
+        if (colonIdx >= 0 && cleanMsg.substring(colonIdx + 1).trim().length() >= 4) {
+            return false;
+        }
+        if (norm.split("\\s+").length > 12) {
+            return false;
+        }
+        if ((norm.contains("luu") || norm.contains("them") || norm.contains("cap nhat") || norm.contains("save") || norm.contains("ghi nho"))
+                && (norm.contains("tri nho") || norm.contains("bo nho") || norm.contains("nho rieng"))) {
+            return true;
+        }
+        return norm.matches("^(?:luu|ghi nho|nho|save)(?:\\s+(?:lai|cai nay|cai do|thong tin nay|san pham nay|danh sach nay|danh sach|giup|giup toi|giup minh|giup em|vao|vo))?(?:\\s+(?:di|nhe|nha|voi|ngay|luon))?$");
+    }
+
+    private static boolean isSaveFillerOnly(String innerNorm) {
+        return innerNorm.matches("^(?:di|nhe|nha|voi|ngay|giup|gium|lai|cai nay|cai do|vao tri nho|vao bo nho)(?:\\s+(?:di|nhe|nha|giup|gium))*$");
+    }
+
+    private static boolean isProductCatalogDeclaration(String cleanMsg, String norm) {
+        if (norm == null || norm.isBlank() || norm.length() < 8) {
+            return false;
+        }
+        if (norm.contains("danh sach san pham")
+                || norm.contains("danh muc san pham")
+                || norm.contains("san pham cua toi")
+                || norm.contains("san pham cua minh")
+                || norm.contains("san pham cua em")
+                || norm.contains("san pham cua shop")
+                || norm.contains("san pham dang ban")
+                || norm.contains("san pham hien co")
+                || norm.contains("cac san pham hien co")
+                || norm.contains("mat hang dang ban")) {
+            return true;
+        }
+        if (norm.matches("^(?:them|bo sung|nhap them|cap nhat them)\\s+.+?(?:vao danh sach|vao danh muc|san pham|vao kho).*")
+                || norm.matches("^(?:them|bo sung|nhap them)\\s+(?:san pham|mau|may|dong)\\s+.+")) {
+            return true;
+        }
+        if (norm.startsWith("toi ban ") || norm.startsWith("minh ban ") || norm.startsWith("em ban ")
+                || norm.startsWith("ben toi ban ") || norm.startsWith("ben minh ban ") || norm.startsWith("ben em ban ")
+                || norm.startsWith("shop ban ") || norm.startsWith("shop co ") || norm.startsWith("shop hien co ")
+                || norm.startsWith("ben minh co ") || norm.startsWith("ben toi co ") || norm.startsWith("ben em co ")
+                || norm.startsWith("ben minh dang ban ") || norm.startsWith("toi kinh doanh ") || norm.startsWith("minh kinh doanh ")
+                || norm.startsWith("ben minh kinh doanh ")) {
+            return true;
+        }
+        List<String> items = GeminiAiService.extractProductItemsFromCatalogText(cleanMsg);
+        return items.size() >= 2 && (norm.contains("san pham") || norm.contains("dong may") || norm.contains("kinh doanh") || norm.contains("dang ban"));
+    }
+
+    private static List<Map<String, String>> stripTrailingSelfEcho(List<Map<String, String>> history, String cleanMsg) {
+        if (history == null || history.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, String>> out = new ArrayList<>(history);
+        while (!out.isEmpty()) {
+            Map<String, String> last = out.get(out.size() - 1);
+            String role = last.getOrDefault("role", "user");
+            String text = last.getOrDefault("text", "").trim();
+            if ("user".equalsIgnoreCase(role) && text.equalsIgnoreCase(cleanMsg.trim())) {
+                out.remove(out.size() - 1);
+            } else {
+                break;
+            }
+        }
+        return out;
     }
 
     private PersonalAiReply savePersonalFact(String userId, String displayName, String role, String factText) {
@@ -579,6 +876,7 @@ public class PersonalAiTrainerService {
             String cleanMsg,
             String userId,
             String displayName,
+            String role,
             Set<String> effectiveKeys,
             List<ConsultationMemoryDocument> personalMemories,
             List<Map<String, String>> history,
@@ -595,18 +893,29 @@ public class PersonalAiTrainerService {
                     linkedConversationTitle, linkedConversationLines
             );
             if (!llm.isBlank()) {
-                return simpleReply(llm, "CHAT_DRAFT");
+                return applyGeminiMemoryDirectives(llm, userId, displayName, role, "CHAT_DRAFT", List.of());
             }
         }
 
-        List<OrgKnowledgeInheritanceService.ScoredMemory> scoredMems = List.of();
+        List<OrgKnowledgeInheritanceService.ScoredMemory> scoredMems = new ArrayList<>();
         if (orgKnowledgeService != null) {
             String retrievalQ = GeminiAiService.isDraftReplyRequest(cleanMsg)
                     ? (!GeminiAiService.extractDraftDirective(cleanMsg).isBlank() ? GeminiAiService.extractDraftDirective(cleanMsg) : cleanMsg)
                     : cleanMsg;
-            scoredMems = orgKnowledgeService.searchInheritedMemories(
+            scoredMems.addAll(orgKnowledgeService.searchInheritedMemories(
                     retrievalQ, List.of(), true, 3, effectiveKeys, linkedConversationId
-            );
+            ));
+            Set<String> seenIds = new LinkedHashSet<>();
+            for (var sm : scoredMems) {
+                if (sm.memory() != null && sm.memory().getId() != null) {
+                    seenIds.add(sm.memory().getId());
+                }
+            }
+            for (var cat : orgKnowledgeService.listPersonalCatalogMemories(effectiveKeys, 4)) {
+                if (cat.getId() != null && seenIds.add(cat.getId())) {
+                    scoredMems.add(new OrgKnowledgeInheritanceService.ScoredMemory(cat, 0.84));
+                }
+            }
         }
         String convType = (linkedConversationId != null && linkedConversationId.startsWith("grp_")) ? "GROUP" : "DM";
         GeminiAiService engine = geminiAiService;
@@ -634,6 +943,7 @@ public class PersonalAiTrainerService {
             String norm,
             String userId,
             String displayName,
+            String role,
             List<ConsultationMemoryDocument> personalMemories,
             List<Map<String, String>> history
     ) {
@@ -644,21 +954,28 @@ public class PersonalAiTrainerService {
         ScoredPersonal bestPersonal = findBestPersonalMatch(cleanMsg, personalMemories);
         if (bestPersonal != null) {
             String answer = bestPersonal.memory().getVerifiedAnswer();
-            if (geminiAiService != null && geminiAiService.isConfigured()) {
-                String prompt = "Người dùng đang hỏi hoặc kiểm tra lại: \"" + cleanMsg + "\". "
-                        + "Hãy ưu tiên trả lời chuẩn xác theo trí nhớ đã học và giữ phong cách xưng hô \""
-                        + (salutation.isBlank() ? "Tự nhiên" : salutation) + "\".";
-                String llm = callGeminiTrainerSafe(displayName, profile, List.of(bestPersonal.memory()), prompt, history, "", List.of());
-                if (!llm.isBlank()) {
-                    answer = llm;
-                }
-            }
             List<Map<String, Object>> sources = List.of(Map.of(
                     "id", bestPersonal.memory().getId() != null ? bestPersonal.memory().getId() : "",
                     "question", bestPersonal.memory().getCanonicalQuestion(),
                     "scope", "PERSONAL",
                     "score", Math.round(bestPersonal.score() * 100.0) / 100.0
             ));
+            if (geminiAiService != null && geminiAiService.isConfigured()) {
+                List<ConsultationMemoryDocument> prioritized = new ArrayList<>();
+                prioritized.add(bestPersonal.memory());
+                for (ConsultationMemoryDocument m : personalMemories) {
+                    if (m != bestPersonal.memory() && !Objects.equals(m.getId(), bestPersonal.memory().getId())) {
+                        prioritized.add(m);
+                    }
+                }
+                String prompt = "Người dùng đang hỏi hoặc kiểm tra lại: \"" + cleanMsg + "\". "
+                        + "Hãy ưu tiên trả lời chuẩn xác theo trí nhớ đã học và giữ phong cách xưng hô \""
+                        + (salutation.isBlank() ? "Tự nhiên" : salutation) + "\".";
+                String llm = callGeminiTrainerSafe(displayName, profile, prioritized, prompt, history, "", List.of());
+                if (!llm.isBlank()) {
+                    return applyGeminiMemoryDirectives(llm, userId, displayName, role, "TEST_ANSWER", sources);
+                }
+            }
             return new PersonalAiReply(
                     answer,
                     "TEST_ANSWER",
@@ -675,7 +992,7 @@ public class PersonalAiTrainerService {
         if (geminiAiService != null && geminiAiService.isConfigured()) {
             String llm = callGeminiTrainerSafe(displayName, profile, personalMemories, cleanMsg, history, "", List.of());
             if (!llm.isBlank()) {
-                return simpleReply(llm, "GEMINI_CHAT");
+                return applyGeminiMemoryDirectives(llm, userId, displayName, role, "GEMINI_CHAT", List.of());
             }
         }
 
@@ -695,6 +1012,104 @@ public class PersonalAiTrainerService {
         return simpleReply(reply, "CHAT");
     }
 
+    private PersonalAiReply applyGeminiMemoryDirectives(
+            String rawReply,
+            String userId,
+            String displayName,
+            String role,
+            String defaultActionType,
+            List<Map<String, Object>> sources
+    ) {
+        if (rawReply == null || rawReply.isBlank()) {
+            return simpleReply("", defaultActionType);
+        }
+        Matcher m = SAVE_MEMORY_TAG_PATTERN.matcher(rawReply);
+        StringBuffer visibleBuf = new StringBuffer();
+        List<ConsultationMemoryDocument> savedDocs = new ArrayList<>();
+        boolean anyEvolved = false;
+
+        while (m.find()) {
+            m.appendReplacement(visibleBuf, "");
+            String payload = m.group(1) != null ? m.group(1).trim() : "";
+            String category = "Kiến thức đã dạy";
+            String question = "";
+            String answer = "";
+            for (String segment : payload.split("\\|")) {
+                String seg = segment.trim();
+                int eq = seg.indexOf('=');
+                if (eq <= 0) continue;
+                String k = seg.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+                String v = seg.substring(eq + 1).trim();
+                if (k.equals("category") || k.equals("cat") || k.equals("loai")) {
+                    if (!v.isBlank()) category = v;
+                } else if (k.equals("question") || k.equals("topic") || k.equals("q") || k.equals("hoi")) {
+                    question = v;
+                } else if (k.equals("answer") || k.equals("content") || k.equals("a") || k.equals("dap")) {
+                    answer = v;
+                }
+            }
+            if (question.isBlank() && !answer.isBlank()) {
+                question = "Ghi chú: " + shorten(answer, 65);
+            }
+            if (!question.isBlank() && !answer.isBlank() && orgKnowledgeService != null) {
+                Optional<ConsultationMemoryDocument> savedOpt = orgKnowledgeService.saveOrEvolvePersonalMemory(
+                        userId, userId, displayName, role, question, answer, category
+                );
+                if (savedOpt.isPresent()) {
+                    ConsultationMemoryDocument saved = savedOpt.get();
+                    savedDocs.add(saved);
+                    if (saved.getVersion() > 1) {
+                        anyEvolved = true;
+                    }
+                }
+            }
+        }
+        m.appendTail(visibleBuf);
+        String cleanReply = visibleBuf.toString().replaceAll("\\n{3,}", "\n\n").trim();
+
+        if (!savedDocs.isEmpty()) {
+            ConsultationMemoryDocument last = savedDocs.get(savedDocs.size() - 1);
+            String normVisible = VietnameseSemanticScorer.normalizeVietnamese(cleanReply);
+            if (!normVisible.contains("da luu") && !normVisible.contains("da ghi nho") && !normVisible.contains("da cap nhat")) {
+                cleanReply = cleanReply + "\n\n(Đã tự động lưu vào Trí nhớ riêng: " + last.getCanonicalQuestion() + ")";
+            } else if (cleanReply.isBlank()) {
+                cleanReply = "Đã lưu vào Trí nhớ riêng: " + last.getCanonicalQuestion() + " → " + last.getVerifiedAnswer();
+            }
+            return new PersonalAiReply(
+                    cleanReply,
+                    anyEvolved ? "UPDATED" : "LEARNED",
+                    last.getId() != null ? last.getId() : "",
+                    last.getCanonicalQuestion(),
+                    last.getVerifiedAnswer(),
+                    true,
+                    false,
+                    sources != null ? sources : List.of()
+            );
+        }
+
+        if (!sources.isEmpty()) {
+            String bestId = String.valueOf(sources.get(0).getOrDefault("id", ""));
+            String bestQ = String.valueOf(sources.get(0).getOrDefault("question", ""));
+            return new PersonalAiReply(cleanReply, defaultActionType, bestId, bestQ, cleanReply, false, false, sources);
+        }
+        return simpleReply(cleanReply, defaultActionType);
+    }
+
+    private static String buildMemoriesSummaryText(List<ConsultationMemoryDocument> memories, int maxItems) {
+        if (memories == null || memories.isEmpty()) {
+            return "";
+        }
+        StringBuilder memSb = new StringBuilder();
+        int limit = Math.min(memories.size(), maxItems);
+        for (int i = 0; i < limit; i++) {
+            ConsultationMemoryDocument m = memories.get(i);
+            String cat = (m.getCategory() != null && !m.getCategory().isBlank()) ? m.getCategory().trim() : "Trí nhớ";
+            memSb.append("- [").append(cat).append("] [").append(m.getCanonicalQuestion()).append("]: ")
+                    .append(m.getVerifiedAnswer()).append("\n");
+        }
+        return memSb.toString();
+    }
+
     private String callGeminiTrainerSafe(
             String displayName,
             UserHabitProfileDocument profile,
@@ -706,15 +1121,9 @@ public class PersonalAiTrainerService {
     ) {
         try {
             String habitSummary = userHabitLearningService.buildPersonalizationHint(profile.getUserId());
-            StringBuilder memSb = new StringBuilder();
-            int limit = Math.min(memories.size(), 10);
-            for (int i = 0; i < limit; i++) {
-                ConsultationMemoryDocument m = memories.get(i);
-                memSb.append("- [").append(m.getCanonicalQuestion()).append("]: ")
-                        .append(m.getVerifiedAnswer()).append("\n");
-            }
+            String memSummary = buildMemoriesSummaryText(memories, 25);
             var future = geminiAiService.generatePersonalTrainerReplyAsync(
-                    displayName, habitSummary, memSb.toString(), userMsg,
+                    displayName, habitSummary, memSummary, userMsg,
                     history != null ? history : List.of(), linkedConvTitle, linkedConvLines
             );
             String out = future != null ? future.get(20, TimeUnit.SECONDS) : "";

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -214,5 +215,71 @@ class PersonalAiTrainerServiceTest {
         );
         assertEquals("CHAT_DRAFT", draftedOnline.actionType());
         assertTrue(draftedOnline.reply().contains("OLED 6.8 inch"), "Online soạn trực tiếp từ Gemini + chat context: " + draftedOnline.reply());
+    }
+
+    @Test
+    void autoSavesProductListAdditiveUpdateAndSeparateProductDetails() {
+        var catRes = ask("Bên mình bán 3 sản phẩm: Mate 80, Mate 90 và Mate 100");
+        assertTrue(catRes.memoryChanged(), "Phải tự động lưu danh sách sản phẩm: " + catRes.reply());
+        assertEquals("LEARNED", catRes.actionType());
+        var mems = orgService.listPersonalMemories(KEYS, "ALL");
+        assertEquals(1, mems.size());
+        assertEquals("Danh mục sản phẩm", mems.get(0).getCategory());
+        assertTrue(mems.get(0).getVerifiedAnswer().contains("Mate 80")
+                && mems.get(0).getVerifiedAnswer().contains("Mate 90")
+                && mems.get(0).getVerifiedAnswer().contains("Mate 100"));
+
+        var addRes = ask("Thêm Mate 110 vào danh sách sản phẩm");
+        assertTrue(addRes.memoryChanged());
+        var mergedMems = orgService.listPersonalMemories(KEYS, "ALL");
+        assertEquals(1, mergedMems.size());
+        assertTrue(mergedMems.get(0).getVerifiedAnswer().contains("Mate 80")
+                        && mergedMems.get(0).getVerifiedAnswer().contains("Mate 110"),
+                "Thêm sản phẩm phải gộp giữ lại cả danh sách cũ: " + mergedMems.get(0).getVerifiedAnswer());
+
+        var p80 = ask("Giá Mate 80 là 19 triệu");
+        var p90 = ask("Giá Mate 90 là 24 triệu");
+        assertTrue(p80.memoryChanged() && p90.memoryChanged());
+        assertEquals(3, orgService.listPersonalMemories(KEYS, "ALL").size(),
+                "Mate 80 và Mate 90 là 2 model khác nhau nên tuyệt đối không được ghi đè nhau");
+    }
+
+    @Test
+    void saveFromHistoryCommandWithTelexTypoAndTrailingSelfEchoPersistsCatalog() {
+        List<Map<String, String>> hist = List.of(
+                Map.of("role", "user", "text", "tôi bán Mate 80, Mate 90 và Mate 100"),
+                Map.of("role", "model", "text", "Dạ, em ghi nhận danh sách 3 sản phẩm của bên mình rồi ạ: Mate 80, Mate 90 và Mate 100."),
+                Map.of("role", "user", "text", "luư vào trí nhớ đi")
+        );
+        var res = trainer.handleMessage(USER_ID, DISPLAY_NAME, USERNAME, USER_ID, "USER", KEYS, "luư vào trí nhớ đi", hist);
+        assertTrue(res.memoryChanged(), "Lệnh 'luư vào trí nhớ đi' phải lưu danh sách sản phẩm từ hội thoại: " + res.reply());
+        var mems = orgService.listPersonalMemories(KEYS, "ALL");
+        assertEquals(1, mems.size());
+        assertTrue(mems.get(0).getVerifiedAnswer().contains("Mate 80")
+                && mems.get(0).getVerifiedAnswer().contains("Mate 90")
+                && mems.get(0).getVerifiedAnswer().contains("Mate 100"));
+    }
+
+    @Test
+    void appliesGeminiSaveMemoryDirectiveAndStripsHiddenTag() {
+        GeminiAiService mockGem = mock(GeminiAiService.class);
+        when(mockGem.isConfigured()).thenReturn(true);
+        when(mockGem.generateEmbeddingAsync(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
+        when(mockGem.generatePersonalTrainerReplyAsync(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture(
+                        "Dạ em đã lưu 3 dòng máy vào bộ nhớ riêng rồi ạ!\n"
+                                + "[[SAVE_MEMORY | category=Danh mục sản phẩm | question=Danh sách sản phẩm đang bán | answer=Mate 80, Mate 90, Mate 100]]"
+                ));
+
+        PersonalAiTrainerService onlineTrainer = new PersonalAiTrainerService(orgService, habitService, mockGem);
+        var res = onlineTrainer.handleMessage(USER_ID, DISPLAY_NAME, USERNAME, USER_ID, "USER", KEYS, "cập nhật giúp nha", List.of());
+
+        assertTrue(res.memoryChanged(), "Thẻ SAVE_MEMORY của Gemini phải kích hoạt lưu vào SQLite");
+        assertEquals("LEARNED", res.actionType());
+        assertFalse(res.reply().contains("[[SAVE_MEMORY"), "Thẻ ẩn không được lộ ra giao diện: " + res.reply());
+        var saved = orgService.listPersonalMemories(KEYS, "ALL");
+        assertEquals(1, saved.size());
+        assertEquals("Danh mục sản phẩm", saved.get(0).getCategory());
+        assertTrue(saved.get(0).getVerifiedAnswer().contains("Mate 100"));
     }
 }
