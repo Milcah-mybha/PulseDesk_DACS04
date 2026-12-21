@@ -7,6 +7,7 @@ import javafx.animation.ParallelTransition;
 import javafx.animation.PauseTransition;
 import javafx.animation.ScaleTransition;
 import javafx.animation.TranslateTransition;
+import javafx.application.Platform;
 import javafx.geometry.Bounds;
 import javafx.geometry.Pos;
 import javafx.scene.CacheHint;
@@ -16,6 +17,7 @@ import javafx.scene.Scene;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.Control;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.effect.GaussianBlur;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
@@ -32,6 +34,7 @@ import javafx.scene.paint.LinearGradient;
 import javafx.scene.paint.RadialGradient;
 import javafx.scene.paint.Stop;
 import javafx.scene.shape.Circle;
+import javafx.scene.shape.Rectangle;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.shape.StrokeLineCap;
 import javafx.scene.shape.StrokeLineJoin;
@@ -51,7 +54,6 @@ public final class UiKit {
     // Clean 24x24 vector SVG paths
     public static final String ICON_CHAT = "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.2L4 17.2V4h16v12z";
     public static final String ICON_AI_SPARKLE = "M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2zm6.5 12l1.1 3 3 1.1-3 1.1-1.1 3-1.1-3-3-1.1 3-1.1 1.1-3z";
-    public static final String ICON_KNOWLEDGE = "M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4zm0 16v-5.5l2.5-1.5 2.5 1.5V4h7v16H6z";
     public static final String ICON_POLICY = "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 2.2l7 3.1V11c0 4.5-3 8.7-7 9.9-4-1.2-7-5.4-7-9.9V6.3l7-3.1zm-1 11.4l5.3-5.3-1.4-1.4L11 11.8 9.1 9.9l-1.4 1.4L11 14.6z";
     public static final String ICON_SETTINGS = "M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.02 7.02 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.49-.42h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.58.23-1.13.54-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.4 1.05.71 1.63.94l.36 2.54c.04.24.25.42.49.42h3.84c.24 0 .45-.18.49-.42l.36-2.54c.58-.23 1.13-.54 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z";
     public static final String ICON_LOGOUT = "M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z";
@@ -111,7 +113,8 @@ public final class UiKit {
         TooltipOverlay() {
             layer.setMouseTransparent(true);
             layer.setPickOnBounds(false);
-            layer.setManaged(true);
+            layer.setManaged(false);
+            layer.setMinSize(0, 0);
 
             label.getStyleClass().add("in-scene-tooltip");
             label.setMouseTransparent(true);
@@ -215,15 +218,25 @@ public final class UiKit {
             wallpaperView.setPreserveRatio(false);
             wallpaperView.setSmooth(true);
             wallpaperView.setMouseTransparent(true);
+            wallpaperView.setManaged(false);
             wallpaperView.fitWidthProperty().bind(root.widthProperty());
             wallpaperView.fitHeightProperty().bind(root.heightProperty());
             wallpaperView.setVisible(false);
 
             dimOverlay.setMouseTransparent(true);
             dimOverlay.setPickOnBounds(false);
+            dimOverlay.setMinSize(0, 0);
+            dimOverlay.setPrefSize(0, 0);
+            dimOverlay.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
 
             orbLayer.setMouseTransparent(true);
             orbLayer.setPickOnBounds(false);
+            orbLayer.setManaged(false);
+            orbLayer.setMinSize(0, 0);
+            Rectangle orbClip = new Rectangle();
+            orbClip.widthProperty().bind(root.widthProperty());
+            orbClip.heightProperty().bind(root.heightProperty());
+            orbLayer.setClip(orbClip);
 
             orb1 = makeOrb(320, Color.web("#38BDF8", 0.30));
             orb2 = makeOrb(280, Color.web("#A78BFA", 0.25));
@@ -292,6 +305,12 @@ public final class UiKit {
     public static StackPane wrapAmbientBackdrop(Node content) {
         StackPane root = new StackPane();
         root.getStyleClass().add("ambient-backdrop");
+        root.setMinSize(0, 0);
+        root.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        Rectangle rootClip = new Rectangle();
+        rootClip.widthProperty().bind(root.widthProperty());
+        rootClip.heightProperty().bind(root.heightProperty());
+        root.setClip(rootClip);
 
         BackdropController ctrl = new BackdropController(root);
         root.getProperties().put(BACKDROP_CTRL_KEY, ctrl);
@@ -316,6 +335,8 @@ public final class UiKit {
         Pane orbs = new Pane();
         orbs.setMouseTransparent(true);
         orbs.setPickOnBounds(false);
+        orbs.setManaged(false);
+        orbs.setMinSize(0, 0);
 
         GlassTheme theme = GlassThemeManager.getTheme();
         Circle orb1 = makeOrb(280, Color.web(theme.orb1Hex(), theme.orb1Alpha()));
@@ -778,5 +799,53 @@ public final class UiKit {
         String first = parts[0].substring(0, 1);
         String last = parts[parts.length - 1].substring(0, 1);
         return (first + last).toUpperCase();
+    }
+
+    private static final String AUTO_SCROLL_PENDING_KEY = "pulsedesk.autoScrollPending";
+
+    /**
+     * Gắn cơ chế tự cuộn xuống đáy bền vững cho ScrollPane:
+     * khi nội dung giãn chiều cao sau bố cục/wrap text, tự kéo thanh cuộn xuống 1.0 nếu đang chờ cuộn.
+     */
+    public static void attachAutoScrollToBottom(ScrollPane scroll, Region content) {
+        if (scroll == null || content == null) return;
+        content.heightProperty().addListener((obs, oldH, newH) -> {
+            if (newH != null && oldH != null && newH.doubleValue() > oldH.doubleValue()
+                    && Boolean.TRUE.equals(scroll.getProperties().get(AUTO_SCROLL_PENDING_KEY))) {
+                Platform.runLater(() -> {
+                    scroll.layout();
+                    scroll.setVvalue(1.0);
+                });
+            }
+        });
+        scroll.addEventFilter(javafx.scene.input.ScrollEvent.SCROLL, ev -> {
+            if (ev.getDeltaY() > 0) {
+                scroll.getProperties().put(AUTO_SCROLL_PENDING_KEY, Boolean.FALSE);
+            }
+        });
+    }
+
+    /**
+     * Cuộn ScrollPane xuống tận cuối sau cả lượt CSS/layout và lượt reflow tiếp theo.
+     */
+    public static void scrollToBottom(ScrollPane scroll) {
+        if (scroll == null) return;
+        scroll.getProperties().put(AUTO_SCROLL_PENDING_KEY, Boolean.TRUE);
+        Platform.runLater(() -> {
+            if (scroll.getContent() != null) {
+                scroll.getContent().applyCss();
+                if (scroll.getContent() instanceof Parent p) {
+                    p.layout();
+                }
+            }
+            scroll.layout();
+            scroll.setVvalue(1.0);
+            Platform.runLater(() -> {
+                if (Boolean.TRUE.equals(scroll.getProperties().get(AUTO_SCROLL_PENDING_KEY))) {
+                    scroll.layout();
+                    scroll.setVvalue(1.0);
+                }
+            });
+        });
     }
 }

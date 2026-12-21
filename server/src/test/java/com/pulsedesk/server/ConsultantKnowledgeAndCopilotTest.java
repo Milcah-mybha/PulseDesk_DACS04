@@ -444,8 +444,8 @@ class ConsultantKnowledgeAndCopilotTest {
 
         TestStack stack = buildStack(copiedDb);
         String lanHint = stack.habitService().buildPersonalizationHint("lan.cskh@pulsedesk.vn");
-        assertTrue(lanHint.contains("Dạ / Anh-Chị"),
-                "Hồ sơ thói quen lan_cskh_pulsedesk_vn trên DB thực tế phải có Dạ / Anh-Chị: " + lanHint);
+        assertTrue(lanHint.contains("xưng hô quen thuộc:"),
+                "Hồ sơ thói quen lan_cskh_pulsedesk_vn trên DB thực tế phải có thông tin xưng hô: " + lanHint);
 
         assertEightLaptopQueries(
                 stack.ragEngine(),
@@ -453,5 +453,157 @@ class ConsultantKnowledgeAndCopilotTest {
                 "dm_live_demo__lan_cskh_pulsedesk_vn",
                 lanHint
         );
+    }
+
+    @Test
+    void offlineFallbackHandlesVietnameseAbbreviationsAndProductQuestionsDirectly() throws Exception {
+        TestStack stack = buildStack(tempDir.resolve("offline_questions.db"));
+
+        // Exact screenshot scenario: "bên b có mate 90 kh" with empty KB
+        var stockRes = stack.ragEngine().generateContextualSuggestions(
+                "dm_quan__lan",
+                "Trần Minh Quân",
+                "DM",
+                "USER",
+                "Nguyễn Thị Lan",
+                "",
+                "lan.cskh@pulsedesk.vn",
+                List.of("[Trần Minh Quân]: hi", "[BẠN - Nguyễn Thị Lan]: hi b", "[Trần Minh Quân]: mình hỏi chút", "[Trần Minh Quân]: bên b có mate 90 kh"),
+                List.of("hi b"),
+                false,
+                "Trần Minh Quân",
+                "bên b có mate 90 kh"
+        );
+        assertEquals(3, stockRes.suggestions().size());
+        String stockJoined = stockRes.suggestions().stream().map(s -> s.text().toLowerCase(Locale.ROOT)).reduce("", (a, b) -> a + " | " + b);
+        assertTrue(stockJoined.contains("mate 90"), "Phải nhắc đúng sản phẩm mate 90: " + stockJoined);
+        assertTrue(stockJoined.contains("tồn kho"), "Phải trả lời đúng ý hỏi còn hàng: " + stockJoined);
+        assertFalse(stockJoined.contains("nắm được thông tin rồi"), "Không được trả lời câu vô nghĩa: " + stockJoined);
+        assertFalse(stockJoined.contains("triển khai theo hướng này"), "Không được trả lời văn mẫu họp nhóm: " + stockJoined);
+        assertFalse(stockJoined.contains("phần bên b có mate 90 kh"), "Không được lặp nguyên câu thô của khách: " + stockJoined);
+
+        // Price inquiry with abbreviation "bn"
+        var priceRes = stack.ragEngine().generateContextualSuggestions(
+                "dm_quan__lan", "Trần Minh Quân", "DM", "USER", "Nguyễn Thị Lan", "", "lan.cskh@pulsedesk.vn",
+                List.of("[Trần Minh Quân]: giá iPhone 16 Pro bn vậy"), List.of(), false, "Trần Minh Quân", "giá iPhone 16 Pro bn vậy"
+        );
+        String pricePrimary = priceRes.primarySuggestion().toLowerCase(Locale.ROOT);
+        assertTrue(pricePrimary.contains("iphone 16 pro") && pricePrimary.contains("giá"),
+                "Phải trả lời đúng ý hỏi giá iPhone 16 Pro: " + priceRes.primarySuggestion());
+
+        // Lead-in phrase "mình hỏi chút"
+        var leadRes = stack.ragEngine().generateContextualSuggestions(
+                "dm_quan__lan", "Trần Minh Quân", "DM", "USER", "Nguyễn Thị Lan", "", "lan.cskh@pulsedesk.vn",
+                List.of("[Trần Minh Quân]: mình hỏi chút"), List.of(), false, "Trần Minh Quân", "mình hỏi chút"
+        );
+        assertTrue(leadRes.primarySuggestion().toLowerCase(Locale.ROOT).contains("hỏi"),
+                "Phải mời khách hỏi thẳng vấn đề: " + leadRes.primarySuggestion());
+
+        // Verb phrase guard: "có gửi file chưa" must NOT be mistaken as product stock inquiry
+        var verbRes = stack.ragEngine().generateContextualSuggestions(
+                "dm_peer", "Nam", "DM", "USER", "Lan", "", "lan@pulsedesk.vn",
+                List.of("[Nam]: có gửi file chưa"), List.of(), false, "Nam", "có gửi file chưa"
+        );
+        assertFalse(verbRes.primarySuggestion().toLowerCase(Locale.ROOT).contains("tồn kho"),
+                "Không được hiểu nhầm câu gửi file là hỏi tồn kho: " + verbRes.primarySuggestion());
+
+        // Domain concept follow-up even when KB is empty
+        var installmentRes = stack.ragEngine().generateContextualSuggestions(
+                "dm_quan__lan", "Trần Minh Quân", "DM", "USER", "Nguyễn Thị Lan", "", "lan.cskh@pulsedesk.vn",
+                List.of("[Trần Minh Quân]: trả góp 0% cần gì kh"), List.of(), false, "Trần Minh Quân", "trả góp 0% cần gì kh"
+        );
+        assertTrue(installmentRes.primarySuggestion().toLowerCase(Locale.ROOT).contains("trả góp"),
+                "Phải tận dụng gợi ý trả góp dù kho tri thức chưa khớp: " + installmentRes.primarySuggestion());
+    }
+
+    @Test
+    void dmConversationDistinguishesBuyerFromSellerEvenWithSeededSellerKnowledge() throws Exception {
+        TestStack stack = buildStack(tempDir.resolve("role_perspective.db"));
+        seedLaptopPublicDataset(stack.orgService());
+
+        // Perspective 1: Trần Minh Quân (buyer/asker) receives Lan's seller reply "Dạ để em kiểm tra tồn kho mate 90..."
+        try (var ignored = OrgKnowledgeInheritanceService.openRetrievalScope(
+                Set.of("admin_minh_pulsedesk_vn"), "dm_admin_minh__lan_cskh", "")) {
+            var buyerRes = stack.ragEngine().generateContextualSuggestions(
+                    "dm_admin_minh__lan_cskh",
+                    "Nguyễn Thị Lan",
+                    "DM",
+                    "USER",
+                    "Trần Minh Quân",
+                    "",
+                    "admin.minh@pulsedesk.vn",
+                    List.of(
+                            "[BẠN - Trần Minh Quân]: mình hỏi chút",
+                            "[BẠN - Trần Minh Quân]: bên b có mate 90 kh",
+                            "[Nguyễn Thị Lan]: Dạ để em kiểm tra tồn kho mate 90 rồi báo lại anh/chị ngay ạ."
+                    ),
+                    List.of("mình hỏi chút", "bên b có mate 90 kh"),
+                    false,
+                    "Nguyễn Thị Lan",
+                    "Dạ để em kiểm tra tồn kho mate 90 rồi báo lại anh/chị ngay ạ."
+            );
+            assertEquals(3, buyerRes.suggestions().size());
+            assertTrue(buyerRes.citations().isEmpty(), "Người mua không được nhận trích dẫn FAQ của người bán");
+            String buyerJoined = buyerRes.suggestions().stream()
+                    .map(s -> s.text().toLowerCase(Locale.ROOT))
+                    .reduce("", (a, b) -> a + " | " + b);
+            assertTrue(buyerJoined.contains("mate 90"), "Phải bám đúng sản phẩm mate 90: " + buyerJoined);
+            assertFalse(buyerJoined.contains("bên em vẫn còn hàng"), "Người mua không được nhại câu người bán: " + buyerJoined);
+            assertFalse(buyerJoined.contains("anh/chị đặt hôm nay"), "Người mua không được nhại câu chốt đơn của shop: " + buyerJoined);
+            assertFalse(buyerJoined.contains("giao hỏa tốc 2h cho bạn"), "Người mua không được đóng vai shop: " + buyerJoined);
+
+            // Perspective 1b: Seller confirms stock -> buyer gets follow-up questions (price/COD/hold)
+            var buyerAfterConfirm = stack.ragEngine().generateContextualSuggestions(
+                    "dm_admin_minh__lan_cskh",
+                    "Nguyễn Thị Lan",
+                    "DM",
+                    "USER",
+                    "Trần Minh Quân",
+                    "",
+                    "admin.minh@pulsedesk.vn",
+                    List.of(
+                            "[BẠN - Trần Minh Quân]: bên b có mate 90 kh",
+                            "[Nguyễn Thị Lan]: Dạ hiện mẫu máy bên em vẫn còn hàng mới 100% nguyên seal tại kho ạ."
+                    ),
+                    List.of("bên b có mate 90 kh"),
+                    false,
+                    "Nguyễn Thị Lan",
+                    "Dạ hiện mẫu máy bên em vẫn còn hàng mới 100% nguyên seal tại kho ạ."
+            );
+            assertTrue(buyerAfterConfirm.citations().isEmpty());
+            String afterJoined = buyerAfterConfirm.suggestions().stream()
+                    .map(s -> s.text().toLowerCase(Locale.ROOT))
+                    .reduce("", (a, b) -> a + " | " + b);
+            assertTrue(afterJoined.contains("giá") && afterJoined.contains("mate 90"),
+                    "Người mua phải được gợi ý hỏi giá/giữ máy tiếp theo: " + afterJoined);
+        }
+
+        // Perspective 2: Nguyễn Thị Lan (seller/consultant) receives Quân's question "bên b có mate 90 kh"
+        try (var ignored = OrgKnowledgeInheritanceService.openRetrievalScope(
+                Set.of("lan_cskh_pulsedesk_vn"), "dm_admin_minh__lan_cskh", "")) {
+            var sellerRes = stack.ragEngine().generateContextualSuggestions(
+                    "dm_admin_minh__lan_cskh",
+                    "Trần Minh Quân",
+                    "DM",
+                    "USER",
+                    "Nguyễn Thị Lan",
+                    "",
+                    "lan.cskh@pulsedesk.vn",
+                    List.of(
+                            "[Trần Minh Quân]: mình hỏi chút",
+                            "[Trần Minh Quân]: bên b có mate 90 kh"
+                    ),
+                    List.of("hi b"),
+                    false,
+                    "Trần Minh Quân",
+                    "bên b có mate 90 kh"
+            );
+            assertFalse(sellerRes.suggestions().isEmpty());
+            String sellerJoined = sellerRes.suggestions().stream()
+                    .map(s -> s.text().toLowerCase(Locale.ROOT))
+                    .reduce("", (a, b) -> a + " | " + b);
+            assertTrue(sellerJoined.contains("tồn kho") || sellerJoined.contains("còn hàng"),
+                    "Người bán phải nhận được gợi ý kiểm tra/trả lời tồn kho: " + sellerJoined);
+        }
     }
 }

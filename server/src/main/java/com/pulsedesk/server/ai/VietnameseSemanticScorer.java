@@ -22,6 +22,7 @@ public final class VietnameseSemanticScorer {
             "duoc", "co", "khong", "lam", "sao", "nhu", "the", "nao", "voi", "va",
             "o", "trong", "khi", "da", "se", "nhung", "cac", "mot", "ve", "sau", "nay",
             "xin", "hoi", "giup", "nhe", "a", "ah", "vua", "roi",
+            "ai", "dau", "may", "bo", "di", "ra", "vao",
             "khach", "hang", "san", "pham", "nguoi", "dung", "he", "thong"
     ));
 
@@ -29,7 +30,8 @@ public final class VietnameseSemanticScorer {
             "toi", "em", "anh", "chi", "minh", "ban", "la", "cua", "cho", "thi",
             "voi", "va", "o", "trong", "khi", "da", "se", "nhung", "cac", "mot",
             "ve", "nay", "kia", "nhu", "the", "nao", "xin", "giup", "gium", "nhe",
-            "nha", "a", "ah", "ha", "vay", "duoc", "kh", "ko", "co", "gi"
+            "nha", "a", "ah", "ha", "vay", "duoc", "kh", "ko", "co", "gi",
+            "ai", "sao", "dau", "may", "bi", "bo", "di", "ra", "vao"
     ));
 
     private static final Set<String> GENERIC_FILLER_TOKENS = new HashSet<>(Arrays.asList(

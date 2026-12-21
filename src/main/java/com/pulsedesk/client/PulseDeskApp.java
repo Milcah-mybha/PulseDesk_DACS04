@@ -8,11 +8,14 @@ import com.pulsedesk.client.service.UdpHeartbeatClient;
 import com.pulsedesk.client.service.UdpMulticastClient;
 import com.pulsedesk.client.ui.AuthView;
 import com.pulsedesk.client.ui.MainWorkspaceView;
+import com.pulsedesk.client.ui.ResponsiveLayout;
 import com.pulsedesk.client.ui.UiKit;
 import javafx.application.Application;
 import javafx.application.Platform;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Scene;
 import javafx.scene.image.Image;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 
 import java.io.InputStream;
@@ -33,8 +36,9 @@ public class PulseDeskApp extends Application {
     public void start(Stage stage) {
         this.primaryStage = stage;
         stage.setTitle("PulseDesk — Hệ thống CSKH & Tư vấn nội bộ");
-        stage.setMinWidth(1040);
-        stage.setMinHeight(680);
+        stage.setMinWidth(420);
+        stage.setMinHeight(480);
+        stage.setResizable(true);
 
         try (InputStream logoStream = getClass().getResourceAsStream("/assets/logo.png")) {
             if (logoStream != null) {
@@ -58,9 +62,11 @@ public class PulseDeskApp extends Application {
         multicastClient.stop();
 
         AuthView authView = new AuthView(apiClient, this::onAuthenticated);
+        boolean wasMax = primaryStage.isMaximized();
         Scene scene = createStyledScene(authView, 1120, 740);
         primaryStage.setScene(scene);
         primaryStage.setTitle("PulseDesk — Đăng nhập");
+        if (wasMax) primaryStage.setMaximized(true);
     }
 
     private void onAuthenticated(UserSession session) {
@@ -80,15 +86,32 @@ public class PulseDeskApp extends Application {
                         showAuthScreen();
                     }
             );
+            boolean wasMax = primaryStage.isMaximized();
             Scene scene = createStyledScene(currentWorkspace, 1280, 800);
             primaryStage.setScene(scene);
             String handle = session.displayHandle().isEmpty() ? "" : " (" + session.displayHandle() + ")";
             primaryStage.setTitle("PulseDesk — " + session.bestDisplayName() + handle);
+            if (wasMax) primaryStage.setMaximized(true);
         });
     }
 
     private Scene createStyledScene(javafx.scene.Parent root, double width, double height) {
-        Scene scene = new Scene(root, width, height);
+        double targetW = width;
+        double targetH = height;
+        if (primaryStage != null && primaryStage.isShowing() && primaryStage.getScene() != null) {
+            double curW = primaryStage.getScene().getWidth();
+            double curH = primaryStage.getScene().getHeight();
+            if (curW >= 420 && curH >= 480) {
+                targetW = curW;
+                targetH = curH;
+            }
+        } else {
+            Rectangle2D vb = Screen.getPrimary().getVisualBounds();
+            double[] clamped = ResponsiveLayout.clampModalSize(width, height, vb.getWidth(), vb.getHeight());
+            targetW = clamped[0];
+            targetH = clamped[1];
+        }
+        Scene scene = new Scene(root, targetW, targetH);
         var cssUrl = getClass().getResource("/styles/pulsedesk.css");
         if (cssUrl != null) {
             scene.getStylesheets().add(cssUrl.toExternalForm());

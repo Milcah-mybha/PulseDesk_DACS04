@@ -369,7 +369,6 @@ public class PulseTcpSocketServer {
                 String convType = isGroup ? "GROUP" : (SupportShiftAndLockService.isSupportConversation(conversationId) ? "SUPPORT" : "DM");
 
                 List<String> recentLines = new ArrayList<>();
-                boolean includesCurrent = false;
                 try {
                     List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
                             .get(3, TimeUnit.SECONDS);
@@ -379,7 +378,9 @@ public class PulseTcpSocketServer {
                                         && !m.isRecalled()
                                         && m.getSenderType() != SenderType.SYSTEM
                                         && m.getSenderType() != SenderType.AI_ASSISTANT
+                                        && (userMessage.getId() == null || !userMessage.getId().equals(m.getId()))
                                         && ((m.getContent() != null && !m.getContent().isBlank()
+                                                && !containsAiMention(m.getContent())
                                                 && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
                                             || (m.getAttachment() != null && m.getAttachment().getFileName() != null
                                                 && !m.getAttachment().getFileName().isBlank())))
@@ -389,9 +390,6 @@ public class PulseTcpSocketServer {
                                 .withZone(ZoneId.systemDefault());
                         for (int i = start; i < valid.size(); i++) {
                             MessageDocument m = valid.get(i);
-                            if (userMessage.getId() != null && userMessage.getId().equals(m.getId())) {
-                                includesCurrent = true;
-                            }
                             boolean mine = !askerKey.isBlank()
                                     && askerKey.equals(ApiSessionManager.normalizeAccountKey(m.getSenderId()));
                             String label = resolveDisplayWithNickname(m.getSenderId(), m.getSenderName(), nicknames);
@@ -408,7 +406,7 @@ public class PulseTcpSocketServer {
                     }
                 } catch (Exception ignored) {
                 }
-                if (!includesCurrent && userMessage.getContent() != null && !userMessage.getContent().isBlank()) {
+                if (recentLines.isEmpty() && userMessage.getContent() != null && !userMessage.getContent().isBlank()) {
                     Instant ts = userMessage.getTimestamp() != null ? userMessage.getTimestamp() : Instant.now();
                     String tsNow = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
                             .withZone(ZoneId.systemDefault()).format(ts);

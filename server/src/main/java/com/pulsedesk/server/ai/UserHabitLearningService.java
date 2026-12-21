@@ -85,15 +85,14 @@ public class UserHabitLearningService {
             trimToTopEntries(profile.getTopicCounts(), MAX_TOPICS);
         }
 
-        String detectedSalutation = detectSalutation(redacted);
-        if (!detectedSalutation.isBlank()) {
-            profile.setPreferredSalutation(detectedSalutation);
-        }
-
         String hourKey = String.valueOf(LocalTime.now(ZoneId.systemDefault()).getHour());
         profile.getActiveHours().merge(hourKey, 1, Integer::sum);
 
         if (trackPhraseAndCount) {
+            String detectedSalutation = detectSalutation(redacted);
+            if (!detectedSalutation.isBlank()) {
+                profile.setPreferredSalutation(detectedSalutation);
+            }
             profile.setMessageCount(profile.getMessageCount() + 1);
             if (redacted.length() >= MIN_PHRASE_LEN && redacted.length() <= MAX_PHRASE_LEN) {
                 profile.getPhraseCounts().merge(redacted, 1, Integer::sum);
@@ -109,6 +108,18 @@ public class UserHabitLearningService {
         String key = ApiSessionManager.normalizeAccountKey(rawUserId);
         UserHabitProfileDocument profile = getOrCreateDefaultProfile(key);
         profile.setLearningEnabled(enabled);
+        profile.setUpdatedAt(Instant.now());
+        return repository.save(profile);
+    }
+
+    public synchronized UserHabitProfileDocument setPreferredSalutation(String rawUserId, String salutation) {
+        String key = ApiSessionManager.normalizeAccountKey(rawUserId);
+        UserHabitProfileDocument profile = getOrCreateDefaultProfile(key);
+        String clean = salutation == null ? "" : salutation.replaceAll("\\s+", " ").trim();
+        if (clean.length() > 40) {
+            clean = clean.substring(0, 40).trim();
+        }
+        profile.setPreferredSalutation(clean);
         profile.setUpdatedAt(Instant.now());
         return repository.save(profile);
     }

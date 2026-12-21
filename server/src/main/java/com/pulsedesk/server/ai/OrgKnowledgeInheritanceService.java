@@ -988,6 +988,8 @@ public class OrgKnowledgeInheritanceService {
 
         if ("DELETE".equals(normAction)) {
             memoryMirror.remove(doc.getId());
+            syncedRemoteMemoryIds.remove(doc.getId());
+            memoriesLoadedAtMs = 0L;
             try {
                 memoryRepository.deleteById(doc.getId());
             } catch (Exception ex) {
@@ -1643,13 +1645,78 @@ public class OrgKnowledgeInheritanceService {
                 .toList();
     }
 
+    public Optional<ConsultationMemoryDocument> saveOrEvolvePersonalMemory(
+            String ownerUserId,
+            String contributorId,
+            String contributorName,
+            String contributorRole,
+            String question,
+            String answer,
+            String category
+    ) {
+        String ownerKey = com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(ownerUserId);
+        if (ownerKey.isBlank()) {
+            return Optional.empty();
+        }
+        String cleanA = PiiRedactor.redact(answer, null).redactedText().trim();
+        String cleanQ = PiiRedactor.redact(question != null ? question : "", null).redactedText().trim();
+        if (cleanQ.isBlank() || cleanA.isBlank()) {
+            return Optional.empty();
+        }
+        String cat = (category != null && !category.isBlank()) ? category.trim() : "Trí nhớ cá nhân";
+        String msgId = "trainer_" + System.currentTimeMillis();
+
+        Optional<ConsultationMemoryDocument> evolved = evolveOrTouchScopedMemory(
+                SCOPE_PERSONAL,
+                ownerKey,
+                "",
+                "personal_trainer",
+                cleanQ,
+                cleanA,
+                cat,
+                msgId
+        );
+        if (evolved.isPresent()) {
+            ConsultationMemoryDocument doc = evolved.get();
+            doc.setReviewedBy("Dạy trực tiếp qua Trợ lý AI");
+            doc.setReviewedAt(Instant.now());
+            return Optional.of(saveMemory(doc));
+        }
+
+        ConsultationMemoryDocument saved = captureManualKnowledge(
+                cleanQ,
+                cleanA,
+                cat,
+                "Cá nhân",
+                SCOPE_PERSONAL,
+                contributorId,
+                contributorName,
+                contributorRole,
+                "personal_trainer",
+                msgId,
+                false,
+                true,
+                ownerKey,
+                ""
+        );
+        saved.setReviewedBy("Dạy trực tiếp qua Trợ lý AI");
+        saved.setReviewedAt(Instant.now());
+        return Optional.of(saveMemory(saved));
+    }
+
     public List<ConsultationMemoryDocument> listPersonalMemories(Set<String> callerKeys, String statusFilter) {
         if (callerKeys == null || callerKeys.isEmpty()) return List.of();
         String filter = statusFilter != null ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
         return loadAllMemories().stream()
                 .filter(m -> SCOPE_PERSONAL.equalsIgnoreCase(m.getScope()))
                 .filter(m -> callerKeys.contains(com.pulsedesk.server.security.ApiSessionManager.normalizeAccountKey(m.getOwnerUserId())))
-                .filter(m -> "ALL".equals(filter) || filter.isEmpty() || filter.equalsIgnoreCase(m.getApprovalStatus()))
+                .filter(m -> {
+                    String st = m.getApprovalStatus() != null ? m.getApprovalStatus().toUpperCase(Locale.ROOT) : "";
+                    if ("ALL".equals(filter) || filter.isEmpty()) {
+                        return !"REJECTED".equals(st) && !"DELETED".equals(st) && !"SUPERSEDED".equals(st);
+                    }
+                    return filter.equalsIgnoreCase(st);
+                })
                 .toList();
     }
 

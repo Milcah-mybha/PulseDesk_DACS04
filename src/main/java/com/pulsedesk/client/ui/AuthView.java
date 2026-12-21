@@ -88,20 +88,16 @@ public class AuthView extends StackPane {
         this.onAuthenticated = onAuthenticated;
 
         getStyleClass().add("auth-root");
-
-        HBox layout = new HBox(32);
-        layout.setAlignment(Pos.CENTER);
-        layout.setFillHeight(false);
-        layout.setMaxWidth(1040);
+        setMinSize(0, 0);
 
         VBox brandCard = buildBrandPane();
         VBox formCard = buildFormCard();
         this.formCardRef = formCard;
-        HBox.setHgrow(brandCard, Priority.SOMETIMES);
-        HBox.setHgrow(formCard, Priority.SOMETIMES);
-        layout.getChildren().addAll(brandCard, formCard);
 
-        StackPane viewportCenter = new StackPane(layout);
+        StackPane layoutHost = new StackPane();
+        layoutHost.setAlignment(Pos.CENTER);
+
+        StackPane viewportCenter = new StackPane(layoutHost);
         viewportCenter.setPadding(new Insets(18, 28, 18, 28));
         viewportCenter.setAlignment(Pos.CENTER);
 
@@ -111,6 +107,53 @@ public class AuthView extends StackPane {
         scrollPane.setFitToHeight(true);
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+
+        Boolean[] lastNarrowState = {null};
+        java.util.function.Consumer<Double> applyAuthResponsive = width -> {
+            if (width == null || width <= 0) return;
+            boolean narrow = width < 860.0;
+            boolean veryNarrow = width < 520.0;
+            viewportCenter.setPadding(veryNarrow ? new Insets(14, 12, 18, 12) : new Insets(18, 24, 18, 24));
+            if (narrow) {
+                brandCard.setMinWidth(0);
+                brandCard.setPrefWidth(Region.USE_COMPUTED_SIZE);
+                brandCard.setMaxWidth(480);
+                formCard.setMinWidth(0);
+                formCard.setPrefWidth(Region.USE_COMPUTED_SIZE);
+                formCard.setMaxWidth(480);
+                formCard.setPadding(veryNarrow ? new Insets(16, 16, 16, 16) : new Insets(20, 24, 20, 24));
+            } else {
+                brandCard.setMinWidth(320);
+                brandCard.setPrefWidth(430);
+                brandCard.setMaxWidth(450);
+                formCard.setMinWidth(360);
+                formCard.setPrefWidth(470);
+                formCard.setMaxWidth(480);
+                formCard.setPadding(new Insets(22, 26, 22, 26));
+            }
+            if (lastNarrowState[0] == null || lastNarrowState[0] != narrow) {
+                lastNarrowState[0] = narrow;
+                layoutHost.getChildren().clear();
+                if (narrow) {
+                    VBox stack = new VBox(16, formCard, brandCard);
+                    stack.setAlignment(Pos.TOP_CENTER);
+                    stack.setFillWidth(true);
+                    stack.setMaxWidth(500);
+                    layoutHost.getChildren().setAll(stack);
+                } else {
+                    HBox row = new HBox(28, brandCard, formCard);
+                    row.setAlignment(Pos.CENTER);
+                    row.setFillHeight(false);
+                    row.setMaxWidth(1040);
+                    HBox.setHgrow(brandCard, Priority.SOMETIMES);
+                    HBox.setHgrow(formCard, Priority.SOMETIMES);
+                    layoutHost.getChildren().setAll(row);
+                }
+            }
+        };
+        applyAuthResponsive.accept(1120.0);
+        widthProperty().addListener((obs, oldV, newV) -> applyAuthResponsive.accept(newV.doubleValue()));
+        Platform.runLater(() -> applyAuthResponsive.accept(getWidth()));
 
         // Floating Light/Dark theme switch pill right on the login screen
         serverThemeBtn.getStyleClass().add("glass-mini-pill");

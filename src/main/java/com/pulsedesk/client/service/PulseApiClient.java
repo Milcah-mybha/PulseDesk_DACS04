@@ -32,8 +32,17 @@ public class PulseApiClient {
     public record SupportSnapshot(List<AgentRow> agents, List<SupportLockDto> locks) {}
     public record AgentRow(String userId, String internalName, String role, String shiftCode, String shiftStatus, boolean online) {}
     public record SpamEntry(String conversationId, boolean spam, String reason, int spamScore) {}
-    public record PolishResult(String question, String answer, String category, String department, List<String> tags, String suggestedScope, int piiRedactedCount) {}
-    public record SimulationResult(String answer, double confidence, String routingDecision, int matchedMemoryCount, int matchedDocCount) {}
+    public record PersonalAiReplyDto(
+            boolean success,
+            String reply,
+            String actionType,
+            String affectedMemoryId,
+            String affectedQuestion,
+            String affectedAnswer,
+            boolean memoryChanged,
+            boolean habitChanged,
+            List<String> sources
+    ) {}
     public record PublicKeyInfo(boolean success, String publicKeyBase64, String fingerprint, String algorithm, String errorMessage) {}
     public record FileHeadInfo(int statusCode, boolean unmodified, String fileName, String mimeType, long contentLength, String sha256) {}
 
@@ -1050,45 +1059,57 @@ public class PulseApiClient {
         }
     }
 
-    // ================= AI & KNOWLEDGE =================
+    // ================= PERSONAL AI TRAINER & MEMORIES =================
 
-    public AiAnswerDto queryAi(String question, UserSession user, List<String[]> history) {
+    public PersonalAiReplyDto chatPersonalAssistant(String message, List<String[]> history) {
         try {
             JSONArray hArr = new JSONArray();
             if (history != null) {
                 int start = Math.max(0, history.size() - 6);
                 for (int i = start; i < history.size(); i++) {
                     String[] pair = history.get(i);
-                    hArr.put(new JSONObject().put("role", pair[0]).put("text", pair[1]));
+                    if (pair != null && pair.length >= 2) {
+                        hArr.put(new JSONObject().put("role", pair[0]).put("text", pair[1]));
+                    }
                 }
             }
             JSONObject body = new JSONObject()
-                    .put("question", question)
-                    .put("role", user.role())
-                    .put("userId", user.serverUserId())
-                    .put("mode", "CHATBOT")
+                    .put("message", message == null ? "" : message)
                     .put("history", hArr);
-            HttpResponse<String> resp = http.send(req("/ai/query", 15)
+            HttpResponse<String> resp = http.send(req("/ai/personal-assistant", 15)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
                     .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             JSONObject json = parseJsonObj(resp.body());
-            if (resp.statusCode() == 200) {
-                return new AiAnswerDto(
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                List<String> sources = new ArrayList<>();
+                JSONArray srcArr = json.optJSONArray("sources");
+                if (srcArr != null) {
+                    for (int i = 0; i < srcArr.length(); i++) {
+                        JSONObject sObj = srcArr.optJSONObject(i);
+                        if (sObj != null) {
+                            String q = sObj.optString("question", "").trim();
+                            if (!q.isBlank()) sources.add(q);
+                        }
+                    }
+                }
+                return new PersonalAiReplyDto(
                         true,
-                        json.optString("answer", ""),
-                        parseCitations(json.optJSONArray("citations")),
-                        json.optDouble("confidenceScore", 0.0),
-                        json.optString("queryLogId", ""),
-                        json.optString("routingDecision", "AUTO_ANSWERED"),
-                        json.optBoolean("isSecurityBlocked", false),
-                        json.optBoolean("shouldHandoffToHuman", false),
-                        json.optInt("inheritedSourceCount", 0)
+                        json.optString("reply", ""),
+                        json.optString("actionType", "CHAT"),
+                        json.optString("affectedMemoryId", ""),
+                        json.optString("affectedQuestion", ""),
+                        json.optString("affectedAnswer", ""),
+                        json.optBoolean("memoryChanged", false),
+                        json.optBoolean("habitChanged", false),
+                        sources
                 );
             }
-            return new AiAnswerDto(false, json.optString("error", "Trợ lý AI tạm thời bận."), List.of(), 0.0, "", "ERROR", false, true, 0);
+            return new PersonalAiReplyDto(false, json.optString("error", "Trợ lý AI tạm thời bận."),
+                    "ERROR", "", "", "", false, false, List.of());
         } catch (Exception ex) {
-            return new AiAnswerDto(false, "Không thể kết nối Trợ lý AI: " + ex.getMessage(), List.of(), 0.0, "", "ERROR", false, true, 0);
+            return new PersonalAiReplyDto(false, "Không thể kết nối Trợ lý AI: " + ex.getMessage(),
+                    "ERROR", "", "", "", false, false, List.of());
         }
     }
 
@@ -1355,19 +1376,6 @@ public class PulseApiClient {
         return "Mình sẵn sàng hỗ trợ trong đoạn chat này! Bạn hãy gửi thêm nội dung hoặc nhờ tóm tắt, rút trích đầu việc." + note;
     }
 
-    public boolean submitAiFeedback(String queryLogId, boolean helpful) {
-        if (queryLogId == null || queryLogId.isBlank()) return false;
-        try {
-            HttpResponse<Void> resp = http.send(req("/ai/feedback", 5)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(new JSONObject().put("queryLogId", queryLogId).put("helpful", helpful).toString(), StandardCharsets.UTF_8))
-                    .build(), HttpResponse.BodyHandlers.discarding());
-            return resp.statusCode() == 200;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
     public String rewritePolite(String text) {
         try {
             HttpResponse<String> resp = http.send(req("/ai/rewrite-polite", 10)
@@ -1383,25 +1391,13 @@ public class PulseApiClient {
         return ClientSafetyFilter.suggestPoliteAlternative(text);
     }
 
-    public List<OfficialDocDto> searchKnowledgeBase(String query, int limit) {
-        List<OfficialDocDto> list = new ArrayList<>();
-        try {
-            HttpResponse<String> resp = http.send(req("/knowledge-base/search?q=" + enc(query) + "&limit=" + limit, 6).GET().build(),
-                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() != 200) return list;
-            JSONArray arr = new JSONArray(resp.body());
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                list.add(parseOfficialDoc(o));
-            }
-        } catch (Exception ignored) {
-        }
-        return list;
-    }
-
     public List<OrgMemoryDto> fetchOrgMemories(String status, String role) {
         return fetchScopedMemories(status, role, "ORG", "");
+    }
+
+    public List<OrgMemoryDto> fetchMyPersonalMemories(UserSession user) {
+        if (user == null) return List.of();
+        return fetchScopedMemories("ALL", user.role(), "PERSONAL", "");
     }
 
     public List<OrgMemoryDto> fetchScopedMemories(String status, String role, String scope, String conversationId) {
@@ -1483,6 +1479,20 @@ public class PulseApiClient {
         try {
             JSONObject body = new JSONObject().put("enabled", enabled);
             HttpResponse<String> resp = http.send(req("/habits/me/toggle", 6)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) return null;
+            return parseHabitProfile(parseJsonObj(resp.body()));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public UserHabitProfileDto updateMySalutation(String salutation) {
+        try {
+            JSONObject body = new JSONObject().put("salutation", salutation == null ? "" : salutation);
+            HttpResponse<String> resp = http.send(req("/habits/me/salutation", 6)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
                     .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -1583,129 +1593,8 @@ public class PulseApiClient {
         }
     }
 
-    public ActionResponse promoteOrgMemoryToShared(String id, UserSession user) {
-        return reviewOrgMemory(id, "PROMOTE_TO_SHARED", user);
-    }
-
-    public PolishResult polishMemory(String question, String answer, String category) {
-        try {
-            JSONObject body = new JSONObject().put("question", question).put("answer", answer).put("category", category);
-            HttpResponse<String> resp = http.send(req("/org-knowledge/polish", 10)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
-                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() != 200) return null;
-            JSONObject json = parseJsonObj(resp.body());
-            return new PolishResult(json.optString("question", question), json.optString("answer", answer),
-                    json.optString("category", category), json.optString("department", "Bộ phận CSKH"),
-                    parseStringList(json.optJSONArray("tags")), json.optString("suggestedScope", "PUBLIC_CUSTOMER"),
-                    json.optInt("piiRedactedCount", 0));
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    public SimulationResult simulateKnowledge(String question, boolean asCustomer) {
-        try {
-            JSONObject body = new JSONObject().put("question", question).put("simulateRole", asCustomer ? "CUSTOMER" : "STAFF");
-            HttpResponse<String> resp = http.send(req("/org-knowledge/simulate", 14)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
-                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() != 200) return null;
-            JSONObject json = parseJsonObj(resp.body());
-            JSONArray mArr = json.optJSONArray("matchedMemories");
-            JSONArray dArr = json.optJSONArray("matchedDocs");
-            return new SimulationResult(json.optString("answer", ""), json.optDouble("confidenceScore", 0.0),
-                    json.optString("routingDecision", ""), mArr == null ? 0 : mArr.length(), dArr == null ? 0 : dArr.length());
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    public List<OfficialDocDto> fetchOfficialDocs() {
-        List<OfficialDocDto> list = new ArrayList<>();
-        try {
-            HttpResponse<String> resp = http.send(req("/org-knowledge/docs", 6).GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() != 200) return list;
-            JSONArray arr = parseJsonObj(resp.body()).optJSONArray("items");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.optJSONObject(i);
-                    if (o != null) list.add(parseOfficialDoc(o));
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return list;
-    }
-
-    public boolean importOfficialDoc(String title, String category, String content, boolean internalOnly, UserSession user) {
-        try {
-            JSONObject body = new JSONObject()
-                    .put("title", title)
-                    .put("category", category)
-                    .put("content", content)
-                    .put("tags", new JSONArray())
-                    .put("internalOnly", internalOnly)
-                    .put("role", user.role())
-                    .put("authorName", user.bestDisplayName());
-            HttpResponse<Void> resp = http.send(req("/org-knowledge/import-doc", 10)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
-                    .build(), HttpResponse.BodyHandlers.discarding());
-            return resp.statusCode() == 200;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    public boolean deleteOfficialDoc(String id) {
-        try {
-            HttpResponse<Void> resp = http.send(req("/org-knowledge/docs/" + enc(id), 5).DELETE().build(), HttpResponse.BodyHandlers.discarding());
-            return resp.statusCode() == 200;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    public KnowledgeAnalyticsDto fetchAnalytics() {
-        try {
-            HttpResponse<String> resp = http.send(req("/org-knowledge/analytics", 6).GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() != 200) return null;
-            JSONObject j = parseJsonObj(resp.body());
-            List<KnowledgeAnalyticsDto.ContributorStat> contribs = new ArrayList<>();
-            JSONArray cArr = j.optJSONArray("topContributors");
-            if (cArr != null) {
-                for (int i = 0; i < cArr.length(); i++) {
-                    JSONObject o = cArr.optJSONObject(i);
-                    if (o != null) contribs.add(new KnowledgeAnalyticsDto.ContributorStat(
-                            o.optString("contributorName", ""), o.optString("role", "STAFF"),
-                            o.optInt("approvedCount", 0), o.optInt("totalReuses", 0), o.optInt("helpfulCount", 0)));
-                }
-            }
-            List<KnowledgeAnalyticsDto.GapStat> gaps = new ArrayList<>();
-            JSONArray gArr = j.optJSONArray("knowledgeGaps");
-            if (gArr != null) {
-                for (int i = 0; i < gArr.length(); i++) {
-                    JSONObject o = gArr.optJSONObject(i);
-                    if (o != null) gaps.add(new KnowledgeAnalyticsDto.GapStat(
-                            o.optString("question", ""), o.optInt("askCount", 0),
-                            o.optDouble("avgConfidence", 0.0), o.optString("lastAskedAt", "")));
-                }
-            }
-            return new KnowledgeAnalyticsDto(
-                    j.optInt("totalMemories", 0), j.optInt("approvedMemories", 0),
-                    j.optInt("pendingReviewCount", 0), j.optInt("needsReviewCount", 0),
-                    j.optInt("supersededCount", 0), j.optInt("totalQueries", 0),
-                    j.optInt("autoAnsweredCount", 0), j.optInt("copilotAssistCount", 0),
-                    j.optInt("escalatedCount", 0), j.optDouble("deflectionRatePercent", 0.0),
-                    j.optInt("helpfulFeedbackCount", 0), j.optInt("unhelpfulFeedbackCount", 0),
-                    j.optDouble("satisfactionRatePercent", 100.0), contribs, gaps
-            );
-        } catch (Exception ignored) {
-            return null;
-        }
+    public ActionResponse deleteOrgMemory(String id, UserSession user) {
+        return reviewOrgMemory(id, "DELETE", user);
     }
 
     // ================= INVOICES =================
@@ -2092,15 +1981,6 @@ public class PulseApiClient {
             ));
         }
         return out;
-    }
-
-    private static OfficialDocDto parseOfficialDoc(JSONObject o) {
-        return new OfficialDocDto(
-                o.optString("id", ""), o.optString("title", ""), o.optString("category", "Chính sách"),
-                o.optString("content", ""), parseStringList(o.optJSONArray("tags")),
-                o.optBoolean("internalOnly", false), o.optString("source", "Tài liệu chuẩn"),
-                o.optInt("viewCount", 0), o.optString("updatedAt", "")
-        );
     }
 
     private static OrgMemoryDto parseMemory(JSONObject o) {

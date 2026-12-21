@@ -464,19 +464,31 @@ public class SecureAiRagEngine {
             }
         }
 
-        boolean transcriptQuestion = GeminiAiService.isTranscriptQuestion(sanitizedInstruction);
+        boolean transcriptQuestion = GeminiAiService.isTranscriptQuestion(sanitizedInstruction, cleanTranscript);
         boolean utilityCommand = isChatLocalUtilityCommand(sanitizedInstruction);
-        StringBuilder retrievalBuilder = new StringBuilder(sanitizedInstruction);
-        if (!transcriptQuestion && !utilityCommand && !cleanTranscript.isEmpty()) {
-            int start = Math.max(0, cleanTranscript.size() - 2);
-            for (int i = start; i < cleanTranscript.size(); i++) {
-                String body = cleanTranscript.get(i).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
-                if (!body.isBlank()) {
-                    retrievalBuilder.append("\n").append(body);
+        boolean draftRequest = GeminiAiService.isDraftReplyRequest(sanitizedInstruction);
+        String draftDirective = draftRequest ? GeminiAiService.extractDraftDirective(sanitizedInstruction) : "";
+
+        String retrievalQuery;
+        if (draftRequest && !draftDirective.isBlank()) {
+            // Tác vụ soạn nội dung theo chủ đề cụ thể (vd "soạn thông số mate90"): chỉ truy xuất đúng chủ đề người dùng yêu cầu
+            String spacedModel = draftDirective.replaceAll("(?i)([a-z])(\\d)", "$1 $2");
+            retrievalQuery = spacedModel.equalsIgnoreCase(draftDirective)
+                    ? draftDirective
+                    : (draftDirective + "\n" + spacedModel);
+        } else {
+            StringBuilder retrievalBuilder = new StringBuilder(sanitizedInstruction);
+            if (!transcriptQuestion && !utilityCommand && !cleanTranscript.isEmpty()) {
+                int start = Math.max(0, cleanTranscript.size() - 2);
+                for (int i = start; i < cleanTranscript.size(); i++) {
+                    String body = cleanTranscript.get(i).replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
+                    if (!body.isBlank()) {
+                        retrievalBuilder.append("\n").append(body);
+                    }
                 }
             }
+            retrievalQuery = retrievalBuilder.toString().trim();
         }
-        String retrievalQuery = retrievalBuilder.toString().trim();
 
         List<Double> queryVector = List.of();
         if (!transcriptQuestion && !utilityCommand && geminiAiService != null && geminiAiService.isConfigured() && !retrievalQuery.isBlank()) {
@@ -757,21 +769,25 @@ public class SecureAiRagEngine {
         }
 
         boolean allowInternal = true;
-        List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories = orgKnowledgeService != null && !retrievalQuery.isBlank()
+        boolean callerIsAsker = GeminiAiService.inferCallerIsAsker(
+                conversationType, memberRole, cleanRecentLines, lastSpeakerIsMe, safeLatest);
+        List<OrgKnowledgeInheritanceService.ScoredMemory> relevantMemories = (!callerIsAsker && orgKnowledgeService != null && !retrievalQuery.isBlank())
                 ? orgKnowledgeService.searchInheritedMemories(retrievalQuery, queryVector, allowInternal, 3).stream()
                 .filter(sm -> sm.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD)
                 .toList()
                 : List.of();
 
         List<OrgKnowledgeInheritanceService.ScoredOfficialDoc> relevantDocs = new ArrayList<>();
-        if (orgKnowledgeService != null && !retrievalQuery.isBlank()) {
+        if (!callerIsAsker && orgKnowledgeService != null && !retrievalQuery.isBlank()) {
             for (var sd : orgKnowledgeService.searchOfficialDocsHybrid(retrievalQuery, queryVector, allowInternal, 3)) {
                 if (sd.score() >= CONTEXTUAL_RELEVANCE_THRESHOLD) {
                     relevantDocs.add(sd);
                 }
             }
         }
-        mergeRelevantDbDocsStrict(retrievalQuery, queryVector, allowInternal, relevantDocs);
+        if (!callerIsAsker) {
+            mergeRelevantDbDocsStrict(retrievalQuery, queryVector, allowInternal, relevantDocs);
+        }
 
         UserHabitProfile habits = analyzeUserHabits(ownRecentMessages, memberRole, conversationType);
         OrgKnowledgeInheritanceService.RetrievalContext scopeCtx = OrgKnowledgeInheritanceService.currentRetrievalScope();

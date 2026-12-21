@@ -36,7 +36,7 @@ import java.util.function.Consumer;
 
 /**
  * Màn hình Cài đặt & Tùy chọn hệ thống thống nhất 3 tab cho mọi người dùng:
- * 1. Tài khoản & Bảo mật (Hồ sơ, sửa tên/@username, đổi mật khẩu, chính sách & hướng dẫn, đăng xuất).
+ * 1. Tài khoản & Bảo mật (Hồ sơ, sửa tên/@username, đổi mật khẩu, đăng xuất).
  * 2. Giao diện & Tin nhắn (Chủ đề kính lỏng, tỉ lệ chữ, Enter gửi, gợi ý AI tự động, âm báo, thư mục tải xuống).
  * 3. Kết nối & Máy chủ (thẻ sức khỏe thời gian thực, form validation, LAN discovery, khôi phục mặc định).
  */
@@ -48,7 +48,6 @@ public class SettingsView extends BorderPane {
     private final PulseTcpClient tcpClient;
     private final Consumer<UserSession> onSessionUpdated;
     private final Runnable onPreferencesChanged;
-    private final Runnable onOpenPolicies;
     private final Runnable onLogout;
 
     // Tab 1: Account & Security
@@ -69,7 +68,7 @@ public class SettingsView extends BorderPane {
     private final Label pwdFeedback = new Label("");
 
     // Tab 2: Appearance & Messaging
-    private final GridPane themeSwatchGrid = new GridPane();
+    private final FlowPane themeSwatchGrid = new FlowPane(10, 10);
     private final Label wallpaperStatusLabel = new Label("");
     private final CheckBox reduceTransparencyCb = new CheckBox("Giảm độ trong suốt (tăng độ tương phản, dễ đọc & nhẹ máy)");
     private final Slider uiScaleSlider = new Slider(GlassThemeManager.MIN_UI_SCALE, GlassThemeManager.MAX_UI_SCALE, GlassThemeManager.DEFAULT_UI_SCALE);
@@ -131,7 +130,6 @@ public class SettingsView extends BorderPane {
             Consumer<UserSession> onSessionUpdated,
             Runnable onPreferencesChanged,
             Consumer<String> onOpenConversation,
-            Runnable onOpenPolicies,
             Runnable onLogout
     ) {
         this.ownerStage = ownerStage;
@@ -140,10 +138,10 @@ public class SettingsView extends BorderPane {
         this.tcpClient = tcpClient;
         this.onSessionUpdated = onSessionUpdated != null ? onSessionUpdated : s -> {};
         this.onPreferencesChanged = onPreferencesChanged != null ? onPreferencesChanged : () -> {};
-        this.onOpenPolicies = onOpenPolicies;
         this.onLogout = onLogout != null ? onLogout : () -> {};
 
         setStyle("-fx-background-color: transparent;");
+        setMinSize(0, 0);
 
         setTop(buildHeader());
 
@@ -208,10 +206,13 @@ public class SettingsView extends BorderPane {
         header.setPadding(new Insets(14, 18, 12, 18));
 
         VBox titles = new VBox(2);
+        titles.setMinWidth(0);
+        HBox.setHgrow(titles, Priority.ALWAYS);
         Label title = new Label("Cài đặt & Tùy chọn hệ thống");
         title.getStyleClass().add("title-md");
         Label sub = new Label("Quản lý hồ sơ cá nhân, bảo mật, giao diện nhắn tin và kết nối máy chủ PulseDesk.");
         sub.getStyleClass().add("muted");
+        sub.setWrapText(true);
         titles.getChildren().addAll(title, sub);
         header.getChildren().add(titles);
         return header;
@@ -221,6 +222,7 @@ public class SettingsView extends BorderPane {
         content.setPadding(new Insets(16, 18, 20, 18));
         ScrollPane sp = new ScrollPane(content);
         sp.setFitToWidth(true);
+        sp.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         sp.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
         return new Tab(title, sp);
     }
@@ -239,9 +241,11 @@ public class SettingsView extends BorderPane {
         topRow.setAlignment(Pos.CENTER_LEFT);
 
         VBox metaCol = new VBox(3);
+        metaCol.setMinWidth(0);
         profileNameLbl.setStyle("-fx-font-size: 1.231em; -fx-font-weight: bold;");
         profileNameLbl.getStyleClass().add("lg-text-primary");
-        HBox handleRow = new HBox(8);
+        profileNameLbl.setWrapText(true);
+        FlowPane handleRow = new FlowPane(8, 4);
         handleRow.setAlignment(Pos.CENTER_LEFT);
         profileHandleLbl.setStyle("-fx-font-weight: bold; -fx-font-size: 0.962em;");
         profileHandleLbl.getStyleClass().add("lg-text-accent");
@@ -285,7 +289,7 @@ public class SettingsView extends BorderPane {
         editGrid.add(editNameField, 1, 0);
         editGrid.add(fieldLbl("Username (@handle):"), 0, 1);
         editGrid.add(editUsernameField, 1, 1);
-        ColumnConstraints c0 = new ColumnConstraints(150);
+        ColumnConstraints c0 = new ColumnConstraints(105, 138, 160);
         ColumnConstraints c1 = new ColumnConstraints();
         c1.setHgrow(Priority.ALWAYS);
         editGrid.getColumnConstraints().addAll(c0, c1);
@@ -319,7 +323,7 @@ public class SettingsView extends BorderPane {
         pwdGrid.add(newPwdField, 1, 1);
         pwdGrid.add(fieldLbl("Xác nhận mật khẩu mới:"), 0, 2);
         pwdGrid.add(confirmPwdField, 1, 2);
-        ColumnConstraints pwdC0 = new ColumnConstraints(150);
+        ColumnConstraints pwdC0 = new ColumnConstraints(105, 138, 160);
         ColumnConstraints pwdC1 = new ColumnConstraints();
         pwdC1.setHgrow(Priority.ALWAYS);
         pwdGrid.getColumnConstraints().addAll(pwdC0, pwdC1);
@@ -332,22 +336,6 @@ public class SettingsView extends BorderPane {
         pwdFeedback.getStyleClass().add("caption");
         pwdCard.getChildren().addAll(pwdTitle, pwdGrid, new HBox(10, savePwdBtn), pwdFeedback);
         root.getChildren().add(pwdCard);
-
-        if (onOpenPolicies != null) {
-            // Policies & guide shortcut card (shared for all users)
-            VBox policyCard = new VBox(10);
-            policyCard.getStyleClass().add("card");
-            policyCard.setPadding(new Insets(16));
-            Label cTitle = new Label("Chính sách & Hướng dẫn");
-            cTitle.getStyleClass().add("title-md");
-            Label cSub = new Label("Tra cứu chính sách, quy định & hướng dẫn sử dụng hệ thống.");
-            cSub.getStyleClass().add("muted");
-            Button policyBtn = new Button("Chính sách & Hướng dẫn");
-            policyBtn.getStyleClass().add("btn-secondary");
-            policyBtn.setOnAction(e -> onOpenPolicies.run());
-            policyCard.getChildren().addAll(cTitle, cSub, new HBox(10, policyBtn));
-            root.getChildren().add(policyCard);
-        }
 
         // Session / Logout card
         VBox sessCard = new VBox(8);
@@ -384,7 +372,9 @@ public class SettingsView extends BorderPane {
             VBox card = new VBox(6);
             card.getStyleClass().add("theme-swatch-card");
             if (active) card.getStyleClass().add("theme-swatch-card-active");
-            card.setPrefWidth(210);
+            card.setMinWidth(155);
+            card.setPrefWidth(195);
+            card.setMaxWidth(240);
 
             StackPane preview = new StackPane();
             preview.setPrefHeight(54);
@@ -422,8 +412,7 @@ public class SettingsView extends BorderPane {
                 GlassThemeManager.setCustomWallpaperPath(null);
                 GlassThemeManager.setTheme(t);
             });
-            themeSwatchGrid.add(card, i % 3, i / 3);
-            GridPane.setHgrow(card, Priority.ALWAYS);
+            themeSwatchGrid.getChildren().add(card);
         }
 
         if (st.customWallpaperPath().isEmpty()) {
@@ -545,9 +534,6 @@ public class SettingsView extends BorderPane {
         thSub.getStyleClass().add("caption");
         thSub.setWrapText(true);
 
-        themeSwatchGrid.setHgap(10);
-        themeSwatchGrid.setVgap(10);
-
         Button pickWpBtn = new Button("Chọn ảnh nền tùy ý...");
         pickWpBtn.getStyleClass().add("btn-secondary");
         pickWpBtn.setOnAction(e -> {
@@ -566,6 +552,7 @@ public class SettingsView extends BorderPane {
         wallpaperStatusLabel.getStyleClass().add("caption");
         wallpaperStatusLabel.setWrapText(true);
 
+        reduceTransparencyCb.setWrapText(true);
         reduceTransparencyCb.setOnAction(e -> GlassThemeManager.setReduceTransparency(reduceTransparencyCb.isSelected()));
 
         // Thanh chỉnh cỡ chữ giao diện toàn ứng dụng (80% – 140% = 10.4px – 18.2px)
@@ -610,7 +597,7 @@ public class SettingsView extends BorderPane {
             GlassThemeManager.setUiScale(snapped);
         });
 
-        HBox presetRow = new HBox(6);
+        FlowPane presetRow = new FlowPane(6, 6);
         presetRow.setAlignment(Pos.CENTER_LEFT);
         for (int pct : new int[]{85, 100, 115, 130}) {
             Button chip = new Button(pct + "%");
@@ -620,12 +607,13 @@ public class SettingsView extends BorderPane {
         }
         Label scaleHint = new Label("Phím tắt: Ctrl + (phóng to) • Ctrl − (thu nhỏ) • Ctrl 0 (100%)");
         scaleHint.getStyleClass().add("caption");
+        scaleHint.setWrapText(true);
         scaleBox.getChildren().addAll(scaleHeader, uiScaleSlider, presetRow, scaleHint);
         syncScaleControls();
 
         themeCard.getChildren().addAll(
                 thTitle, thSub, themeSwatchGrid,
-                new HBox(8, pickWpBtn, clearWpBtn),
+                new FlowPane(8, 8, pickWpBtn, clearWpBtn),
                 wallpaperStatusLabel,
                 reduceTransparencyCb,
                 scaleBox
@@ -640,6 +628,7 @@ public class SettingsView extends BorderPane {
         cpTitle.getStyleClass().add("title-md");
 
         CheckBox enterCb = new CheckBox("Nhấn Enter để gửi tin nhắn");
+        enterCb.setWrapText(true);
         enterCb.setSelected(cfg.getBoolean(ChatPaneView.KEY_ENTER_TO_SEND, true));
         enterCb.setOnAction(e -> {
             cfg.setBoolean(ChatPaneView.KEY_ENTER_TO_SEND, enterCb.isSelected());
@@ -647,6 +636,7 @@ public class SettingsView extends BorderPane {
         });
 
         CheckBox copilotCb = new CheckBox("Tự động đề xuất tin nhắn theo Trí nhớ AI trong mỗi đoạn chat");
+        copilotCb.setWrapText(true);
         copilotCb.setSelected(cfg.getBoolean(ChatPaneView.KEY_AUTO_COPILOT, true));
         copilotCb.setOnAction(e -> {
             cfg.setBoolean(ChatPaneView.KEY_AUTO_COPILOT, copilotCb.isSelected());
@@ -654,6 +644,7 @@ public class SettingsView extends BorderPane {
         });
 
         CheckBox soundCb = new CheckBox("Phát âm báo nhẹ khi có tin nhắn đến");
+        soundCb.setWrapText(true);
         soundCb.setSelected(cfg.getBoolean(ChatPaneView.KEY_SOUND_NOTIF, true));
         soundCb.setOnAction(e -> {
             cfg.setBoolean(ChatPaneView.KEY_SOUND_NOTIF, soundCb.isSelected());
@@ -661,8 +652,10 @@ public class SettingsView extends BorderPane {
         });
 
         desktopNotifCb = new CheckBox("Đẩy thông báo tin nhắn ra màn hình (Linux)");
+        desktopNotifCb.setWrapText(true);
         desktopNotifCb.setSelected(cfg.getBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF, true));
         desktopOnlyUnfocusedCb = new CheckBox("Chỉ đẩy thông báo khi chưa mở đúng cuộc trò chuyện");
+        desktopOnlyUnfocusedCb.setWrapText(true);
         desktopOnlyUnfocusedCb.setSelected(cfg.getBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF_ONLY_UNFOCUSED, true));
         desktopNotifCb.setOnAction(e -> {
             cfg.setBoolean(LinuxDesktopNotifier.KEY_DESKTOP_NOTIF, desktopNotifCb.isSelected());
@@ -680,7 +673,7 @@ public class SettingsView extends BorderPane {
         });
         desktopNotifStatusLbl.getStyleClass().add("caption");
         desktopNotifStatusLbl.setWrapText(true);
-        HBox desktopNotifRow = new HBox(10, desktopNotifCb, desktopNotifTestBtn);
+        FlowPane desktopNotifRow = new FlowPane(10, 6, desktopNotifCb, desktopNotifTestBtn);
         desktopNotifRow.setAlignment(Pos.CENTER_LEFT);
         syncDesktopNotifAvailability();
 
@@ -701,12 +694,13 @@ public class SettingsView extends BorderPane {
             onPreferencesChanged.run();
         });
 
-        HBox fontRow = new HBox(10, fieldLbl("Cỡ chữ khung chat:"), fontBox);
+        FlowPane fontRow = new FlowPane(10, 6, fieldLbl("Cỡ chữ khung chat:"), fontBox);
         fontRow.setAlignment(Pos.CENTER_LEFT);
 
+        previewBubbleText.setWrapText(true);
         HBox previewBubble = new HBox(previewBubbleText);
         previewBubble.getStyleClass().add("bubble-other");
-        previewBubble.setMaxWidth(420);
+        previewBubble.setMaxWidth(Double.MAX_VALUE);
         Label prevCap = new Label("Xem trước bong bóng tin nhắn:");
         prevCap.getStyleClass().add("caption");
 
@@ -753,7 +747,7 @@ public class SettingsView extends BorderPane {
             refreshDownloadDirLabel();
         });
 
-        dlCard.getChildren().addAll(dlTitle, downloadDirLabel, new HBox(8, pickDirBtn, openDirBtn, resetDirBtn));
+        dlCard.getChildren().addAll(dlTitle, downloadDirLabel, new FlowPane(8, 8, pickDirBtn, openDirBtn, resetDirBtn));
         root.getChildren().add(dlCard);
 
         // Pinned & Muted conversations card
@@ -835,21 +829,17 @@ public class SettingsView extends BorderPane {
         formTitle.getStyleClass().add("title-md");
         endpointSummaryLabel.getStyleClass().add("caption");
 
-        GridPane grid = new GridPane();
-        grid.setHgap(10);
-        grid.setVgap(8);
-        grid.add(fieldLbl("IP / Tên máy chủ:"), 0, 0);
-        grid.add(hostField, 1, 0, 3, 1);
-        grid.add(fieldLbl("Cổng HTTP:"), 0, 1);
-        grid.add(httpPortField, 1, 1);
-        grid.add(fieldLbl("Cổng Chat TCP:"), 2, 1);
-        grid.add(tcpPortField, 3, 1);
-        grid.add(fieldLbl("Cổng Trực tuyến UDP:"), 0, 2);
-        grid.add(udpPortField, 1, 2);
-        grid.add(fieldLbl("Cổng Truyền tệp:"), 2, 2);
-        grid.add(filePortField, 3, 2);
-        grid.add(fieldLbl("Cổng RMI-SSL:"), 0, 3);
-        grid.add(rmiPortField, 1, 3);
+        VBox fieldsBox = new VBox(8);
+        VBox hostGroup = new VBox(4, fieldLbl("IP / Tên máy chủ:"), hostField);
+        hostField.setMaxWidth(Double.MAX_VALUE);
+        FlowPane portsFlow = new FlowPane(10, 8,
+                labeledPort("Cổng HTTP:", httpPortField),
+                labeledPort("Cổng Chat TCP:", tcpPortField),
+                labeledPort("Cổng Trực tuyến UDP:", udpPortField),
+                labeledPort("Cổng Truyền tệp:", filePortField),
+                labeledPort("Cổng RMI-SSL:", rmiPortField)
+        );
+        fieldsBox.getChildren().addAll(hostGroup, portsFlow);
 
         Button applyBtn = new Button("Áp dụng & Kết nối lại");
         applyBtn.getStyleClass().add("btn-primary");
@@ -892,7 +882,7 @@ public class SettingsView extends BorderPane {
         FlowPane actions = new FlowPane(8, 8, applyBtn, lanBtn, checkBtn, resetBtn);
         feedbackLabel.setWrapText(true);
         feedbackLabel.getStyleClass().add("caption");
-        form.getChildren().addAll(formTitle, endpointSummaryLabel, grid, actions, feedbackLabel);
+        form.getChildren().addAll(formTitle, endpointSummaryLabel, fieldsBox, actions, feedbackLabel);
         root.getChildren().add(form);
 
         // Java RMI-SSL diagnostic card
@@ -972,7 +962,8 @@ public class SettingsView extends BorderPane {
             diagThread.start();
         });
 
-        HBox rmiQueryRow = new HBox(8, rmiQueryField, rmiTestBtn);
+        FlowPane rmiQueryRow = new FlowPane(8, 8, rmiQueryField, rmiTestBtn);
+        rmiQueryField.setPrefWidth(240);
         rmiQueryRow.setAlignment(Pos.CENTER_LEFT);
         rmiCard.getChildren().addAll(rmiTitle, rmiSub, rmiQueryRow, rmiStatusLbl, rmiResultArea);
         root.getChildren().add(rmiCard);
@@ -1084,9 +1075,19 @@ public class SettingsView extends BorderPane {
 
     // ================= HELPERS =================
 
+    private static VBox labeledPort(String caption, TextField field) {
+        VBox box = new VBox(4, fieldLbl(caption), field);
+        box.setMinWidth(120);
+        box.setPrefWidth(148);
+        box.setMaxWidth(190);
+        field.setMaxWidth(Double.MAX_VALUE);
+        return box;
+    }
+
     private static Label fieldLbl(String text) {
         Label l = new Label(text);
         l.getStyleClass().add("field-label");
+        l.setWrapText(true);
         return l;
     }
 

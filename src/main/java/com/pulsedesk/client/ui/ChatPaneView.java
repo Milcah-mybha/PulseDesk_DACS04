@@ -10,11 +10,14 @@ import com.pulsedesk.client.service.ServerEndpointConfig;
 import com.pulsedesk.client.service.VietnameseTelexIme;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
+import javafx.beans.binding.DoubleBinding;
 import javafx.event.EventHandler;
 import javafx.geometry.Bounds;
 import javafx.geometry.Insets;
 import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
+import javafx.geometry.Rectangle2D;
 import javafx.geometry.Side;
 import javafx.scene.Node;
 import javafx.scene.Scene;
@@ -31,6 +34,7 @@ import javafx.scene.text.TextFlow;
 import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Popup;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.util.Duration;
 
@@ -77,6 +81,10 @@ public class ChatPaneView extends BorderPane {
     private final List<VBox> renderedBubbles = new ArrayList<>();
     private final List<Integer> searchMatchIndices = new ArrayList<>();
     private int currentMatchCursor = -1;
+
+    private final BorderPane chatMain = new BorderPane();
+    private final VBox chatHeaderBox = new VBox(8);
+    private boolean narrowChatMode = false;
 
     private final StackPane headerAvatarSlot = new StackPane();
     private final Label convTitle = new Label("Chọn một hội thoại để bắt đầu");
@@ -130,6 +138,13 @@ public class ChatPaneView extends BorderPane {
 
     private final VBox messagesContainer = new VBox(10);
     private final ScrollPane scrollPane = new ScrollPane(messagesContainer);
+    private final DoubleBinding bubbleMaxWidth = Bindings.createDoubleBinding(
+            () -> {
+                double w = scrollPane.getWidth();
+                return w <= 0 ? 460.0 : ResponsiveLayout.clamp(Math.min(w * 0.70, w - 155.0), 160.0, 720.0);
+            },
+            scrollPane.widthProperty()
+    );
 
     private final VBox advisoryBanner = new VBox(5);
     private final Label advisoryHeadline = new Label("");
@@ -231,8 +246,9 @@ public class ChatPaneView extends BorderPane {
         this.enterToSend = ServerEndpointConfig.getLocalConfig().getBoolean(KEY_ENTER_TO_SEND, true);
 
         setStyle("-fx-background-color: transparent;");
-        BorderPane chatMain = new BorderPane();
+        setMinSize(0, 0);
         chatMain.setStyle("-fx-background-color: transparent;");
+        chatMain.setMinSize(0, 0);
         VBox floatingHeader = buildHeader();
         BorderPane.setMargin(floatingHeader, new Insets(0, 0, 6, 0));
         VBox floatingComposer = buildComposerArea();
@@ -244,6 +260,8 @@ public class ChatPaneView extends BorderPane {
         buildInfoDrawer();
         buildAiBoxPanel();
         setRight(null);
+        widthProperty().addListener((obs, oldV, newV) -> applyResponsivePaneLayout(newV.doubleValue()));
+        Platform.runLater(() -> applyResponsivePaneLayout(getWidth()));
     }
 
     public void toggleAiBox() {
@@ -286,17 +304,20 @@ public class ChatPaneView extends BorderPane {
     }
 
     private VBox buildHeader() {
-        VBox top = new VBox(8);
-        top.getStyleClass().add("glass-header");
-        top.setPadding(new Insets(12, 18, 12, 18));
+        chatHeaderBox.getStyleClass().add("glass-header");
+        chatHeaderBox.setPadding(new Insets(12, 18, 12, 18));
 
         HBox mainRow = new HBox(12);
         mainRow.setAlignment(Pos.CENTER_LEFT);
         headerAvatarSlot.getChildren().setAll(UiKit.createAvatar("P", 40, true));
 
         VBox titleCol = new VBox(3);
+        titleCol.setMinWidth(0);
+        HBox.setHgrow(titleCol, Priority.ALWAYS);
         convTitle.setStyle("-fx-font-size: 1.154em; -fx-font-weight: bold;");
         convTitle.getStyleClass().add("lg-text-primary");
+        convTitle.setMaxWidth(Double.MAX_VALUE);
+        convTitle.setTextOverrun(OverrunStyle.ELLIPSIS);
         topicChip.getStyleClass().add("chip-blue");
         lockChip.getStyleClass().add("chip-slate");
         pinnedChip.getStyleClass().add("chip-amber");
@@ -310,8 +331,9 @@ public class ChatPaneView extends BorderPane {
         titleCol.getChildren().addAll(convTitle, metaRow);
 
         Region spacer = new Region();
-        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox.setHgrow(spacer, Priority.SOMETIMES);
         headerActions.setAlignment(Pos.CENTER_RIGHT);
+        headerActions.setMinWidth(Region.USE_PREF_SIZE);
 
         mainRow.getChildren().addAll(headerAvatarSlot, titleCol, spacer, headerActions);
 
@@ -396,18 +418,21 @@ public class ChatPaneView extends BorderPane {
         spamBanner.getChildren().addAll(spamBannerText, unspamBtn);
         setVisibleManaged(spamBanner, false);
 
-        top.getChildren().addAll(mainRow, searchInChatBar, pinnedMsgBanner, spamBanner);
-        return top;
+        chatHeaderBox.getChildren().addAll(mainRow, searchInChatBar, pinnedMsgBanner, spamBanner);
+        return chatHeaderBox;
     }
 
     private StackPane buildMessageAreaWithEdgeFade() {
         messagesContainer.setPadding(new Insets(16, 18, 16, 18));
         messagesContainer.setFillWidth(true);
+        messagesContainer.setMinWidth(0);
+        scrollPane.setMinSize(0, 0);
         scrollPane.setFitToWidth(true);
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scrollPane.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
         scrollPane.setContent(messagesContainer);
         scrollPane.vvalueProperty().addListener((obs, oldV, newV) -> closeActiveMessageMenu());
+        UiKit.attachAutoScrollToBottom(scrollPane, messagesContainer);
 
         Region topFade = UiKit.createScrollEdgeFade(true, 18);
         Region bottomFade = UiKit.createScrollEdgeFade(false, 18);
@@ -415,6 +440,7 @@ public class ChatPaneView extends BorderPane {
         StackPane.setAlignment(bottomFade, Pos.BOTTOM_CENTER);
 
         StackPane wrap = new StackPane(scrollPane, topFade, bottomFade);
+        wrap.setMinSize(0, 0);
         wrap.setStyle("-fx-background-color: transparent;");
         return wrap;
     }
@@ -423,17 +449,24 @@ public class ChatPaneView extends BorderPane {
         VBox bottom = new VBox(8);
         bottom.getStyleClass().add("glass-composer");
         bottom.setPadding(new Insets(10, 16, 12, 16));
+        bottom.setMinWidth(0);
 
         // Thanh đề xuất tin nhắn thông minh theo Trí nhớ AI (nằm ngay trên khung soạn tin)
         smartSuggestBar.getStyleClass().add("ai-suggest-bar");
         smartSuggestBar.setPadding(new Insets(8, 10, 8, 10));
+        smartSuggestBar.setMinWidth(0);
         HBox sugHeader = new HBox(6);
         sugHeader.setAlignment(Pos.CENTER_LEFT);
+        sugHeader.setMinWidth(0);
         StackPane sugSpark = UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 14, "#0068FF");
         Label sugTitle = new Label("Đề xuất theo Trí nhớ AI");
         sugTitle.setStyle("-fx-font-size: 0.885em; -fx-font-weight: bold;");
         sugTitle.getStyleClass().add("lg-text-accent");
+        sugTitle.setMinWidth(0);
+        sugTitle.setTextOverrun(OverrunStyle.ELLIPSIS);
         smartSuggestStatusLbl.getStyleClass().add("caption");
+        smartSuggestStatusLbl.setMinWidth(0);
+        smartSuggestStatusLbl.setTextOverrun(OverrunStyle.ELLIPSIS);
         Region sugSp = new Region();
         HBox.setHgrow(sugSp, Priority.ALWAYS);
 
@@ -447,6 +480,7 @@ public class ChatPaneView extends BorderPane {
         Button askAiBtn = new Button("Yêu cầu AI");
         askAiBtn.getStyleClass().add("ai-quick-task-btn");
         askAiBtn.setGraphic(UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 12, "#0055D4"));
+        askAiBtn.setMinWidth(Region.USE_PREF_SIZE);
         askAiBtn.setOnAction(e -> setRightPanelMode(RightPanelMode.AI_BOX));
 
         Button closeSugBtn = new Button();
@@ -458,6 +492,7 @@ public class ChatPaneView extends BorderPane {
 
         sugHeader.getChildren().addAll(sugSpark, sugTitle, smartSuggestStatusLbl, sugSp, refreshSugBtn, askAiBtn, closeSugBtn);
         smartSuggestList.setFillWidth(true);
+        smartSuggestList.setMinWidth(0);
         smartSuggestBar.getChildren().addAll(sugHeader, smartSuggestList);
         setVisibleManaged(smartSuggestBar, false);
 
@@ -550,6 +585,7 @@ public class ChatPaneView extends BorderPane {
                 ? "Nhập tin nhắn... (gõ @ để nhắc tên hoặc @AI hỏi nhóm)"
                 : "Nhập tin nhắn... (gõ @ nhắc tên / @AI, bấm Gửi)");
         inputField.getStyleClass().add("zalo-composer-input");
+        inputField.setMinWidth(60);
         VietnameseTelexIme.install(inputField);
         HBox.setHgrow(inputField, Priority.ALWAYS);
         inputField.textProperty().addListener((obs, oldV, newV) -> {
@@ -603,12 +639,14 @@ public class ChatPaneView extends BorderPane {
         sendBtn.setContentDisplay(ContentDisplay.RIGHT);
         sendBtn.setGraphicTextGap(6);
         sendBtn.getStyleClass().add("btn-send-zalo");
+        sendBtn.setMinWidth(Region.USE_PREF_SIZE);
         UiKit.installTooltip(sendBtn, "Gửi tin nhắn");
         UiKit.installLiquidPress(sendBtn);
         sendBtn.setOnAction(e -> sendCurrentMessage());
 
         HBox row = new HBox(9, attachBtn, inputField, sendBtn);
         row.setAlignment(Pos.CENTER_LEFT);
+        row.setMinWidth(0);
         bottom.getChildren().addAll(smartSuggestBar, advisoryBanner, composerLockBanner, replyPreviewBar, pendingFileBar, uploadBar, row);
         UiKit.installMouseSpecular(bottom);
         return bottom;
@@ -734,6 +772,17 @@ public class ChatPaneView extends BorderPane {
         renderHeader(currentConv);
     }
 
+    public void clearMessagesIfCurrent(String convId) {
+        if (currentConv == null || convId == null || !currentConv.id().equals(convId)) return;
+        messages.clear();
+        renderedBubbles.clear();
+        renderMessages();
+        if (rightPanelMode == RightPanelMode.INFO) {
+            renderInfoDrawer();
+        }
+        showTransientInfo("Đã xóa toàn bộ lịch sử tin nhắn.");
+    }
+
     public void updateSpamStatus(String convId, boolean isSpam, String reason, int score) {
         if (currentConv == null || !currentConv.id().equals(convId)) return;
         currentConv = currentConv.withSpam(isSpam, reason, score);
@@ -813,6 +862,12 @@ public class ChatPaneView extends BorderPane {
         inputField.positionCaret(text.length());
     }
 
+    static String extractSendableDraft(String aiText) {
+        if (aiText == null || aiText.isBlank()) return "";
+        String cleaned = aiText.replaceAll("(?s)\\n\\((?:Gợi ý|Bấm thẻ nguồn|Nguồn):.*$", "").trim();
+        return cleaned.isBlank() ? aiText.trim() : cleaned;
+    }
+
     private void setAdvisoryHeadlineTone(String toneClass) {
         advisoryHeadline.getStyleClass().removeAll("lg-text-danger", "lg-text-warning", "lg-text-accent");
         if (toneClass != null && !toneClass.isBlank()) {
@@ -889,10 +944,12 @@ public class ChatPaneView extends BorderPane {
         String idleIconHex = themeSt.effectiveDark() ? "#E2E8F0" : "#334155";
 
         headerActions.getChildren().clear();
-        Button aiBoxBtn = new Button("Trợ lý AI");
+        Button aiBoxBtn = new Button(narrowChatMode ? "AI" : "Trợ lý AI");
         aiBoxBtn.setGraphic(UiKit.iconBox(UiKit.ICON_AI_SPARKLE, 14, aiOpen ? "#FFFFFF" : accentIconHex));
         aiBoxBtn.getStyleClass().add(aiOpen ? "btn-primary" : "btn-secondary");
-        aiBoxBtn.setStyle("-fx-font-size: 0.885em; -fx-padding: 6 11;");
+        aiBoxBtn.setStyle(narrowChatMode
+                ? "-fx-font-size: 0.846em; -fx-padding: 5 9;"
+                : "-fx-font-size: 0.885em; -fx-padding: 6 11;");
         UiKit.installTooltip(aiBoxBtn, aiOpen ? "Đóng Chatbox Trợ lý AI" : "Mở Chatbox Trợ lý AI ngay trong đoạn chat");
         UiKit.installLiquidPress(aiBoxBtn);
         aiBoxBtn.setOnAction(e -> setRightPanelMode(aiOpen ? RightPanelMode.NONE : RightPanelMode.AI_BOX));
@@ -968,7 +1025,8 @@ public class ChatPaneView extends BorderPane {
                     : resolveSenderDisplayName(currentConv, msg.senderId(), msg.senderName());
 
             VBox bubble = new VBox(4);
-            bubble.setMaxWidth(520);
+            bubble.setMinWidth(0);
+            bubble.maxWidthProperty().bind(bubbleMaxWidth);
             if (msg.recalled()) {
                 bubble.getStyleClass().add("bubble-recalled");
             } else if (isAiMsg) {
@@ -1023,7 +1081,7 @@ public class ChatPaneView extends BorderPane {
                 Label qText = new Label(msg.replyToSnippet() == null || msg.replyToSnippet().isBlank()
                         ? "[Nội dung đính kèm]" : msg.replyToSnippet());
                 qText.setStyle("-fx-font-size: 0.846em; -fx-text-fill: " + (darkTheme ? "#CBD5E1" : "#334155") + ";");
-                qText.setMaxWidth(460);
+                qText.maxWidthProperty().bind(bubbleMaxWidth.subtract(28));
                 qText.setTextOverrun(OverrunStyle.ELLIPSIS);
                 quoteBox.getChildren().addAll(qSender, qText);
                 UiKit.installTooltip(quoteBox, "Nhấn để xem tin nhắn gốc");
@@ -1046,6 +1104,7 @@ public class ChatPaneView extends BorderPane {
             } else {
                 if (msg.content() != null && !msg.content().isBlank()) {
                     TextFlow flow = buildFormattedMessageText(msg.content(), isMine, isAiMsg, fontPx);
+                    flow.maxWidthProperty().bind(bubbleMaxWidth.subtract(26));
                     bubble.getChildren().add(flow);
                 }
 
@@ -1106,7 +1165,7 @@ public class ChatPaneView extends BorderPane {
         if (searchInChatBar.isVisible() && !searchInChatField.getText().isBlank()) {
             performInChatSearch(searchInChatField.getText());
         } else {
-            Platform.runLater(() -> scrollPane.setVvalue(1.0));
+            UiKit.scrollToBottom(scrollPane);
         }
     }
 
@@ -1734,6 +1793,7 @@ public class ChatPaneView extends BorderPane {
         aiBoxScroll.setFitToWidth(true);
         aiBoxScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         aiBoxScroll.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
+        UiKit.attachAutoScrollToBottom(aiBoxScroll, aiBoxMessages);
         VBox.setVgrow(aiBoxScroll, Priority.ALWAYS);
 
         aiBoxStatusLbl.getStyleClass().add("caption");
@@ -1779,27 +1839,79 @@ public class ChatPaneView extends BorderPane {
 
     private void setRightPanelMode(RightPanelMode mode) {
         RightPanelMode next = (currentConv == null) ? RightPanelMode.NONE : mode;
+        boolean changed = this.rightPanelMode != next;
         this.rightPanelMode = next;
         if (next == RightPanelMode.INFO) {
-            setVisibleManaged(aiBoxPanel, false);
-            setVisibleManaged(infoDrawer, true);
-            setRight(infoDrawer);
             renderInfoDrawer();
-            UiKit.animateSlideInRight(infoDrawer);
+            applyResponsivePaneLayout(getWidth());
+            if (changed) UiKit.animateSlideInRight(infoDrawer);
         } else if (next == RightPanelMode.AI_BOX) {
-            setVisibleManaged(infoDrawer, false);
-            setVisibleManaged(aiBoxPanel, true);
-            setRight(aiBoxPanel);
             renderAiBox();
-            UiKit.animateSlideInRight(aiBoxPanel);
+            applyResponsivePaneLayout(getWidth());
+            if (changed) UiKit.animateSlideInRight(aiBoxPanel);
             Platform.runLater(aiBoxInput::requestFocus);
         } else {
-            setVisibleManaged(infoDrawer, false);
-            setVisibleManaged(aiBoxPanel, false);
-            setRight(null);
+            applyResponsivePaneLayout(getWidth());
         }
         if (currentConv != null) {
             renderHeader(currentConv);
+        }
+    }
+
+    private void applyResponsivePaneLayout(double width) {
+        boolean nextNarrow = width > 0 && width < 520.0;
+        if (nextNarrow != narrowChatMode) {
+            narrowChatMode = nextNarrow;
+            chatHeaderBox.setPadding(nextNarrow ? new Insets(8, 10, 8, 10) : new Insets(12, 18, 12, 18));
+            messagesContainer.setPadding(nextNarrow ? new Insets(10, 10, 10, 10) : new Insets(16, 18, 16, 18));
+            if (currentConv != null) {
+                renderHeader(currentConv);
+            }
+        }
+
+        VBox activeDrawer = switch (rightPanelMode) {
+            case INFO -> infoDrawer;
+            case AI_BOX -> aiBoxPanel;
+            case NONE -> null;
+        };
+        VBox inactiveDrawer = switch (rightPanelMode) {
+            case INFO -> aiBoxPanel;
+            case AI_BOX -> infoDrawer;
+            case NONE -> null;
+        };
+        if (inactiveDrawer != null) {
+            setVisibleManaged(inactiveDrawer, false);
+        }
+        if (activeDrawer == null) {
+            setVisibleManaged(infoDrawer, false);
+            setVisibleManaged(aiBoxPanel, false);
+            setRight(null);
+            if (getCenter() != chatMain) {
+                setCenter(chatMain);
+            }
+            return;
+        }
+
+        setVisibleManaged(activeDrawer, true);
+        if (ResponsiveLayout.shouldOverlayDrawer(width, 760.0)) {
+            setRight(null);
+            activeDrawer.setMinWidth(0);
+            activeDrawer.setPrefWidth(Region.USE_COMPUTED_SIZE);
+            activeDrawer.setMaxWidth(Double.MAX_VALUE);
+            if (getCenter() != activeDrawer) {
+                setCenter(activeDrawer);
+            }
+        } else {
+            if (getCenter() != chatMain) {
+                setCenter(chatMain);
+            }
+            double dw = ResponsiveLayout.drawerWidthFor(width);
+            activeDrawer.setMinWidth(240);
+            activeDrawer.setPrefWidth(dw);
+            activeDrawer.setMaxWidth(380);
+            if (getRight() != activeDrawer) {
+                setRight(activeDrawer);
+            }
         }
     }
 
@@ -1827,14 +1939,14 @@ public class ChatPaneView extends BorderPane {
             if (entry.fromUser()) {
                 Label lbl = new Label(entry.text());
                 lbl.setWrapText(true);
-                lbl.setMaxWidth(240);
+                lbl.maxWidthProperty().bind(Bindings.max(180.0, aiBoxScroll.widthProperty().multiply(0.82)));
                 lbl.getStyleClass().add("ai-box-bubble-user");
                 HBox row = new HBox(lbl);
                 row.setAlignment(Pos.CENTER_RIGHT);
                 aiBoxMessages.getChildren().add(row);
             } else {
                 VBox botCard = new VBox(6);
-                botCard.setMaxWidth(268);
+                botCard.maxWidthProperty().bind(Bindings.max(190.0, aiBoxScroll.widthProperty().multiply(0.88)));
                 botCard.getStyleClass().add("ai-box-bubble-bot");
 
                 Label ansLbl = new Label(entry.text());
@@ -1874,18 +1986,21 @@ public class ChatPaneView extends BorderPane {
                 if (!entry.error()) {
                     Button insertBtn = new Button("Chèn vào chat");
                     insertBtn.getStyleClass().add("ai-quick-task-btn");
-                    insertBtn.setOnAction(e -> insertDraftText(entry.text()));
+                    insertBtn.setOnAction(e -> insertDraftText(extractSendableDraft(entry.text())));
 
                     Button sendChatBtn = new Button("Gửi vào chat");
                     sendChatBtn.getStyleClass().add("btn-secondary");
                     sendChatBtn.setStyle("-fx-font-size: 0.846em; -fx-padding: 4 10; -fx-font-weight: bold;");
-                    sendChatBtn.setOnAction(e -> sendTextMessageDirectly(entry.text()));
+                    sendChatBtn.setOnAction(e -> {
+                        String clean = extractSendableDraft(entry.text());
+                        if (!clean.isBlank()) sendTextMessageDirectly(clean);
+                    });
 
                     Button copyBtn = new Button("Sao chép");
                     copyBtn.getStyleClass().add("ai-quick-task-btn");
                     copyBtn.setOnAction(e -> {
                         ClipboardContent cc = new ClipboardContent();
-                        cc.putString(entry.text());
+                        cc.putString(extractSendableDraft(entry.text()));
                         Clipboard.getSystemClipboard().setContent(cc);
                         showTransientInfo("Đã sao chép phản hồi AI.");
                     });
@@ -1899,7 +2014,7 @@ public class ChatPaneView extends BorderPane {
                 aiBoxMessages.getChildren().add(row);
             }
         }
-        Platform.runLater(() -> aiBoxScroll.setVvalue(1.0));
+        UiKit.scrollToBottom(aiBoxScroll);
     }
 
     private void submitAiBoxPrompt(String rawPrompt) {
@@ -1925,7 +2040,7 @@ public class ChatPaneView extends BorderPane {
         setVisibleManaged(aiBoxStatusLbl, true);
         renderAiBox();
 
-        final List<String> recentSnapshot = buildRecentTranscriptLines(16);
+        final List<String> recentSnapshot = buildRecentTranscriptLines(200);
         new Thread(() -> {
             AiAnswerDto res = apiClient.queryInChatAssistant(convId, conv.title(), prompt, historyPayload, recentSnapshot);
             Platform.runLater(() -> {
@@ -3017,7 +3132,8 @@ public class ChatPaneView extends BorderPane {
 
         List<ChatMessageItem> valid = messages.stream()
                 .filter(m -> m != null && !m.isSystem() && !m.isAiAssistant() && !m.recalled()
-                        && m.content() != null && !m.content().isBlank())
+                        && m.content() != null && !m.content().isBlank()
+                        && !m.content().trim().matches("(?iu)^@ai(?:\\b|\\s|$).*"))
                 .toList();
         int start = Math.max(0, valid.size() - maxCount);
         for (int i = start; i < valid.size(); i++) {
@@ -3026,10 +3142,25 @@ public class ChatPaneView extends BorderPane {
             String label = mine
                     ? "BẠN - " + myLabel
                     : (m.isAiAssistant() ? "Trợ lý AI" : resolveSenderDisplayName(currentConv, m.senderId(), m.senderName()));
+            String tsPart = formatTranscriptTimestamp(m.timestamp());
             String idPart = (m.id() != null && !m.id().isBlank()) ? " | #" + m.id().trim() : "";
-            out.add("[" + label + idPart + "]: " + m.content().trim());
+            out.add("[" + label + tsPart + idPart + "]: " + m.content().trim());
         }
         return out;
+    }
+
+    private static String formatTranscriptTimestamp(String rawTs) {
+        if (rawTs == null || rawTs.isBlank()) return "";
+        String t = rawTs.trim();
+        var fmt = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+        try {
+            return " | " + fmt.withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.parse(t));
+        } catch (Exception ignored) {
+        }
+        if (t.matches("\\d{2}:\\d{2}")) {
+            return " | " + java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")) + " " + t;
+        }
+        return "";
     }
 
     private void updateMentionPopup() {
@@ -4540,10 +4671,13 @@ public class ChatPaneView extends BorderPane {
     }
 
     private void showModal(Stage d, javafx.scene.Parent root, double width, double height) {
-        Scene sc = new Scene(root, width, height);
+        Rectangle2D vb = Screen.getPrimary().getVisualBounds();
+        double[] sz = ResponsiveLayout.clampModalSize(width, height, vb.getWidth(), vb.getHeight());
+        Scene sc = new Scene(root, sz[0], sz[1]);
         var css = getClass().getResource("/styles/pulsedesk.css");
         if (css != null) sc.getStylesheets().add(css.toExternalForm());
         UiKit.enhanceScene(sc);
+        d.setResizable(true);
         d.setScene(sc);
         d.show();
     }

@@ -3,6 +3,7 @@ package com.pulsedesk.server.controller;
 import com.pulsedesk.server.ai.GeminiAiService;
 import com.pulsedesk.server.ai.MlClassifierClient;
 import com.pulsedesk.server.ai.OrgKnowledgeInheritanceService;
+import com.pulsedesk.server.ai.PersonalAiTrainerService;
 import com.pulsedesk.server.ai.VietnameseSemanticScorer;
 import com.pulsedesk.server.model.*;
 import com.pulsedesk.server.net.model.FileAttachmentRecord;
@@ -102,6 +103,13 @@ public class PulseDeskApiController {
 
     public void setUserHabitLearningService(com.pulsedesk.server.ai.UserHabitLearningService userHabitLearningService) {
         this.userHabitLearningService = userHabitLearningService;
+    }
+
+    @Autowired(required = false)
+    private PersonalAiTrainerService personalAiTrainerService;
+
+    public void setPersonalAiTrainerService(PersonalAiTrainerService personalAiTrainerService) {
+        this.personalAiTrainerService = personalAiTrainerService;
     }
 
     @Autowired(required = false)
@@ -2193,13 +2201,15 @@ public class PulseDeskApiController {
                     if (msgs != null && !msgs.isEmpty()) {
                         List<MessageDocument> valid = msgs.stream()
                                 .filter(m -> m != null
+                                        && !m.isRecalled()
                                         && m.getSenderType() != SenderType.SYSTEM
                                         && m.getSenderType() != SenderType.AI_ASSISTANT
                                         && m.getContent() != null
                                         && !m.getContent().isBlank()
+                                        && !com.pulsedesk.server.socket.PulseTcpSocketServer.containsAiMention(m.getContent())
                                         && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
                                 .toList();
-                        int start = Math.max(0, valid.size() - 14);
+                        int start = Math.max(0, valid.size() - 30);
                         for (int i = start; i < valid.size(); i++) {
                             MessageDocument m = valid.get(i);
                             boolean mine = isMemberMatchingSession(session, m.getSenderId());
@@ -2445,6 +2455,7 @@ public class PulseDeskApiController {
                                         && m.getSenderType() != SenderType.SYSTEM
                                         && m.getSenderType() != SenderType.AI_ASSISTANT
                                         && ((m.getContent() != null && !m.getContent().isBlank()
+                                                && !com.pulsedesk.server.socket.PulseTcpSocketServer.containsAiMention(m.getContent())
                                                 && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
                                             || (m.getAttachment() != null && m.getAttachment().getFileName() != null
                                                 && !m.getAttachment().getFileName().isBlank())))
@@ -3086,6 +3097,71 @@ public class PulseDeskApiController {
         var profile = userHabitLearningService.removeHabitItem(sessionOpt.get().preferredSenderId(), type, value);
         Map<String, Object> out = new HashMap<>(userHabitLearningService.toResponseMap(profile));
         out.put("status", "SUCCESS");
+        return ResponseEntity.ok(out);
+    }
+
+    @PostMapping("/habits/me/salutation")
+    public ResponseEntity<Map<String, Object>> updateMySalutation(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (userHabitLearningService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("status", "FAILED"));
+        }
+        String salutation = body != null && body.get("salutation") != null ? String.valueOf(body.get("salutation")) : "";
+        var profile = userHabitLearningService.setPreferredSalutation(sessionOpt.get().preferredSenderId(), salutation);
+        Map<String, Object> out = new HashMap<>(userHabitLearningService.toResponseMap(profile));
+        out.put("status", "SUCCESS");
+        return ResponseEntity.ok(out);
+    }
+
+    @PostMapping("/ai/personal-assistant")
+    public ResponseEntity<Map<String, Object>> chatPersonalAssistant(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        ApiSessionManager.ApiSession session = sessionOpt.get();
+        if (orgKnowledgeService == null || userHabitLearningService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "status", "FAILED",
+                    "error", "Dịch vụ Trợ lý AI cá nhân chưa sẵn sàng."
+            ));
+        }
+        PersonalAiTrainerService trainer = personalAiTrainerService != null
+                ? personalAiTrainerService
+                : new PersonalAiTrainerService(orgKnowledgeService, userHabitLearningService, geminiAiService);
+
+        String message = body != null && body.get("message") != null ? String.valueOf(body.get("message")).trim() : "";
+        List<Map<String, String>> history = extractHistoryList(body != null ? body.get("history") : null);
+        Set<String> callerKeys = resolveViewerKeys(session);
+
+        PersonalAiTrainerService.PersonalAiReply res = trainer.handleMessage(
+                session.preferredSenderId(),
+                session.preferredDisplayName(),
+                session.staffId(),
+                session.email(),
+                session.role().name(),
+                callerKeys,
+                message,
+                history
+        );
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "SUCCESS");
+        out.put("reply", res.reply());
+        out.put("actionType", res.actionType());
+        out.put("affectedMemoryId", res.affectedMemoryId());
+        out.put("affectedQuestion", res.affectedQuestion());
+        out.put("affectedAnswer", res.affectedAnswer());
+        out.put("memoryChanged", res.memoryChanged());
+        out.put("habitChanged", res.habitChanged());
+        out.put("sources", res.sources());
         return ResponseEntity.ok(out);
     }
 
