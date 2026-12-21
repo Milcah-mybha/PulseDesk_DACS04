@@ -569,11 +569,19 @@ public class GeminiAiService {
             "doan", "chat", "trong", "cuoc", "tro", "chuyen", "hoi", "thoai",
             "da", "vua", "dang", "se", "la", "gi", "cua", "chung", "ta", "minh", "toi",
             "em", "anh", "chi", "ban", "co", "khong", "duoc", "nhu", "the", "nao", "voi",
-            "ve", "nay", "kia", "thi", "cho", "xem", "giup", "noi", "bao", "gio", "khi",
+            "ve", "nay", "kia", "thi", "cho", "xem", "giup", "gium", "noi", "gio", "khi",
             "may", "ngay", "nhieu", "chua", "roi", "ai", "dau", "sao", "nha", "nhe", "a",
-            "tim", "kiem", "tin", "nhan", "moi", "nhat", "gan", "nhac", "den", "nhung",
-            "cac", "hay", "lai", "cau", "cuoi", "cung", "tien", "som", "kh", "ko", "con"
+            "tim", "kiem", "tin", "nhan", "nhat", "gan", "nhac", "den", "nhung",
+            "cac", "hay", "lai", "cuoi", "tien", "som", "kh", "ko", "con"
     );
+
+    private static String stripStopPhrases(String norm) {
+        if (norm == null || norm.isBlank()) return "";
+        return norm.replaceAll(
+                "\\b(?:bao gio|bao nhieu|moi nhat|cuoi cung|cau nao|thong tin|noi dung|tin nhan|doan chat|cuoc tro chuyen|hoi thoai|lien quan den|lien quan toi|nhac den|nhac toi|noi ve)\\b",
+                " "
+        ).replaceAll("\\s+", " ").trim();
+    }
 
     public static boolean isMessageSearchQuery(String text) {
         if (text == null || text.isBlank()) {
@@ -584,28 +592,79 @@ public class GeminiAiService {
         if (n.contains("tim tin nhan")
                 || n.contains("tim kiem")
                 || n.contains("tim giup")
+                || n.contains("tim gium")
                 || n.contains("tim ho")
                 || n.contains("tim lai")
+                || n.contains("tim thong tin")
+                || n.contains("tim noi dung")
+                || n.contains("tim lich")
+                || n.contains("tim cuoc hop")
+                || n.contains("tim file")
+                || n.contains("tim tep")
+                || n.contains("tim anh")
+                || n.contains("tim link")
+                || n.contains("tim sdt")
+                || n.contains("tim so dien thoai")
+                || n.contains("tim email")
+                || n.contains("tim ma")
+                || n.contains("tim loi")
                 || n.contains("tim cau")
                 || n.contains("tim doan")
-                || n.contains("kiem tin nhan")
+                || n.contains("tim cho")
+                || n.contains("kiem tin")
+                || n.contains("kiem giup")
+                || n.contains("kiem gium")
+                || n.contains("kiem lai")
+                || n.contains("kiem thong tin")
                 || n.contains("tra lai tin nhan")
+                || n.contains("loc tin")
+                || n.contains("loc cac tin")
+                || n.contains("xem lai tin")
+                || n.contains("xem lai doan")
+                || n.contains("truy lai")
                 || n.contains("tin nhan nao")
-                || n.contains("tin nhan moi nhat")
-                || n.contains("tin nhan gan nhat")
-                || n.contains("tin nhan cu nhat")
-                || n.contains("tin nhan dau tien")
-                || n.contains("tin nhan ve ")
-                || n.contains("tin nhan noi ve")
-                || n.contains("tin nhan cua ")
-                || n.contains("cau nao noi ve")
+                || n.contains("tin nao")
+                || n.contains("doan nao")
+                || n.contains("cho nao")
+                || n.contains("cau nao")
                 || n.contains("co tin nhan nao")
-                || n.contains("co cau nao")
-                || n.contains("liet ke tin nhan")
-                || n.contains("tat ca tin nhan")) {
+                || n.contains("co tin nao")
+                || n.contains("co doan nao")
+                || n.contains("liet ke tin")
+                || n.contains("tat ca tin")
+                || n.contains("nhung tin nhan")
+                || n.contains("cac tin nhan")
+                || n.contains("ai gui file")
+                || n.contains("ai gui tep")
+                || n.contains("ai gui anh")
+                || n.contains("ai gui link")
+                || n.contains("ai gui sdt")
+                || n.contains("ai gui so dien thoai")
+                || n.contains("ai gui email")
+                || n.contains("so dien thoai la gi")
+                || n.contains("sdt la gi")
+                || n.contains("email la gi")
+                || n.contains("file o dau")
+                || n.contains("tep o dau")
+                || n.contains("link o dau")
+                || n.contains("thong tin hop")
+                || n.contains("lich hop")) {
+            return true;
+        }
+        String afterLead = n.replaceFirst(
+                "^(?:hay|vui long|ban|ai|nho|giup minh|giup toi|ho minh|cho minh|cho toi|minh muon|toi muon|giup|ho)\\s+",
+                ""
+        ).trim();
+        if ((afterLead.matches("^tim\\b.*") && !afterLead.startsWith("tim hieu"))
+                || afterLead.matches("^kiem\\b(?!\\s*tra\\b).*")
+                || afterLead.matches("^loc\\b.*")
+                || afterLead.matches("^tra\\s+lai\\b.*")
+                || afterLead.matches("^truy\\s+lai\\b.*")
+                || afterLead.matches("^xem\\s+lai\\b.*")) {
             return true;
         }
         return padded.contains(" tim ")
+                && !n.contains("tim hieu")
                 && (padded.contains(" ve ")
                 || n.contains("noi ve")
                 || n.contains("nhac")
@@ -770,9 +829,10 @@ public class GeminiAiService {
         }
 
         String normAnswer = VietnameseSemanticScorer.normalizeVietnamese(safeAnswer);
-        if (quotedPieces.isEmpty() && (normAnswer.contains("chua thay tin nhan nao")
+        if (normAnswer.contains("chua thay tin nhan nao")
                 || normAnswer.contains("chua co tin nhan nao")
-                || normAnswer.startsWith("minh luot doan chat ma chua thay"))) {
+                || normAnswer.startsWith("minh da tim trong toan bo doan chat nhung chua thay")
+                || normAnswer.startsWith("minh luot doan chat ma chua thay")) {
             return List.of();
         }
         String questionTopic = isMessageSearchQuery(safeQuestion)
@@ -854,8 +914,9 @@ public class GeminiAiService {
 
         List<SecureAiRagEngine.Citation> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
+        int maxCitations = isMultiBulletAnswer ? 5 : 3;
         for (ScoredLine c : candidates) {
-            if (out.size() >= 3) break;
+            if (out.size() >= maxCitations) break;
             String dedupKey = c.citation().sourceMessageId().isBlank()
                     ? VietnameseSemanticScorer.normalizeVietnamese(c.citation().messageSnippet())
                     : c.citation().sourceMessageId();
@@ -1038,8 +1099,115 @@ public class GeminiAiService {
         return line.trim().replaceFirst("^\\[[^\\]]+]:\\s*", "").trim();
     }
 
+    private record TokenPair(String norm, String accented, boolean allCapsAcronym) {}
+
+    private static final java.util.Set<String> STOP_PHRASE_SET = java.util.Set.of(
+            "bao gio", "bao nhieu", "moi nhat", "cuoi cung", "cau nao",
+            "thong tin", "noi dung", "tin nhan", "doan chat", "cuoc tro chuyen",
+            "hoi thoai", "lien quan den", "lien quan toi", "nhac den", "nhac toi", "noi ve"
+    );
+
+    private static final Pattern PHONE_ENTITY_PATTERN = Pattern.compile("(?<!\\d)(?:0|\\+84)\\d{8,10}(?!\\d)");
+    private static final Pattern EMAIL_ENTITY_PATTERN = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    private static final Pattern URL_ENTITY_PATTERN = Pattern.compile("https?://\\S+");
+    private static final Pattern FILE_ENTITY_PATTERN = Pattern.compile("(?i)\\[Tệp đính kèm:|(?<!\\w)[\\w.-]+\\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g|zip|rar|sql|db|jar|csv|txt)\\b");
+    private static final Pattern MEETING_ENTITY_PATTERN = Pattern.compile("(?iu)(?:^|[^\\p{L}])(họp|meeting)(?=$|[^\\p{L}])");
+
+    private static final List<List<String>> SEARCH_SYNONYM_GROUPS = List.of(
+            List.of("backup", "sao luu", "snapshot", "khoi phuc", "rollback"),
+            List.of("database", "db", "sqlite", "csdl", "co so du lieu"),
+            List.of("deploy", "release", "trien khai", "phat hanh", "len ban"),
+            List.of("test", "kiem thu", "load test", "re test", "qa", "kiem tra"),
+            List.of("loi", "bug", "su co", "timeout", "crash", "exception"),
+            List.of("hop", "meeting", "cuoc hop", "hop nhanh"),
+            List.of("file", "tep", "dinh kem", "tai lieu"),
+            List.of("sdt", "so dien thoai", "hotline", "dien thoai"),
+            List.of("cong", "port")
+    );
+
+    private static String normalizeAccentedKeepMarks(String input) {
+        if (input == null || input.isBlank()) return "";
+        String nfc = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFC)
+                .toLowerCase(Locale.ROOT);
+        return nfc.replaceAll("[^\\p{L}\\p{Nd}]+", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static List<TokenPair> extractOrderedTokenPairs(String text, boolean filterStopWords) {
+        if (text == null || text.isBlank()) return List.of();
+        String rawTrim = text.trim();
+        String nfcPunctSpaced = java.text.Normalizer.normalize(rawTrim, java.text.Normalizer.Form.NFC)
+                .replaceAll("[^\\p{L}\\p{Nd}]+", " ").replaceAll("\\s+", " ").trim();
+        if (nfcPunctSpaced.isEmpty()) return List.of();
+
+        String[] rawWords = nfcPunctSpaced.split("\\s+");
+        String[] normWords = new String[rawWords.length];
+        String[] lowerAccentedWords = new String[rawWords.length];
+        boolean[] skip = new boolean[rawWords.length];
+        for (int i = 0; i < rawWords.length; i++) {
+            lowerAccentedWords[i] = rawWords[i].toLowerCase(Locale.ROOT);
+            normWords[i] = VietnameseSemanticScorer.normalizeVietnamese(lowerAccentedWords[i]);
+        }
+        if (filterStopWords) {
+            for (int i = 0; i < rawWords.length; i++) {
+                if (skip[i]) continue;
+                if (i + 2 < rawWords.length) {
+                    String tri = normWords[i] + " " + normWords[i + 1] + " " + normWords[i + 2];
+                    if (STOP_PHRASE_SET.contains(tri)) {
+                        skip[i] = skip[i + 1] = skip[i + 2] = true;
+                        continue;
+                    }
+                }
+                if (i + 1 < rawWords.length) {
+                    String bi = normWords[i] + " " + normWords[i + 1];
+                    if (STOP_PHRASE_SET.contains(bi)) {
+                        skip[i] = skip[i + 1] = true;
+                    }
+                }
+            }
+        }
+        List<TokenPair> out = new ArrayList<>();
+        for (int i = 0; i < rawWords.length; i++) {
+            if (skip[i]) continue;
+            String nt = normWords[i];
+            if (nt.length() < 2) continue;
+            if (filterStopWords && TRANSCRIPT_STOP_WORDS.contains(nt)) continue;
+            boolean upper = rawWords[i].length() >= 2
+                    && rawWords[i].equals(rawWords[i].toUpperCase(Locale.ROOT))
+                    && !rawWords[i].equals(rawWords[i].toLowerCase(Locale.ROOT));
+            out.add(new TokenPair(nt, lowerAccentedWords[i], upper));
+        }
+        return out;
+    }
+
+    private static java.util.Map<String, java.util.Set<String>> buildAccentedTokenMap(List<TokenPair> pairs) {
+        java.util.Map<String, java.util.Set<String>> map = new java.util.HashMap<>();
+        for (TokenPair p : pairs) {
+            map.computeIfAbsent(p.norm(), k -> new java.util.HashSet<>()).add(p.accented());
+        }
+        return map;
+    }
+
+    private static int tokensMatchVietnamese(String queryAccented, String queryNorm, java.util.Set<String> docAccentedSet) {
+        if (docAccentedSet == null || docAccentedSet.isEmpty()) {
+            return 0;
+        }
+        boolean queryHasMarks = !queryAccented.equals(queryNorm);
+        if (queryHasMarks) {
+            if (docAccentedSet.contains(queryAccented)) {
+                return 2;
+            }
+            for (String v : docAccentedSet) {
+                if (v.equals(queryNorm)) {
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        return docAccentedSet.contains(queryNorm) ? 2 : 1;
+    }
+
     private static java.util.Set<String> extractContentTokens(String text) {
-        String norm = VietnameseSemanticScorer.normalizeVietnamese(text == null ? "" : text);
+        String norm = stripStopPhrases(VietnameseSemanticScorer.normalizeVietnamese(text == null ? "" : text));
         java.util.Set<String> out = new java.util.HashSet<>();
         for (String tok : norm.split("[^a-z0-9]+")) {
             if (tok.length() >= 2 && !TRANSCRIPT_STOP_WORDS.contains(tok)) {
@@ -1051,50 +1219,107 @@ public class GeminiAiService {
 
     private record SearchIntent(
             String normalizedTopic,
+            String accentedTopic,
             String displayTopic,
-            boolean preferOldest,
-            boolean hasExplicitOrder,
-            boolean wantsAll
-    ) {}
+            String senderFilter,
+            boolean onlySelfSender,
+            String entityFilter,
+            String orderMode
+    ) {
+        boolean preferOldest() {
+            return "OLDEST".equals(orderMode);
+        }
+
+        boolean wantsAll() {
+            return "ALL".equals(orderMode);
+        }
+
+        boolean hasExplicitOrder() {
+            return "OLDEST".equals(orderMode) || "NEWEST".equals(orderMode);
+        }
+    }
 
     private static SearchIntent parseSearchIntent(String rawQuery) {
         if (rawQuery == null || rawQuery.isBlank()) {
-            return new SearchIntent("", "", false, false, false);
+            return new SearchIntent("", "", "", "", false, "", "AUTO");
         }
         String clean = rawQuery.trim();
         String norm = VietnameseSemanticScorer.normalizeVietnamese(clean);
         String padded = " " + norm + " ";
+        String accNorm = " " + normalizeAccentedKeepMarks(clean) + " ";
 
-        boolean preferOldest = padded.contains(" dau tien ")
+        String orderMode = "AUTO";
+        if (padded.contains(" dau tien ")
                 || padded.contains(" cu nhat ")
                 || padded.contains(" som nhat ")
-                || padded.contains(" ban dau ");
-        boolean preferNewest = !preferOldest && (padded.contains(" moi nhat ")
+                || padded.contains(" ban dau ")
+                || padded.contains(" tu dau ")) {
+            orderMode = "OLDEST";
+        } else if (padded.contains(" moi nhat ")
                 || padded.contains(" gan day nhat ")
                 || padded.contains(" gan nhat ")
                 || padded.contains(" cuoi cung ")
-                || padded.contains(" vua roi "));
-        boolean hasExplicitOrder = preferOldest || preferNewest;
-        boolean wantsAll = padded.contains(" tat ca ")
+                || padded.contains(" vua roi ")) {
+            orderMode = "NEWEST";
+        } else if (padded.contains(" tat ca ")
                 || padded.contains(" liet ke ")
                 || padded.contains(" toan bo ")
                 || padded.contains(" nhung tin nhan ")
-                || padded.contains(" cac tin nhan ");
+                || padded.contains(" cac tin nhan ")
+                || padded.contains(" nhung tin ")
+                || padded.contains(" cac tin ")
+                || padded.contains(" bao nhieu tin ")
+                || padded.contains(" co may tin ")) {
+            orderMode = "ALL";
+        }
+
+        String entityFilter = "";
+        if (padded.contains(" sdt ") || norm.contains("so dien thoai") || norm.contains("dien thoai")
+                || padded.contains(" hotline ") || norm.contains("so lien he")) {
+            entityFilter = "PHONE";
+        } else if (padded.contains(" email ") || padded.contains(" gmail ")
+                || norm.contains("dia chi mail") || padded.contains(" mail ")) {
+            entityFilter = "EMAIL";
+        } else if (padded.contains(" link ") || padded.contains(" url ")
+                || norm.contains("duong dan") || padded.contains(" website ") || norm.contains("trang web")) {
+            entityFilter = "URL";
+        } else if (padded.contains(" file ") || padded.contains(" tep ") || norm.contains("dinh kem")
+                || padded.contains(" pdf ") || padded.contains(" docx ") || padded.contains(" xlsx ")
+                || padded.contains(" pptx ") || norm.contains("hinh anh") || norm.contains("gui anh")) {
+            entityFilter = "FILE";
+        } else {
+            boolean hasAccentedMeeting = accNorm.contains(" họp ") || accNorm.contains(" meeting ");
+            boolean hasExplicitMeetingPhrase = padded.contains(" cuoc hop ") || padded.contains(" lich hop ")
+                    || padded.contains(" thong tin hop ") || padded.contains(" tim hop ") || padded.contains(" meeting ");
+            boolean notCompoundHop = !norm.contains("hop dong") && !norm.contains("tong hop")
+                    && !norm.contains("phu hop") && !norm.contains("truong hop") && !norm.contains("ket hop");
+            if (hasAccentedMeeting || (hasExplicitMeetingPhrase && notCompoundHop)) {
+                entityFilter = "MEETING";
+            }
+        }
+
+        boolean onlySelfSender = padded.contains(" cua toi ")
+                || padded.contains(" cua minh ")
+                || norm.contains("minh gui")
+                || norm.contains("minh nhan")
+                || norm.contains("toi gui")
+                || norm.contains("toi nhan")
+                || norm.contains("ban than gui");
 
         boolean isSearchOrLead = isMessageSearchQuery(norm)
-                || norm.matches("^(?:hay\\s+|vui long\\s+|ban\\s+|nho\\s+|giup\\s+|ho\\s+|cho\\s+)?(?:tim\\b|kiem\\b|tra\\s+cuu\\b|tra\\s+lai\\b|loc\\b|xem\\s+lai\\b|liet\\s+ke\\b|tin\\s+nhan\\b|co\\s+tin\\s+nhan\\b).*");
+                || norm.matches("^(?:hay\\s+|vui long\\s+|ban\\s+|ai\\s+|nho\\s+|giup\\s+|ho\\s+|cho\\s+)?(?:tim\\b|kiem\\b|tra\\s+cuu\\b|tra\\s+lai\\b|loc\\b|xem\\s+lai\\b|truy\\s+lai\\b|liet\\s+ke\\b|tin\\s+nhan\\b|co\\s+tin\\s+nhan\\b).*");
         if (!isSearchOrLead) {
-            return new SearchIntent(norm, clean, preferOldest, hasExplicitOrder, wantsAll);
+            return new SearchIntent(norm, normalizeAccentedKeepMarks(clean), clean, "", onlySelfSender, entityFilter, orderMode);
         }
 
         String topic = norm.replaceAll(
-                "\\b(?:moi nhat|gan day nhat|gan nhat|gan day|cuoi cung|vua roi|dau tien|cu nhat|som nhat|ban dau|tat ca|liet ke|toan bo)\\b",
+                "\\b(?:moi nhat|gan day nhat|gan nhat|gan day|cuoi cung|vua roi|dau tien|cu nhat|som nhat|ban dau|tu dau|tat ca|liet ke|toan bo|bao nhieu tin|co may tin)\\b",
                 " "
         ).replaceAll("\\s+", " ").trim();
 
         String beforeLead = topic;
         topic = topic.replaceFirst(
-                "^(?:hay|vui long|ban|nho|giup minh|giup toi|ho minh|cho minh|cho toi|minh muon|toi muon)\\s+",
+                "^(?:hay|vui long|ban|ai|nho|giup minh|giup toi|ho minh|cho minh|cho toi|minh muon|toi muon)\\s+",
                 ""
         ).trim();
         boolean strippedLead = !topic.equals(beforeLead);
@@ -1103,7 +1328,7 @@ public class GeminiAiService {
         for (int pass = 0; pass < 4; pass++) {
             String prev = topic;
             topic = topic.replaceFirst(
-                    "^(?:co\\s+)?(?:tim kiem|tim lai|tim giup|tim ho|tim|kiem lai|kiem|tra cuu|tra lai|tra|loc|xem lai|xem|lay)(?:\\s+(?:lai|giup|ho|minh|toi|them))*\\b\\s*",
+                    "^(?:co\\s+|con\\s+)?(?:tim kiem|tim lai|tim giup|tim gium|tim ho|tim|kiem lai|kiem giup|kiem gium|kiem ho|kiem|tra cuu|tra lai|tra|loc|xem lai|xem|truy lai|lay)(?:\\s+(?:lai|giup|gium|ho|minh|toi|them))*\\b\\s*",
                     ""
             ).trim();
             if (!topic.equals(prev)) {
@@ -1111,32 +1336,106 @@ public class GeminiAiService {
             }
             String afterVerb = topic;
             topic = topic.replaceFirst(
-                    "^(?:(?:co|con)\\s+)?(?:(?:cac|nhung|mot|1|doan|dong|vai)\\s+)?(?:tin nhan|cau|doan|thong tin|noi dung)(?:\\s+(?:nao|co|da|dang|tung))*\\b\\s*",
+                    "^(?:(?:co|con)\\s+)?(?:(?:cac|nhung|mot|1|doan|dong|vai)\\s+)?(?:tin nhan|tin|thong tin|noi dung|chi tiet|du lieu|cau|doan|cho|dong)(?:\\s+(?:nao|co|da|dang|tung))*\\b\\s*",
                     ""
             ).trim();
             if (!topic.equals(afterVerb)) {
                 strippedSearchMarker = true;
             }
             String afterNoun = topic;
+            // Giữ lại 'cua ...' tạm thời để bóc senderFilter trước khi dọn các từ nối
             topic = topic.replaceFirst(
-                    "^(?:nao|co|da|dang)?\\s*(?:noi ve|nhac den|nhac toi|lien quan den|lien quan toi|lien quan|chu de|chua tu khoa|chua tu|chua|ve|cua)\\b\\s*",
+                    "^(?:(?:ai|ban|minh|toi)\\s+(?:da\\s+|vua\\s+)?)?(?:gui\\b\\s*)?(?:nao|co|da|dang)?\\s*(?:noi ve|nhac den|nhac toi|nhac ve|lien quan den|lien quan toi|lien quan|chu de|van de|chua tu khoa|chua tu|chua|ve)\\b\\s*",
                     ""
             ).trim();
             if (!topic.equals(afterNoun)) {
                 strippedSearchMarker = true;
             }
             if (strippedSearchMarker || strippedLead) {
-                topic = topic.replaceFirst("^(?:chu de|tu khoa|van de|noi dung)\\b\\s*", "").trim();
+                topic = topic.replaceFirst("^(?:chu de|tu khoa|van de|noi dung|thong tin)\\b\\s*", "").trim();
             }
             if (topic.equals(prev)) {
                 break;
             }
         }
+
         if (strippedSearchMarker) {
-            topic = topic.replaceFirst("\\s+(?:khong|ko|kh|nhe|nha|a|ha|vay|giup minh|giup|voi)$", "").trim();
+            topic = topic.replaceFirst("\\s+(?:khong|ko|kh|nhe|nha|a|ha|vay|o dau|la gi|giup minh|giup|gium|voi)$", "").trim();
         }
+
+        String senderFilter = "";
+        Matcher senderWithTopic = Pattern.compile(
+                "^cua\\s+(?:ban|anh|chi|em|thanh vien\\s+)?(.+?)\\s+(?:noi ve|nhac den|nhac toi|nhac ve|lien quan den|lien quan toi|lien quan|ve|chua)\\s+(.+)$"
+        ).matcher(topic);
+        if (senderWithTopic.matches()) {
+            String rawSender = senderWithTopic.group(1).replaceFirst("\\s+(?:da|vua|tung)\\s+(?:gui|nhan|noi)$", "")
+                    .replaceFirst("\\s+(?:gui|nhan)$", "").trim();
+            String restTopic = senderWithTopic.group(2).trim();
+            if (isSelfTokenPhrase(rawSender)) {
+                onlySelfSender = true;
+            } else if (!extractOrderedTokenPairs(rawSender, false).isEmpty() && !isStopOnlySender(rawSender)) {
+                senderFilter = extractDisplayTopic(clean, rawSender);
+            }
+            topic = restTopic;
+        } else {
+            Matcher senderOnly = Pattern.compile("^cua\\s+(?:ban|anh|chi|em|thanh vien\\s+)?(.+)$").matcher(topic);
+            if (senderOnly.matches()) {
+                String rawSender = senderOnly.group(1).replaceFirst("\\s+(?:da|vua|tung)?\\s*(?:gui|nhan)$", "").trim();
+                if (isSelfTokenPhrase(rawSender)) {
+                    onlySelfSender = true;
+                    topic = "";
+                } else if (!extractOrderedTokenPairs(rawSender, false).isEmpty() && !isStopOnlySender(rawSender)) {
+                    senderFilter = extractDisplayTopic(clean, rawSender);
+                    topic = "";
+                } else {
+                    topic = rawSender;
+                }
+            }
+        }
+
+        if (onlySelfSender && topic.isBlank()) {
+            topic = "";
+        } else if (onlySelfSender) {
+            topic = topic.replaceFirst("^(?:minh|toi)\\s+(?:da\\s+|vua\\s+)?(?:gui|nhan)\\s*(?:ve\\s+)?", "").trim();
+            topic = topic.replaceFirst("^cua\\s+(?:minh|toi)\\s*(?:ve\\s+)?", "").trim();
+        }
+        topic = topic.replaceFirst("^(?:thong tin|noi dung|tu khoa|chu de)\\s+", "").trim();
+        if (strippedSearchMarker) {
+            topic = topic.replaceFirst("\\s+(?:khong|ko|kh|nhe|nha|a|ha|vay|o dau|la gi|giup minh|giup|gium|voi)$", "").trim();
+        }
+
         String displayTopic = extractDisplayTopic(clean, topic);
-        return new SearchIntent(topic, displayTopic, preferOldest, hasExplicitOrder, wantsAll);
+        String accentedTopic = normalizeAccentedKeepMarks(displayTopic);
+        return new SearchIntent(topic, accentedTopic, displayTopic, senderFilter, onlySelfSender, entityFilter, orderMode);
+    }
+
+    private static boolean isSelfTokenPhrase(String normSender) {
+        if (normSender == null || normSender.isBlank()) return false;
+        String s = normSender.trim();
+        return s.equals("toi") || s.equals("minh") || s.equals("ban than")
+                || s.equals("toi gui") || s.equals("minh gui")
+                || s.equals("toi nhan") || s.equals("minh nhan");
+    }
+
+    private static boolean isStopOnlySender(String normSender) {
+        if (normSender == null || normSender.isBlank()) return true;
+        String s = normSender.trim();
+        return s.equals("ai") || s.equals("nguoi nao") || s.equals("ai do") || s.equals("nhom") || s.equals("team");
+    }
+
+    private static boolean matchesSenderFilter(String line, String senderFilter) {
+        if (senderFilter == null || senderFilter.isBlank()) return true;
+        String senderClean = stripSelfPrefix(parseLineSender(line));
+        if (senderClean.isBlank()) return false;
+        List<TokenPair> filterPairs = extractOrderedTokenPairs(senderFilter, false);
+        if (filterPairs.isEmpty()) return false;
+        java.util.Map<String, java.util.Set<String>> senderMap = buildAccentedTokenMap(extractOrderedTokenPairs(senderClean, false));
+        for (TokenPair fp : filterPairs) {
+            if (tokensMatchVietnamese(fp.accented(), fp.norm(), senderMap.get(fp.norm())) == 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String extractDisplayTopic(String cleanInstr, String normalizedTopic) {
@@ -1184,15 +1483,74 @@ public class GeminiAiService {
         if (isMessageSearchQuery(userInstruction) || isTranscriptQuestion(userInstruction)) {
             SearchIntent intent = parseSearchIntent(userInstruction);
             for (ScoredTranscriptMatch m : findRankedTranscriptMatches(
-                    userInstruction, cleanedTranscript, intent.preferOldest(), intent.hasExplicitOrder(), 3)) {
+                    userInstruction, cleanedTranscript, intent.preferOldest(), intent.hasExplicitOrder(), 5)) {
                 indices.add(m.index());
             }
         }
         return new ArrayList<>(indices);
     }
 
-    private record ScoredTranscriptMatch(int index, double score, int bodyHits, int senderHits, int queryTokenCount) {}
+    private record ScoredTranscriptMatch(
+            int index,
+            double score,
+            int bodyHits,
+            int senderHits,
+            boolean entityHit,
+            int queryTokenCount
+    ) {}
     private record TranscriptMatch(int index, int hits, int queryTokenCount) {}
+
+    private static boolean matchesEntityType(String entityFilter, String body) {
+        if (entityFilter == null || entityFilter.isBlank() || body == null || body.isBlank()) {
+            return false;
+        }
+        return switch (entityFilter) {
+            case "PHONE" -> PHONE_ENTITY_PATTERN.matcher(body).find();
+            case "EMAIL" -> EMAIL_ENTITY_PATTERN.matcher(body).find();
+            case "URL" -> URL_ENTITY_PATTERN.matcher(body).find();
+            case "FILE" -> FILE_ENTITY_PATTERN.matcher(body).find();
+            case "MEETING" -> MEETING_ENTITY_PATTERN.matcher(body).find();
+            default -> false;
+        };
+    }
+
+    private static boolean queryMatchesSynonymTerm(String term, String normTopic, java.util.Map<String, java.util.Set<String>> qMap) {
+        if (!(" " + normTopic + " ").contains(" " + term + " ")) {
+            return false;
+        }
+        if ("hop".equals(term)) {
+            java.util.Set<String> acc = qMap.get("hop");
+            return acc == null || acc.contains("họp") || acc.contains("hop");
+        }
+        if ("loi".equals(term)) {
+            java.util.Set<String> acc = qMap.get("loi");
+            return acc == null || acc.contains("lỗi") || acc.contains("loi");
+        }
+        if ("cong".equals(term)) {
+            java.util.Set<String> acc = qMap.get("cong");
+            return acc == null || acc.contains("cổng") || acc.contains("cong");
+        }
+        return true;
+    }
+
+    private static boolean docMatchesSynonymTerm(String term, String normBody, java.util.Map<String, java.util.Set<String>> docMap) {
+        if (!(" " + normBody + " ").contains(" " + term + " ")) {
+            return false;
+        }
+        if ("hop".equals(term)) {
+            java.util.Set<String> acc = docMap.get("hop");
+            return acc != null && (acc.contains("họp") || acc.contains("hop"));
+        }
+        if ("loi".equals(term)) {
+            java.util.Set<String> acc = docMap.get("loi");
+            return acc != null && (acc.contains("lỗi") || acc.contains("loi"));
+        }
+        if ("cong".equals(term)) {
+            java.util.Set<String> acc = docMap.get("cong");
+            return acc != null && (acc.contains("cổng") || acc.contains("cong"));
+        }
+        return true;
+    }
 
     private List<ScoredTranscriptMatch> findRankedTranscriptMatches(
             String userInstruction,
@@ -1206,86 +1564,271 @@ public class GeminiAiService {
         }
         SearchIntent intent = parseSearchIntent(userInstruction);
         boolean isSearch = isMessageSearchQuery(userInstruction);
-        String topicSource = isSearch && !intent.normalizedTopic().isBlank()
-                ? intent.normalizedTopic()
-                : userInstruction;
-        java.util.Set<String> qTokens = extractContentTokens(topicSource);
-        String phrase = isSearch ? intent.normalizedTopic() : "";
-        if (qTokens.isEmpty() && phrase.length() < 2) {
+
+        // Self-Adapting Fallback: nếu người dùng viết "của <X>" nhưng không có người gửi nào khớp <X>, gộp <X> lại thành chủ đề
+        String effectiveSenderFilter = intent.senderFilter();
+        String topicNormForSearch = isSearch ? intent.normalizedTopic() : VietnameseSemanticScorer.normalizeVietnamese(userInstruction);
+        String topicDisplayForSearch = isSearch ? intent.displayTopic() : userInstruction;
+        if (!effectiveSenderFilter.isBlank()) {
+            boolean anySenderMatches = false;
+            for (String l : cleanLines) {
+                if (matchesSenderFilter(l, effectiveSenderFilter)) {
+                    anySenderMatches = true;
+                    break;
+                }
+            }
+            if (!anySenderMatches) {
+                String foldedAccented = effectiveSenderFilter
+                        + (!topicDisplayForSearch.isBlank() ? " " + topicDisplayForSearch : "");
+                topicDisplayForSearch = foldedAccented.trim();
+                topicNormForSearch = VietnameseSemanticScorer.normalizeVietnamese(topicDisplayForSearch);
+                effectiveSenderFilter = "";
+            }
+        }
+
+        List<TokenPair> qTokenPairs = extractOrderedTokenPairs(topicDisplayForSearch, true);
+        if (qTokenPairs.isEmpty() && !topicNormForSearch.isBlank() && intent.entityFilter().isBlank() && effectiveSenderFilter.isBlank() && !intent.onlySelfSender()) {
+            qTokenPairs = extractOrderedTokenPairs(topicNormForSearch, false);
+        }
+        java.util.Map<String, java.util.Set<String>> qAccentedMap = buildAccentedTokenMap(qTokenPairs);
+        String accTopicClean = normalizeAccentedKeepMarks(topicDisplayForSearch);
+        boolean hasEntityOrSender = !intent.entityFilter().isBlank() || !effectiveSenderFilter.isBlank() || intent.onlySelfSender();
+        if (qTokenPairs.isEmpty() && topicNormForSearch.length() < 2 && !hasEntityOrSender) {
             return List.of();
         }
 
-        List<ScoredTranscriptMatch> bodyMatches = new ArrayList<>();
-        List<ScoredTranscriptMatch> senderMatches = new ArrayList<>();
+        int n = cleanLines.size();
+        java.util.Map<String, Integer> docFreq = new java.util.HashMap<>();
+        List<String> lineBodies = new ArrayList<>(n);
+        List<String> lineNormBodies = new ArrayList<>(n);
+        List<String> lineAccBodies = new ArrayList<>(n);
+        List<java.util.Map<String, java.util.Set<String>>> lineBodyMaps = new ArrayList<>(n);
+        List<Boolean> lineSelfFlags = new ArrayList<>(n);
 
-        for (int i = 0; i < cleanLines.size(); i++) {
-            String line = cleanLines.get(i);
+        for (String line : cleanLines) {
             String body = parseLineBody(line);
-            if (body.length() < 2) continue;
+            lineBodies.add(body);
+            lineNormBodies.add(VietnameseSemanticScorer.normalizeVietnamese(body));
+            lineAccBodies.add(normalizeAccentedKeepMarks(body));
+            List<TokenPair> bPairs = extractOrderedTokenPairs(body, false);
+            java.util.Map<String, java.util.Set<String>> bMap = buildAccentedTokenMap(bPairs);
+            lineBodyMaps.add(bMap);
+            for (String tok : bMap.keySet()) {
+                docFreq.merge(tok, 1, Integer::sum);
+            }
+            lineSelfFlags.add(isTaggedAsSelf(parseLineSender(line)));
+        }
 
-            String normBody = VietnameseSemanticScorer.normalizeVietnamese(body);
-            java.util.Set<String> bodyTokens = extractContentTokens(body);
-            String senderClean = stripSelfPrefix(parseLineSender(line));
-            String normSender = VietnameseSemanticScorer.normalizeVietnamese(senderClean);
-            java.util.Set<String> senderTokens = extractContentTokens(senderClean);
-
-            int bodyHits = 0;
-            int maxBodyTokenLen = 0;
-            for (String t : qTokens) {
-                if (bodyTokens.contains(t)) {
-                    bodyHits++;
-                    if (t.length() > maxBodyTokenLen) {
-                        maxBodyTokenLen = t.length();
+        List<List<String>> activeSynonymGroups = new ArrayList<>();
+        if (!topicNormForSearch.isBlank()) {
+            for (List<String> group : SEARCH_SYNONYM_GROUPS) {
+                for (String term : group) {
+                    if (queryMatchesSynonymTerm(term, topicNormForSearch, qAccentedMap)) {
+                        activeSynonymGroups.add(group);
+                        break;
                     }
                 }
             }
-            int senderHits = 0;
-            for (String t : qTokens) {
-                if (senderTokens.contains(t)) senderHits++;
+        }
+
+        List<ScoredTranscriptMatch> bodyMatches = new ArrayList<>();
+        List<ScoredTranscriptMatch> senderFallbackMatches = new ArrayList<>();
+
+        for (int i = 0; i < n; i++) {
+            String line = cleanLines.get(i);
+            String body = lineBodies.get(i);
+            if (body.length() < 2) continue;
+
+            if (intent.onlySelfSender() && !Boolean.TRUE.equals(lineSelfFlags.get(i))) {
+                continue;
+            }
+            if (!effectiveSenderFilter.isBlank() && !matchesSenderFilter(line, effectiveSenderFilter)) {
+                continue;
             }
 
-            boolean phraseHit = phrase.length() >= 2 && (" " + normBody + " ").contains(" " + phrase + " ");
-            boolean senderPhraseHit = phrase.length() >= 2 && (" " + normSender + " ").contains(" " + phrase + " ");
+            String normBody = lineNormBodies.get(i);
+            String accBody = lineAccBodies.get(i);
+            java.util.Map<String, java.util.Set<String>> bodyMap = lineBodyMaps.get(i);
 
-            boolean sufficientBodyMatch = phraseHit
-                    || (bodyHits > 0 && (!isSearch || qTokens.size() <= 2 || bodyHits >= 2
-                    || (qTokens.size() == 3 && maxBodyTokenLen >= 5)));
-            boolean sufficientSenderMatch = senderPhraseHit
-                    || (senderHits > 0 && (!isSearch || qTokens.size() <= 2 || senderHits >= 2));
+            String senderClean = stripSelfPrefix(parseLineSender(line));
+            java.util.Map<String, java.util.Set<String>> senderMap = buildAccentedTokenMap(extractOrderedTokenPairs(senderClean, false));
+
+            boolean entityHit = matchesEntityType(intent.entityFilter(), body);
+
+            int bodyHits = 0;
+            int exactAccentHits = 0;
+            double weightedTokenScore = 0.0;
+            int maxMatchedLen = 0;
+            int minMatchedDf = Integer.MAX_VALUE;
+            boolean hasAcronymHit = false;
+            boolean[] tokenMatchedArr = new boolean[qTokenPairs.size()];
+
+            for (int k = 0; k < qTokenPairs.size(); k++) {
+                TokenPair qp = qTokenPairs.get(k);
+                int mq = tokensMatchVietnamese(qp.accented(), qp.norm(), bodyMap.get(qp.norm()));
+                // Nếu đang tìm họp (MEETING) mà line chỉ chứa 'hợp'/'hợp đồng'/'tổng hợp' (không có 'họp'/'meeting'), không tính token 'hop'
+                if (mq > 0 && "MEETING".equals(intent.entityFilter()) && "hop".equals(qp.norm()) && !entityHit) {
+                    java.util.Set<String> variants = bodyMap.get("hop");
+                    if (variants == null || (!variants.contains("họp") && !variants.contains("hop"))) {
+                        mq = 0;
+                    }
+                }
+                if (mq > 0) {
+                    tokenMatchedArr[k] = true;
+                    bodyHits++;
+                    if (mq == 2) exactAccentHits++;
+                    int df = docFreq.getOrDefault(qp.norm(), 0);
+                    double idf = 1.0 + Math.log((n + 1.0) / (df + 1.0));
+                    weightedTokenScore += (mq == 2 ? 2.2 : 1.7) * idf;
+                    if (qp.norm().length() > maxMatchedLen) maxMatchedLen = qp.norm().length();
+                    if (df < minMatchedDf) minMatchedDf = df;
+                    if (qp.allCapsAcronym() && df <= Math.max(2, n / 5)) {
+                        hasAcronymHit = true;
+                    }
+                }
+            }
+
+            int senderHits = 0;
+            for (TokenPair qp : qTokenPairs) {
+                if (tokensMatchVietnamese(qp.accented(), qp.norm(), senderMap.get(qp.norm())) > 0) {
+                    senderHits++;
+                }
+            }
+
+            boolean accentedPhraseHit = qTokenPairs.size() >= 2 && accTopicClean.length() >= 3
+                    && (" " + accBody + " ").contains(" " + accTopicClean + " ");
+            boolean normPhraseHit = !accentedPhraseHit && qTokenPairs.size() >= 2 && topicNormForSearch.length() >= 3
+                    && bodyHits == qTokenPairs.size()
+                    && (" " + normBody + " ").contains(" " + topicNormForSearch + " ");
+
+            int bigramHits = 0;
+            for (int k = 0; k + 1 < qTokenPairs.size(); k++) {
+                if (tokenMatchedArr[k] && tokenMatchedArr[k + 1]) {
+                    String bi = qTokenPairs.get(k).norm() + " " + qTokenPairs.get(k + 1).norm();
+                    if ((" " + normBody + " ").contains(" " + bi + " ")) {
+                        bigramHits++;
+                    }
+                }
+            }
+
+            int synonymGroupHits = 0;
+            for (List<String> group : activeSynonymGroups) {
+                boolean matchedTermInQuery = false;
+                boolean matchedOtherInDoc = false;
+                String matchedQueryTerm = "";
+                for (String term : group) {
+                    if (queryMatchesSynonymTerm(term, topicNormForSearch, qAccentedMap)) {
+                        matchedTermInQuery = true;
+                        matchedQueryTerm = term;
+                        break;
+                    }
+                }
+                if (matchedTermInQuery) {
+                    for (String term : group) {
+                        if (!term.equals(matchedQueryTerm) && docMatchesSynonymTerm(term, normBody, bodyMap)) {
+                            matchedOtherInDoc = true;
+                            break;
+                        }
+                    }
+                }
+                if (matchedOtherInDoc) {
+                    synonymGroupHits++;
+                }
+            }
+
+            boolean senderScopedOnly = qTokenPairs.isEmpty() && (!effectiveSenderFilter.isBlank() || intent.onlySelfSender());
+            boolean strongSingleToken = bodyHits == 1
+                    && (maxMatchedLen >= 5 || hasAcronymHit)
+                    && minMatchedDf <= Math.max(2, n / 4);
+            boolean sufficientBodyMatch = (!intent.entityFilter().isBlank() && entityHit)
+                    || senderScopedOnly
+                    || accentedPhraseHit
+                    || normPhraseHit
+                    || synonymGroupHits >= 2
+                    || (synonymGroupHits == 1 && (bodyHits >= 1 || qTokenPairs.size() <= 2))
+                    || (qTokenPairs.size() <= 2 && bodyHits >= 1 && (!"MEETING".equals(intent.entityFilter()) || entityHit))
+                    || (qTokenPairs.size() >= 3 && (bodyHits >= 2 || strongSingleToken));
+
+            if (!isSearch && bodyHits > 0) {
+                sufficientBodyMatch = true;
+            }
 
             if (sufficientBodyMatch) {
-                double score = (phraseHit ? 3.0 : 0.0)
-                        + bodyHits * 2.0
-                        + (qTokens.isEmpty() ? 0.0 : ((double) bodyHits / qTokens.size()))
-                        + (senderHits * 0.6);
-                bodyMatches.add(new ScoredTranscriptMatch(i, score, bodyHits, senderHits, Math.max(1, qTokens.size())));
-            } else if (sufficientSenderMatch) {
-                double score = (senderPhraseHit ? 1.5 : 0.0) + senderHits * 1.0;
-                senderMatches.add(new ScoredTranscriptMatch(i, score, 0, senderHits, Math.max(1, qTokens.size())));
+                double coverage = qTokenPairs.isEmpty() ? 0.0 : (1.5 * bodyHits / qTokenPairs.size());
+                double score = (accentedPhraseHit ? 5.5 : (normPhraseHit ? 4.0 : 0.0))
+                        + bigramHits * 1.5
+                        + weightedTokenScore
+                        + coverage
+                        + synonymGroupHits * 1.4
+                        + (entityHit ? 4.5 : 0.0)
+                        + (senderHits * 0.8);
+                if (senderScopedOnly && score < 1.0) {
+                    score = 1.0;
+                }
+                bodyMatches.add(new ScoredTranscriptMatch(i, score, bodyHits, senderHits, entityHit, Math.max(1, qTokenPairs.size())));
+            } else if (effectiveSenderFilter.isBlank() && !intent.onlySelfSender()
+                    && (senderHits >= (isSearch && qTokenPairs.size() >= 3 ? 2 : 1) && senderHits > 0)) {
+                double score = senderHits * 1.0;
+                senderFallbackMatches.add(new ScoredTranscriptMatch(i, score, 0, senderHits, false, Math.max(1, qTokenPairs.size())));
             }
         }
 
-        List<ScoredTranscriptMatch> pool = !bodyMatches.isEmpty() ? bodyMatches : senderMatches;
+        List<ScoredTranscriptMatch> pool = !bodyMatches.isEmpty() ? bodyMatches : senderFallbackMatches;
         if (pool.isEmpty()) {
             return List.of();
         }
 
-        boolean chronologicalFirst = hasExplicitOrder && !bodyMatches.isEmpty() && qTokens.size() <= 2;
-        pool.sort((a, b) -> {
-            if (chronologicalFirst) {
+        // Nếu có kết quả thực thể thật (PHONE/EMAIL/URL/FILE) khi user hỏi theo thực thể thì ưu tiên nhóm có entityHit
+        boolean isStrictEntity = "PHONE".equals(intent.entityFilter())
+                || "EMAIL".equals(intent.entityFilter())
+                || "URL".equals(intent.entityFilter())
+                || "FILE".equals(intent.entityFilter());
+        if (isStrictEntity && pool.stream().anyMatch(ScoredTranscriptMatch::entityHit)) {
+            pool.removeIf(m -> !m.entityHit());
+        }
+
+        // Với query >= 2 từ, nếu đã có tin khớp >= 2 từ (hoặc entity/synonym), loại bớt tin chỉ khớp yếu 1 từ đơn
+        if (qTokenPairs.size() >= 2 && pool.stream().anyMatch(m -> m.bodyHits() >= 2)) {
+            pool.removeIf(m -> m.bodyHits() == 1 && !m.entityHit());
+        }
+
+        boolean chronologicalFirst = hasExplicitOrder && !bodyMatches.isEmpty() && (qTokenPairs.size() <= 2 || !intent.entityFilter().isBlank());
+        if (chronologicalFirst) {
+            double bestScore = pool.stream().mapToDouble(ScoredTranscriptMatch::score).max().orElse(0.0);
+            int bestHits = pool.stream().mapToInt(ScoredTranscriptMatch::bodyHits).max().orElse(0);
+            List<ScoredTranscriptMatch> tier = new ArrayList<>();
+            for (ScoredTranscriptMatch m : pool) {
+                if (m.bodyHits() == bestHits || m.score() >= bestScore * 0.72) {
+                    tier.add(m);
+                }
+            }
+            if (!tier.isEmpty()) {
+                pool = tier;
+            }
+            pool.sort((a, b) -> {
                 int hitCmp = Integer.compare(b.bodyHits(), a.bodyHits());
                 if (hitCmp != 0) return hitCmp;
-                int senderCmp = Integer.compare(b.senderHits(), a.senderHits());
-                if (senderCmp != 0) return senderCmp;
                 return preferOldest ? Integer.compare(a.index(), b.index()) : Integer.compare(b.index(), a.index());
+            });
+        } else {
+            double bestScore = pool.stream().mapToDouble(ScoredTranscriptMatch::score).max().orElse(0.0);
+            if (!senderScopedFilterEmpty(intent, effectiveSenderFilter, qTokenPairs) && bestScore > 0.0) {
+                double threshold = bestScore * 0.55;
+                pool.removeIf(m -> m.score() < threshold);
             }
-            int scoreCmp = Double.compare(b.score(), a.score());
-            if (scoreCmp != 0) return scoreCmp;
-            return preferOldest ? Integer.compare(a.index(), b.index()) : Integer.compare(b.index(), a.index());
-        });
+            pool.sort((a, b) -> {
+                int scoreCmp = Double.compare(b.score(), a.score());
+                if (scoreCmp != 0) return scoreCmp;
+                return preferOldest ? Integer.compare(a.index(), b.index()) : Integer.compare(b.index(), a.index());
+            });
+        }
 
         int cap = Math.max(1, limit);
         return pool.size() > cap ? new ArrayList<>(pool.subList(0, cap)) : pool;
+    }
+
+    private static boolean senderScopedFilterEmpty(SearchIntent intent, String effectiveSenderFilter, List<TokenPair> qTokenPairs) {
+        return qTokenPairs.isEmpty() && (!effectiveSenderFilter.isBlank() || intent.onlySelfSender());
     }
 
     private TranscriptMatch findBestTranscriptMatch(String userInstruction, List<String> cleanLines) {
@@ -1331,10 +1874,11 @@ public class GeminiAiService {
         }
         SearchIntent intent = parseSearchIntent(cleanInstr);
         java.util.Set<String> topicTokens = extractContentTokens(intent.normalizedTopic());
+        boolean hasSenderOrEntity = !intent.senderFilter().isBlank() || intent.onlySelfSender() || !intent.entityFilter().isBlank();
 
-        if (intent.normalizedTopic().isBlank() || (topicTokens.isEmpty() && intent.normalizedTopic().length() < 2)) {
+        if (!hasSenderOrEntity && (intent.normalizedTopic().isBlank() || (topicTokens.isEmpty() && intent.normalizedTopic().length() < 2))) {
             if (intent.wantsAll()) {
-                int cap = Math.min(3, cleanLines.size());
+                int cap = Math.min(5, cleanLines.size());
                 StringBuilder sb = new StringBuilder(intent.preferOldest()
                         ? "Những tin nhắn đầu tiên trong đoạn chat:\n"
                         : "Những tin nhắn gần nhất trong đoạn chat:\n");
@@ -1345,8 +1889,8 @@ public class GeminiAiService {
                     LocalDateTime dt = parseLineDateTime(l);
                     String ts = dt != null ? " (" + dt.format(DateTimeFormatter.ofPattern("HH:mm dd/MM")) + ")" : "";
                     String body = parseLineBody(l);
-                    if (body.length() > 140) body = body.substring(0, 140);
-                    sb.append("• ").append(spk).append(ts).append(": \"").append(body).append("\"\n");
+                    String snippet = body.length() > 150 ? body.substring(0, 150) : body;
+                    sb.append("• ").append(spk).append(ts).append(": \"").append(snippet).append("\"\n");
                 }
                 return sb.toString().trim();
             }
@@ -1354,29 +1898,48 @@ public class GeminiAiService {
             return formatSingleSearchResult(cleanLines.get(idx), safeCaller, isPublicMention);
         }
 
-        int limit = intent.wantsAll() ? 3 : 1;
+        int fetchLimit = "ALL".equals(intent.orderMode()) ? 5
+                : (intent.hasExplicitOrder() ? 1 : 3);
         List<ScoredTranscriptMatch> matches = findRankedTranscriptMatches(
-                cleanInstr, cleanLines, intent.preferOldest(), intent.hasExplicitOrder(), limit
+                cleanInstr, cleanLines, intent.preferOldest(), intent.hasExplicitOrder(), fetchLimit
         );
-        String label = !intent.displayTopic().isBlank() ? intent.displayTopic() : cleanInstr.trim();
+        String label = !intent.displayTopic().isBlank()
+                ? intent.displayTopic()
+                : (!intent.senderFilter().isBlank() ? intent.senderFilter() : cleanInstr.trim());
         if (matches.isEmpty()) {
-            return "Mình lướt đoạn chat mà chưa thấy tin nhắn nào nhắc tới \"" + label + "\" á bạn 🤔";
+            return "Mình đã tìm trong toàn bộ đoạn chat nhưng chưa thấy tin nhắn nào khớp với \"" + label + "\" á bạn 🤔";
         }
-        if (intent.wantsAll() && matches.size() > 1) {
-            StringBuilder sb = new StringBuilder("Mình tìm thấy " + matches.size()
-                    + " tin nhắn liên quan tới \"" + label + "\" (bấm thẻ nguồn bên dưới để nhảy tới tin gốc):\n");
-            for (ScoredTranscriptMatch m : matches) {
-                String l = cleanLines.get(m.index());
-                String spk = formatSpeakerForDisplay(parseLineSender(l), safeCaller, isPublicMention);
-                LocalDateTime dt = parseLineDateTime(l);
-                String ts = dt != null ? " (" + dt.format(DateTimeFormatter.ofPattern("HH:mm dd/MM")) + ")" : "";
-                String body = parseLineBody(l);
-                if (body.length() > 140) body = body.substring(0, 140);
-                sb.append("• ").append(spk).append(ts).append(": \"").append(body).append("\"\n");
+
+        if (intent.hasExplicitOrder() || matches.size() == 1) {
+            return formatSingleSearchResult(cleanLines.get(matches.get(0).index()), safeCaller, isPublicMention);
+        }
+
+        double bestScore = matches.get(0).score();
+        List<ScoredTranscriptMatch> strongMatches = new ArrayList<>();
+        strongMatches.add(matches.get(0));
+        double multiThreshold = "ALL".equals(intent.orderMode()) ? 0.55 : 0.65;
+        for (int k = 1; k < matches.size(); k++) {
+            if (matches.get(k).score() >= bestScore * multiThreshold) {
+                strongMatches.add(matches.get(k));
             }
-            return sb.toString().trim();
         }
-        return formatSingleSearchResult(cleanLines.get(matches.get(0).index()), safeCaller, isPublicMention);
+
+        if (strongMatches.size() == 1) {
+            return formatSingleSearchResult(cleanLines.get(strongMatches.get(0).index()), safeCaller, isPublicMention);
+        }
+
+        StringBuilder sb = new StringBuilder("Mình tìm thấy " + strongMatches.size()
+                + " tin nhắn liên quan nhất (bấm thẻ nguồn bên dưới để nhảy tới tin gốc):\n");
+        for (ScoredTranscriptMatch m : strongMatches) {
+            String l = cleanLines.get(m.index());
+            String spk = formatSpeakerForDisplay(parseLineSender(l), safeCaller, isPublicMention);
+            LocalDateTime dt = parseLineDateTime(l);
+            String ts = dt != null ? " (" + dt.format(DateTimeFormatter.ofPattern("HH:mm dd/MM")) + ")" : "";
+            String body = parseLineBody(l);
+            String snippet = body.length() > 150 ? body.substring(0, 150) : body;
+            sb.append("• ").append(spk).append(ts).append(": \"").append(snippet).append("\"\n");
+        }
+        return sb.toString().trim();
     }
 
     private String formatTranscriptAnswer(

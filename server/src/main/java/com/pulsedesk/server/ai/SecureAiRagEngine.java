@@ -571,7 +571,7 @@ public class SecureAiRagEngine {
         if (!chatSourceCitations.isEmpty()) {
             List<Citation> merged = new ArrayList<>(chatSourceCitations);
             for (Citation c : citations) {
-                if (merged.size() >= 4) break;
+                if (merged.size() >= 5) break;
                 boolean duplicateMsg = c.sourceMessageId() != null && !c.sourceMessageId().isBlank()
                         && merged.stream().anyMatch(m -> c.sourceMessageId().equals(m.sourceMessageId()));
                 if (!duplicateMsg) {

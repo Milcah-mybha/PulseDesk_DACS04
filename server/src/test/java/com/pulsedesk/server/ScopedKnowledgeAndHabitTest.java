@@ -547,4 +547,219 @@ class ScopedKnowledgeAndHabitTest {
                     "Không được gắn citation giả khi không tìm thấy tin nhắn: " + resMissing.citations());
         }
     }
+
+    @Test
+    void verifiesComprehensiveFullChatSearchAcrossDiverseScenarios() throws Exception {
+        SqliteDatabaseManager db = new SqliteDatabaseManager(tempDir.resolve("full_search_matrix.db").toString());
+        ConsultationMemoryRepository memRepo = new ConsultationMemoryRepository(db);
+        ChatbotQueryLogRepository qLogRepo = new ChatbotQueryLogRepository(db);
+        KnowledgeBaseRepository kbRepo = new KnowledgeBaseRepository(db);
+        GeminiAiService ai = new GeminiAiService();
+        OrgKnowledgeInheritanceService org = new OrgKnowledgeInheritanceService(
+                memRepo, qLogRepo, kbRepo, mock(DatabaseService.class), ai
+        );
+        // Hai trí nhớ org dễ trùng từ 'staging', 'thông báo', 'release' để đảm bảo search chat không kéo nhầm
+        org.captureManualKnowledge(
+                "Quy trình kiểm tra trên staging",
+                "QA cần xác nhận đã pass đủ 4 bước trên staging.",
+                "CSKH", "QA", "INTERNAL_ONLY",
+                "an@pulsedesk.vn", "Nguyễn Hoàng An", "STAFF", "grp_qa", "msg_qa_mem", true, true
+        );
+        org.captureManualKnowledge(
+                "Trạng thái chuẩn bị release tối nay",
+                "Theo dõi sát tiến trình release và chuẩn bị rollback.",
+                "CSKH", "Ops", "INTERNAL_ONLY",
+                "quan@pulsedesk.vn", "Trần Minh Quân", "STAFF", "grp_ops", "msg_ops_mem", true, true
+        );
+
+        com.pulsedesk.server.ai.SecureAiRagEngine rag = new com.pulsedesk.server.ai.SecureAiRagEngine(
+                mock(DatabaseService.class),
+                new com.pulsedesk.server.security.RsaKeyManager(),
+                ai,
+                org
+        );
+
+        List<String> transcript = new java.util.ArrayList<>(List.of(
+                "[Trần Minh Quân | 21/12/2026 01:36 | #it_092ddf1df0]: Chào cả team, sáng nay mình họp nhanh để chốt phương án xử lý sự cố #INC-2026-09 trên môi trường staging nhé.",
+                "[Phạm Thùy Linh | 21/12/2026 01:36 | #it_dd0297014f]: Báo cáo QA: Khi bắn load test 45 luồng gửi tin đồng thời vào bản build mới thì log xuất hiện lỗi SQLITE_BUSY.",
+                "[Hùng • Backend Dev | 21/12/2026 01:37 | #it_c6ded69cc6]: Mình kiểm tra trace rồi: lỗi xảy ra do hai luồng ghi mở transaction cùng lúc. Mình đã bật PRAGMA journal_mode=WAL và busy_timeout=5000ms.",
+                "[An • DevOps | 21/12/2026 01:37 | #it_3d5bc542c5]: Phía DevOps đã cấu hình cron snapshot file pulsedesk_server.db mỗi 2h sáng kèm checklist bảo mật.",
+                "[BẠN - vux | 21/12/2026 01:37 | #it_vux_5890f97a]: Ở Frontend JavaFX mình đã thêm cơ chế retry backoff 3 lần và giữ lại tin nhắn trong composer nếu gửi lỗi.",
+                "[Mai • UI/UX | 21/12/2026 01:38 | #it_8f4967c5c7]: Về UI/UX mình đã bổ sung trạng thái đang nối lại màu vàng ở thanh trạng thái và banner thông báo dịu hơn để tránh người dùng bấm gửi lặp nhiều lần.",
+                "[BẠN - vux | 21/12/2026 01:38 | #it_vux_10aa9445]: Mình cũng kiểm thử gõ tiếng Việt Telex và gửi tệp đính kèm có preview trên Ubuntu/Fedora rồi.",
+                "[Nguyễn Thị Lan | 21/12/2026 01:39 | #it_b927a4933d]: Nếu cần escalate gấp thì báo số 0905123456 hoặc email ops.alert@pulsedesk.vn nhé.",
+                "[Lê Quốc Hùng | 21/12/2026 01:40 | #it_78120c2cfb]: Quy trình chuẩn 4 bước: 1) Chạy backup sqlite file pulsedesk_server.db. 2) Kiểm tra cấu hình PRAGMA journal_mode=WAL, busy_timeout=5000ms.",
+                "[Nguyễn Thị Lan | 21/12/2026 01:41 | #it_att_1]: Mình gửi kèm tài liệu tổng hợp cuối tuần [Tệp đính kèm: bao_cao_Q4.pdf].",
+                "[Trần Minh Quân | 21/12/2026 01:42 | #it_contract]: Nhờ team kiểm tra lại hợp đồng khách hàng và tổng hợp các phản hồi phù hợp trước tối nay nha."
+        ));
+
+        try (var ignored = OrgKnowledgeInheritanceService.openRetrievalScope(
+                Set.of("nguyenvanvuhkht_gmail_com"), "grp_309856", "", "vux", "GROUP", false)) {
+
+            // 1. Lỗi trong ảnh chụp: "tìm thông tin họp" -> KHÔNG được match "banner thông báo" của Mai, KHÔNG kéo Trí nhớ
+            var c1 = rag.processInChatAssistantQuery("tìm thông tin họp", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c1.answer().contains("họp nhanh") && c1.answer().contains("Trần Minh Quân"), "Case 1: " + c1.answer());
+            assertFalse(c1.answer().contains("banner thông báo"), "Case 1 không được chọn banner thông báo: " + c1.answer());
+            assertTrue(c1.citations().stream().anyMatch(c -> "CHAT_MESSAGE".equals(c.sourceType()) && "it_092ddf1df0".equals(c.sourceMessageId())),
+                    "Case 1 citation: " + c1.citations());
+            assertTrue(c1.citations().stream().noneMatch(c -> "INHERITED_MEMORY".equals(c.sourceType())),
+                    "Case 1 không kéo memory: " + c1.citations());
+
+            // 2. Gõ không dấu: "tim thong tin hop" -> vẫn tìm trúng it_092ddf1df0, KHÔNG match "tổng hợp" hay "hợp đồng" hay "thông báo"
+            var c2 = rag.processInChatAssistantQuery("tim thong tin hop", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c2.answer().contains("họp nhanh"), "Case 2: " + c2.answer());
+            assertFalse(c2.answer().contains("hợp đồng") || c2.answer().contains("banner thông báo"), "Case 2: " + c2.answer());
+
+            // 3. Phân biệt đồng âm khác dấu: "hợp đồng" và "tổng hợp" không bị khớp với "họp"
+            var c3 = rag.processInChatAssistantQuery("tìm thông tin hợp đồng", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c3.answer().contains("hợp đồng khách hàng"), "Case 3 hợp đồng: " + c3.answer());
+
+            // 4. Giữ lại các từ từng bị stop-word chặn ("bao", "cau", "moi"): "báo cáo QA", "cấu hình WAL"
+            var c4a = rag.processInChatAssistantQuery("tìm báo cáo QA", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c4a.answer().contains("Báo cáo QA"), "Case 4a báo cáo QA: " + c4a.answer());
+            assertFalse(c4a.answer().contains("bảo mật"), "Case 4a phân biệt báo vs bảo: " + c4a.answer());
+
+            var c4b = rag.processInChatAssistantQuery("tìm cấu hình WAL", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c4b.answer().contains("PRAGMA journal_mode=WAL"), "Case 4b cấu hình WAL: " + c4b.answer());
+
+            // 5. Lịch sử sâu > 120 tin: thêm 125 tin nhiễu phía sau, tin họp #0 vẫn được tìm ra
+            List<String> deepTranscript = new java.util.ArrayList<>(transcript);
+            for (int k = 1; k <= 125; k++) {
+                deepTranscript.add("[Thành viên " + (k % 4) + " | 21/12/2026 02:00 | #noise_" + k + "]: Cập nhật log hệ thống đợt kiểm thử số " + k + " bình thường.");
+            }
+            var c5 = rag.processInChatAssistantQuery("tìm thông tin họp", "Team IT", deepTranscript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c5.answer().contains("họp nhanh") && c5.answer().contains("#INC-2026-09"), "Case 5 deep >120 msgs: " + c5.answer());
+            assertTrue(c5.citations().stream().anyMatch(c -> "it_092ddf1df0".equals(c.sourceMessageId())), "Case 5 citation: " + c5.citations());
+
+            // 6. Thực thể Số điện thoại
+            var c6 = rag.processInChatAssistantQuery("tìm số điện thoại liên hệ", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c6.answer().contains("0905123456"), "Case 6 phone: " + c6.answer());
+
+            // 7. Thực thể Email
+            var c7 = rag.processInChatAssistantQuery("tìm email cảnh báo", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c7.answer().contains("ops.alert@pulsedesk.vn"), "Case 7 email: " + c7.answer());
+
+            // 8. Thực thể File / Tệp đính kèm
+            var c8 = rag.processInChatAssistantQuery("tìm file báo cáo", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c8.answer().contains("bao_cao_Q4.pdf"), "Case 8 attachment: " + c8.answer());
+
+            // 9. Đồng nghĩa: "sao lưu database" -> cron snapshot / backup sqlite (.db)
+            var c9 = rag.processInChatAssistantQuery("tìm thông tin sao lưu database", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c9.answer().contains("snapshot") || c9.answer().contains("backup sqlite"),
+                    "Case 9 synonym sao lưu database: " + c9.answer());
+
+            // 10. Theo người gửi (biệt danh nhóm "Mai • UI/UX")
+            var c10 = rag.processInChatAssistantQuery("tìm tin nhắn của Mai", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c10.answer().contains("banner thông báo"), "Case 10 sender Mai: " + c10.answer());
+
+            // 11. Theo người gửi + chủ đề ("của Hùng về WAL")
+            var c11 = rag.processInChatAssistantQuery("tìm tin nhắn của Hùng về WAL", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c11.answer().contains("PRAGMA journal_mode=WAL")
+                    && (c11.answer().contains("Hùng") || c11.answer().contains("Lê Quốc Hùng")),
+                    "Case 11 sender + topic: " + c11.answer());
+
+            // 12. Chính bản thân gửi ("của tôi về Telex")
+            var c12 = rag.processInChatAssistantQuery("tìm tin nhắn của tôi về Telex", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c12.answer().contains("Telex"), "Case 12 self sender: " + c12.answer());
+            assertTrue(c12.citations().stream().anyMatch(c -> "it_vux_10aa9445".equals(c.sourceMessageId())),
+                    "Case 12 citation: " + c12.citations());
+
+            // 13. Thứ tự mới nhất / đầu tiên / tất cả
+            transcript.add("[Mai • UI/UX | 21/12/2026 10:00 | #it_hop_2]: Chiều nay 15h team mình họp chốt giao diện nhé.");
+            var c13New = rag.processInChatAssistantQuery("tìm tin nhắn nói về cuộc họp mới nhất", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c13New.answer().contains("15h team mình họp"), "Case 13 newest: " + c13New.answer());
+            var c13Old = rag.processInChatAssistantQuery("tìm tin nhắn nói về cuộc họp đầu tiên", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c13Old.answer().contains("họp nhanh") && c13Old.answer().contains("#INC-2026-09"), "Case 13 oldest: " + c13Old.answer());
+            var c13All = rag.processInChatAssistantQuery("liệt kê tất cả tin nhắn nói về cuộc họp", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c13All.answer().contains("15h team mình họp") && c13All.answer().contains("họp nhanh"),
+                    "Case 13 ALL: " + c13All.answer());
+            assertTrue(c13All.citations().stream().filter(c -> "CHAT_MESSAGE".equals(c.sourceType())).count() >= 2,
+                    "Case 13 ALL phải trả >=2 nguồn nhảy tới tin gốc: " + c13All.citations());
+
+            // 14. Không tồn tại -> báo chưa thấy và KHÔNG gắn citation
+            var c14a = rag.processInChatAssistantQuery("tìm tin nhắn về chủ đề không hề tồn tại xyz", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c14a.answer().toLowerCase().contains("chưa thấy") && c14a.citations().isEmpty(),
+                    "Case 14a not found: " + c14a.answer() + " | " + c14a.citations());
+            var c14b = rag.processInChatAssistantQuery("tìm thông tin bitcoin", "Team IT", transcript, "STAFF", "nguyenvanvuhkht@gmail.com", List.of());
+            assertTrue(c14b.answer().toLowerCase().contains("chưa thấy") && c14b.citations().isEmpty(),
+                    "Case 14b not found: " + c14b.answer() + " | " + c14b.citations());
+        }
+
+        // 15. Kiểm chứng mức Controller: bỏ tin thu hồi, gắn tên tệp đính kèm, tìm vượt mốc 80 tin (>105 tin)
+        ConversationDocument grpFull = new ConversationDocument();
+        grpFull.setId("grp_full");
+        grpFull.setGroup(true);
+        grpFull.setCustomerName("Nhóm Test Đầy Đủ");
+        grpFull.setMemberIds(List.of("vux@pulsedesk.vn"));
+
+        ConversationRepository convRepo = mock(ConversationRepository.class);
+        when(convRepo.findById("grp_full")).thenReturn(Optional.of(grpFull));
+
+        List<com.pulsedesk.server.model.MessageDocument> dbMsgs = new java.util.ArrayList<>();
+        com.pulsedesk.server.model.MessageDocument m0 = new com.pulsedesk.server.model.MessageDocument(
+                "grp_full", "quan@pulsedesk.vn", "Trần Minh Quân", com.pulsedesk.server.model.SenderType.STAFF,
+                "Sáng nay họp chốt checklist release lúc 9h", null);
+        m0.setId("msg_0_hop");
+        m0.setTimestamp(java.time.Instant.parse("2026-12-21T02:00:00Z"));
+        dbMsgs.add(m0);
+
+        com.pulsedesk.server.model.MessageDocument mRecalled = new com.pulsedesk.server.model.MessageDocument(
+                "grp_full", "quan@pulsedesk.vn", "Trần Minh Quân", com.pulsedesk.server.model.SenderType.STAFF,
+                "Mật khẩu ngân hàng bí mật siêu cấp", null);
+        mRecalled.setId("msg_recalled");
+        mRecalled.setRecalled(true);
+        mRecalled.setTimestamp(java.time.Instant.parse("2026-12-21T02:01:00Z"));
+        dbMsgs.add(mRecalled);
+
+        com.pulsedesk.server.model.MessageDocument mFile = new com.pulsedesk.server.model.MessageDocument(
+                "grp_full", "lan@pulsedesk.vn", "Nguyễn Thị Lan", com.pulsedesk.server.model.SenderType.STAFF,
+                "", new com.pulsedesk.server.model.FileAttachmentInfo("bao_cao_Q4.pdf", "application/pdf", 2048, "/files/bao_cao_Q4.pdf", "sha256_demo"));
+        mFile.setId("msg_file_att");
+        mFile.setTimestamp(java.time.Instant.parse("2026-12-21T02:02:00Z"));
+        dbMsgs.add(mFile);
+
+        for (int k = 1; k <= 105; k++) {
+            com.pulsedesk.server.model.MessageDocument mk = new com.pulsedesk.server.model.MessageDocument(
+                    "grp_full", "vux@pulsedesk.vn", "vux", com.pulsedesk.server.model.SenderType.CUSTOMER,
+                    "Cập nhật tiến độ kiểm thử lần thứ " + k, null);
+            mk.setId("msg_tail_" + k);
+            mk.setTimestamp(java.time.Instant.parse("2026-12-21T03:00:00Z").plusSeconds(k));
+            dbMsgs.add(mk);
+        }
+
+        DatabaseService mockDbSvc = mock(DatabaseService.class);
+        when(mockDbSvc.getConversationMessagesAsync("grp_full"))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(dbMsgs));
+
+        PulseDeskApiController controller = new PulseDeskApiController(
+                mockDbSvc, convRepo, null, kbRepo, rag, null, null
+        );
+        controller.setOrgKnowledgeService(org);
+        String vuxToken = "Bearer " + controller.getApiSessionManager()
+                .issueSession("u_vux", "vux@pulsedesk.vn", "vux", "vux", UserRole.USER).token();
+
+        var ctrlHop = controller.askInChatAssistant(vuxToken, Map.of(
+                "prompt", "tìm thông tin họp",
+                "conversationId", "grp_full"
+        )).get().getBody();
+        assertTrue(String.valueOf(ctrlHop.get("answer")).contains("họp chốt checklist release"),
+                "Case 15 controller deep >105 msgs: " + ctrlHop);
+
+        var ctrlFile = controller.askInChatAssistant(vuxToken, Map.of(
+                "prompt", "tìm file báo cáo",
+                "conversationId", "grp_full"
+        )).get().getBody();
+        assertTrue(String.valueOf(ctrlFile.get("answer")).contains("bao_cao_Q4.pdf"),
+                "Case 15 controller attachment without caption: " + ctrlFile);
+
+        var ctrlRecalled = controller.askInChatAssistant(vuxToken, Map.of(
+                "prompt", "tìm mật khẩu ngân hàng bí mật",
+                "conversationId", "grp_full"
+        )).get().getBody();
+        String recalledAns = String.valueOf(ctrlRecalled.get("answer"));
+        assertTrue(recalledAns.toLowerCase().contains("chưa thấy"),
+                "Case 15 recalled message MUST be excluded: " + ctrlRecalled);
+        assertFalse(recalledAns.contains("siêu cấp"),
+                "Case 15 must not leak recalled text: " + ctrlRecalled);
+    }
 }

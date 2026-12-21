@@ -376,13 +376,15 @@ public class PulseTcpSocketServer {
                     if (msgs != null && !msgs.isEmpty()) {
                         List<MessageDocument> valid = msgs.stream()
                                 .filter(m -> m != null
+                                        && !m.isRecalled()
                                         && m.getSenderType() != SenderType.SYSTEM
                                         && m.getSenderType() != SenderType.AI_ASSISTANT
-                                        && m.getContent() != null
-                                        && !m.getContent().isBlank()
-                                        && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
+                                        && ((m.getContent() != null && !m.getContent().isBlank()
+                                                && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
+                                            || (m.getAttachment() != null && m.getAttachment().getFileName() != null
+                                                && !m.getAttachment().getFileName().isBlank())))
                                 .toList();
-                        int start = Math.max(0, valid.size() - 80);
+                        int start = Math.max(0, valid.size() - 5000);
                         DateTimeFormatter tsFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
                                 .withZone(ZoneId.systemDefault());
                         for (int i = start; i < valid.size(); i++) {
@@ -395,7 +397,13 @@ public class PulseTcpSocketServer {
                             String label = resolveDisplayWithNickname(m.getSenderId(), m.getSenderName(), nicknames);
                             String tsPart = m.getTimestamp() != null ? " | " + tsFmt.format(m.getTimestamp()) : "";
                             String idPart = (m.getId() != null && !m.getId().isBlank()) ? " | #" + m.getId().trim() : "";
-                            recentLines.add("[" + (mine ? ("BẠN - " + askerDisplay) : label) + tsPart + idPart + "]: " + m.getContent().trim());
+                            String bodyText = m.getContent() != null ? m.getContent().trim() : "";
+                            if (m.getAttachment() != null && m.getAttachment().getFileName() != null
+                                    && !m.getAttachment().getFileName().isBlank()) {
+                                String attTag = "[Tệp đính kèm: " + m.getAttachment().getFileName().trim() + "]";
+                                bodyText = bodyText.isBlank() ? attTag : (bodyText + " " + attTag);
+                            }
+                            recentLines.add("[" + (mine ? ("BẠN - " + askerDisplay) : label) + tsPart + idPart + "]: " + bodyText);
                         }
                     }
                 } catch (Exception ignored) {
