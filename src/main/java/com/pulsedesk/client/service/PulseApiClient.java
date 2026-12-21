@@ -32,6 +32,13 @@ public class PulseApiClient {
     public record SupportSnapshot(List<AgentRow> agents, List<SupportLockDto> locks) {}
     public record AgentRow(String userId, String internalName, String role, String shiftCode, String shiftStatus, boolean online) {}
     public record SpamEntry(String conversationId, boolean spam, String reason, int spamScore) {}
+    public record GeminiStatusDto(
+            boolean success,
+            boolean configured,
+            String model,
+            String maskedKey,
+            String errorMessage
+    ) {}
     public record PersonalAiReplyDto(
             boolean success,
             String reply,
@@ -41,7 +48,10 @@ public class PulseApiClient {
             String affectedAnswer,
             boolean memoryChanged,
             boolean habitChanged,
-            List<String> sources
+            List<String> sources,
+            boolean geminiOnline,
+            String linkedConversationId,
+            String linkedConversationTitle
     ) {}
     public record PublicKeyInfo(boolean success, String publicKeyBase64, String fingerprint, String algorithm, String errorMessage) {}
     public record FileHeadInfo(int statusCode, boolean unmodified, String fileName, String mimeType, long contentLength, String sha256) {}
@@ -1061,7 +1071,61 @@ public class PulseApiClient {
 
     // ================= PERSONAL AI TRAINER & MEMORIES =================
 
+    public GeminiStatusDto fetchGeminiStatus() {
+        try {
+            HttpResponse<String> resp = http.send(req("/ai/gemini-status", 6).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new GeminiStatusDto(
+                        true,
+                        json.optBoolean("configured", false),
+                        json.optString("model", "gemini-3.5-flash-lite"),
+                        json.optString("maskedKey", ""),
+                        ""
+                );
+            }
+            return new GeminiStatusDto(false, false, "gemini-3.5-flash-lite", "", json.optString("error", "Không kiểm tra được Gemini."));
+        } catch (Exception ex) {
+            return new GeminiStatusDto(false, false, "gemini-3.5-flash-lite", "", ex.getMessage());
+        }
+    }
+
+    public GeminiStatusDto saveGeminiConfig(String apiKey, String model) {
+        try {
+            JSONObject body = new JSONObject()
+                    .put("apiKey", apiKey == null ? "" : apiKey.trim())
+                    .put("model", model == null ? "" : model.trim());
+            HttpResponse<String> resp = http.send(req("/ai/gemini-config", 8)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JSONObject json = parseJsonObj(resp.body());
+            if (resp.statusCode() == 200 && "SUCCESS".equalsIgnoreCase(json.optString("status"))) {
+                return new GeminiStatusDto(
+                        true,
+                        json.optBoolean("configured", false),
+                        json.optString("model", "gemini-3.5-flash-lite"),
+                        json.optString("maskedKey", ""),
+                        ""
+                );
+            }
+            return new GeminiStatusDto(false, false, "gemini-3.5-flash-lite", "", json.optString("error", "Không thể lưu cấu hình Gemini."));
+        } catch (Exception ex) {
+            return new GeminiStatusDto(false, false, "gemini-3.5-flash-lite", "", ex.getMessage());
+        }
+    }
+
     public PersonalAiReplyDto chatPersonalAssistant(String message, List<String[]> history) {
+        return chatPersonalAssistant(message, history, "", "");
+    }
+
+    public PersonalAiReplyDto chatPersonalAssistant(
+            String message,
+            List<String[]> history,
+            String conversationId,
+            String conversationTitle
+    ) {
         try {
             JSONArray hArr = new JSONArray();
             if (history != null) {
@@ -1075,8 +1139,10 @@ public class PulseApiClient {
             }
             JSONObject body = new JSONObject()
                     .put("message", message == null ? "" : message)
-                    .put("history", hArr);
-            HttpResponse<String> resp = http.send(req("/ai/personal-assistant", 15)
+                    .put("history", hArr)
+                    .put("conversationId", conversationId == null ? "" : conversationId)
+                    .put("conversationTitle", conversationTitle == null ? "" : conversationTitle);
+            HttpResponse<String> resp = http.send(req("/ai/personal-assistant", 25)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
                     .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -1102,14 +1168,17 @@ public class PulseApiClient {
                         json.optString("affectedAnswer", ""),
                         json.optBoolean("memoryChanged", false),
                         json.optBoolean("habitChanged", false),
-                        sources
+                        sources,
+                        json.optBoolean("geminiOnline", false),
+                        json.optString("linkedConversationId", ""),
+                        json.optString("linkedConversationTitle", "")
                 );
             }
             return new PersonalAiReplyDto(false, json.optString("error", "Trợ lý AI tạm thời bận."),
-                    "ERROR", "", "", "", false, false, List.of());
+                    "ERROR", "", "", "", false, false, List.of(), false, "", "");
         } catch (Exception ex) {
             return new PersonalAiReplyDto(false, "Không thể kết nối Trợ lý AI: " + ex.getMessage(),
-                    "ERROR", "", "", "", false, false, List.of());
+                    "ERROR", "", "", "", false, false, List.of(), false, "", "");
         }
     }
 
@@ -1216,7 +1285,7 @@ public class PulseApiClient {
             }
             JSONArray recentArr = new JSONArray();
             if (recentMessages != null) {
-                int start = Math.max(0, recentMessages.size() - 16);
+                int start = Math.max(0, recentMessages.size() - 200);
                 for (int i = start; i < recentMessages.size(); i++) {
                     String line = recentMessages.get(i);
                     if (line != null && !line.isBlank()) recentArr.put(line.trim());
@@ -1228,7 +1297,7 @@ public class PulseApiClient {
                     .put("prompt", prompt == null ? "" : prompt)
                     .put("history", hArr)
                     .put("recentMessages", recentArr);
-            HttpResponse<String> resp = http.send(req("/ai/chat-assist", 15)
+            HttpResponse<String> resp = http.send(req("/ai/chat-assist", 25)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
                     .build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

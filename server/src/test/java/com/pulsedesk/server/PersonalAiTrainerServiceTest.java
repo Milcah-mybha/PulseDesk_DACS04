@@ -159,4 +159,60 @@ class PersonalAiTrainerServiceTest {
         assertFalse(unknown.reply().toLowerCase().contains("vat"));
         assertTrue(unknown.reply().contains("chưa được bạn dạy") || unknown.reply().contains("Ghi nhớ:"));
     }
+
+    @Test
+    void usesFullGeminiForGeneralAndProductQuestionsWhenConfigured() {
+        GeminiAiService mockGem = mock(GeminiAiService.class);
+        when(mockGem.isConfigured()).thenReturn(true);
+        when(mockGem.generateEmbeddingAsync(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
+        when(mockGem.generatePersonalTrainerReplyAsync(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture("Huawei Mate 90 dự kiến trang bị chip Kirin 9100, màn OLED 120Hz và sạc nhanh 100W."));
+
+        PersonalAiTrainerService onlineTrainer = new PersonalAiTrainerService(orgService, habitService, mockGem);
+        var res = onlineTrainer.handleMessage(USER_ID, DISPLAY_NAME, USERNAME, USER_ID, "USER", KEYS, "huawei mate 90", List.of());
+
+        assertEquals("GEMINI_CHAT", res.actionType());
+        assertTrue(res.reply().contains("Kirin 9100"), "Khi bật Gemini phải trả lời trực tiếp không đòi train thủ công: " + res.reply());
+        assertFalse(res.reply().contains("chưa được bạn dạy"));
+    }
+
+    @Test
+    void readsLinkedConversationToAnswerAndDraftRepliesOnlineAndOffline() {
+        List<String> linkedChat = List.of(
+                "[Trần Minh Quân | 22/12/2026 04:05 | #m1]: bên b có mate 90 kh",
+                "[BẠN - Nguyễn Thị Lan | 22/12/2026 04:15 | #m2]: còn nha b"
+        );
+
+        // Offline: dùng lại GeminiAiService thật ở chế độ nội bộ để đọc đoạn chat & soạn tin
+        PersonalAiTrainerService offlineChatTrainer = new PersonalAiTrainerService(orgService, habitService, new GeminiAiService());
+        var asked = offlineChatTrainer.handleMessage(
+                USER_ID, DISPLAY_NAME, USERNAME, USER_ID, "USER", KEYS,
+                "khách hỏi gì", List.of(), "dm_quan_lan", "Trần Minh Quân", linkedChat
+        );
+        assertEquals("CHAT_DRAFT", asked.actionType());
+        assertTrue(asked.reply().contains("bên b có mate 90 kh"), "Phải đọc được tin khách hỏi trong đoạn chat: " + asked.reply());
+
+        var draftedOffline = offlineChatTrainer.handleMessage(
+                USER_ID, DISPLAY_NAME, USERNAME, USER_ID, "USER", KEYS,
+                "soạn thông số mate90", List.of(), "dm_quan_lan", "Trần Minh Quân", linkedChat
+        );
+        assertEquals("CHAT_DRAFT", draftedOffline.actionType());
+        assertTrue(draftedOffline.reply().contains("Màn hình:") && draftedOffline.reply().toLowerCase().contains("mate90"),
+                "Offline soạn thông số theo chat liên kết: " + draftedOffline.reply());
+
+        // Online: chuyển nguyên lịch sử đoạn chat vào Gemini
+        GeminiAiService mockGem = mock(GeminiAiService.class);
+        when(mockGem.isConfigured()).thenReturn(true);
+        when(mockGem.generateEmbeddingAsync(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
+        when(mockGem.generatePersonalTrainerReplyAsync(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any()))
+                .thenReturn(CompletableFuture.completedFuture("Dạ mẫu Mate 90 dùng chip Kirin, màn OLED 6.8 inch 120Hz, anh/chị cần giữ máy màu nào ạ?"));
+
+        PersonalAiTrainerService onlineChatTrainer = new PersonalAiTrainerService(orgService, habitService, mockGem);
+        var draftedOnline = onlineChatTrainer.handleMessage(
+                USER_ID, DISPLAY_NAME, USERNAME, USER_ID, "USER", KEYS,
+                "đọc chat và soạn thông số mate 90 trả lời khách", List.of(), "dm_quan_lan", "Trần Minh Quân", linkedChat
+        );
+        assertEquals("CHAT_DRAFT", draftedOnline.actionType());
+        assertTrue(draftedOnline.reply().contains("OLED 6.8 inch"), "Online soạn trực tiếp từ Gemini + chat context: " + draftedOnline.reply());
+    }
 }

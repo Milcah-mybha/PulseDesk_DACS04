@@ -1,5 +1,6 @@
 package com.pulsedesk.client.ui;
 
+import com.pulsedesk.client.model.ConversationItem;
 import com.pulsedesk.client.model.OrgMemoryDto;
 import com.pulsedesk.client.model.UserHabitProfileDto;
 import com.pulsedesk.client.model.UserSession;
@@ -13,6 +14,8 @@ import javafx.geometry.Pos;
 import javafx.geometry.Rectangle2D;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.*;
 import javafx.stage.Modality;
 import javafx.stage.Screen;
@@ -21,12 +24,20 @@ import javafx.stage.Stage;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 /**
- * Màn hình Trợ lý AI cá nhân dùng để trò chuyện trực tiếp, dạy mới,
- * chỉnh lý câu trả lời, xóa trí nhớ và kiểm tra lại AI riêng của người dùng.
+ * Màn hình Trợ lý AI cá nhân dùng để hỏi đáp tự do cùng Gemini, đọc tin nhắn đoạn chat
+ * để soạn câu trả lời, dạy mới, chỉnh lý câu trả lời và kiểm tra trí nhớ riêng.
  */
 public class AiAssistantView extends BorderPane {
+
+    private record ConversationOption(String id, String title) {
+        @Override
+        public String toString() {
+            return (id == null || id.isBlank()) ? "Không gắn đoạn chat (Hỏi đáp chung)" : title;
+        }
+    }
 
     private final Stage ownerStage;
     private final UserSession session;
@@ -45,12 +56,14 @@ public class AiAssistantView extends BorderPane {
     );
     private final TextField input = new TextField();
     private final Button askBtn = new Button("Gửi");
+    private final ComboBox<ConversationOption> linkedConvBox = new ComboBox<>();
 
     private final VBox headerContainer = new VBox(8);
     private final HBox headerTitleGroup = new HBox(10);
     private final FlowPane headerActionsFlow = new FlowPane(6, 6);
     private Boolean headerCompactState = null;
 
+    private final Button geminiStatusBtn = new Button("Kết nối Gemini Key");
     private final Button memoryToggleBtn = new Button("Trí nhớ đã dạy (0)");
     private final Button quickTeachBtn = new Button("+ Dạy nhanh");
     private final Button reloadBtn = new Button("Làm mới");
@@ -65,6 +78,7 @@ public class AiAssistantView extends BorderPane {
     private boolean updatingAutoLearnUi = false;
     private UserHabitProfileDto cachedProfile;
     private List<OrgMemoryDto> cachedMemories = List.of();
+    private PulseApiClient.GeminiStatusDto cachedGeminiStatus;
 
     public AiAssistantView(Stage ownerStage, UserSession session, PulseApiClient apiClient) {
         this.ownerStage = ownerStage;
@@ -81,10 +95,13 @@ public class AiAssistantView extends BorderPane {
         Platform.runLater(() -> applyResponsiveLayout(getWidth()));
 
         addBotBubble(
-                "Xin chào " + session.bestDisplayName() + "! Tôi là Trợ lý AI riêng của bạn.\n"
-                        + "Bạn có thể nhắn tự nhiên để dạy tôi kiến thức mới, sửa lại cách trả lời, cài xưng hô hoặc hỏi thử để kiểm tra trí nhớ tôi vừa học.",
+                "Xin chào " + session.bestDisplayName() + "! Tôi là Trợ lý AI Google Gemini riêng của bạn.\n"
+                        + "Bạn có thể hỏi đáp bất cứ chủ đề nào, chọn một đoạn chat bên dưới để tôi đọc tin nhắn và soạn giúp câu trả lời, hoặc dạy tôi ghi nhớ kiến thức/xưng hô riêng.",
                 "CHAT",
-                List.of()
+                List.of(),
+                "",
+                "",
+                false
         );
         reloadTrainerState();
     }
@@ -105,11 +122,15 @@ public class AiAssistantView extends BorderPane {
         HBox.setHgrow(titles, Priority.ALWAYS);
         Label title = new Label("Trợ lý AI của tôi");
         title.getStyleClass().add("title-md");
-        Label sub = new Label("Trò chuyện trực tiếp để dạy, chỉnh lý câu trả lời và kiểm tra trí nhớ riêng của AI.");
+        Label sub = new Label("Hỏi đáp tự do cùng Gemini, đọc tin nhắn đoạn chat để soạn trả lời và quản lý trí nhớ riêng.");
         sub.getStyleClass().add("muted");
         sub.setWrapText(true);
         titles.getChildren().addAll(title, sub);
         headerTitleGroup.getChildren().setAll(UiKit.createAvatar("AI", 38, true, true), titles);
+
+        geminiStatusBtn.getStyleClass().add("chip-amber");
+        geminiStatusBtn.setStyle("-fx-cursor: hand; -fx-padding: 6 12;");
+        geminiStatusBtn.setOnAction(e -> openGeminiConfigModal());
 
         memoryToggleBtn.getStyleClass().add("btn-secondary");
         memoryToggleBtn.setOnAction(e -> toggleDrawer());
@@ -121,7 +142,7 @@ public class AiAssistantView extends BorderPane {
         reloadBtn.setOnAction(e -> reloadTrainerState());
 
         headerActionsFlow.setAlignment(Pos.CENTER_LEFT);
-        headerActionsFlow.getChildren().setAll(memoryToggleBtn, quickTeachBtn, reloadBtn);
+        headerActionsFlow.getChildren().setAll(geminiStatusBtn, memoryToggleBtn, quickTeachBtn, reloadBtn);
 
         syncHeaderLayout(false);
         return headerContainer;
@@ -160,6 +181,27 @@ public class AiAssistantView extends BorderPane {
     }
 
     private VBox buildComposerBar() {
+        Label linkLbl = new Label("Đọc đoạn chat:");
+        linkLbl.getStyleClass().add("caption");
+        linkLbl.setMinWidth(Region.USE_PREF_SIZE);
+
+        linkedConvBox.getItems().setAll(new ConversationOption("", ""));
+        linkedConvBox.getSelectionModel().selectFirst();
+        linkedConvBox.setMaxWidth(340);
+        linkedConvBox.setMinWidth(160);
+        linkedConvBox.setStyle("-fx-font-size: 0.885em;");
+        HBox.setHgrow(linkedConvBox, Priority.SOMETIMES);
+
+        HBox linkRow = new HBox(8, linkLbl, linkedConvBox);
+        linkRow.setAlignment(Pos.CENTER_LEFT);
+        linkRow.setPadding(new Insets(0, 18, 4, 18));
+
+        Button chipDraftChat = autoSendChip("Đọc chat & soạn trả lời");
+        chipDraftChat.setOnAction(e -> {
+            input.setText("Đọc toàn bộ đoạn chat và soạn giúp tôi 1 câu trả lời phù hợp nhất.");
+            submitMessage();
+        });
+        Button chipCustAsk = autoSendChip("Khách đang hỏi gì?");
         Button chipIdentity = autoSendChip("Tôi là ai?");
         Button chipList = autoSendChip("Bạn đang nhớ gì?");
         Button chipStyle = autoSendChip("Xưng hô là Dạ / Anh-Chị");
@@ -174,10 +216,10 @@ public class AiAssistantView extends BorderPane {
             input.positionCaret("Khi hỏi ".length());
         });
 
-        FlowPane quickRow = new FlowPane(8, 6, chipIdentity, chipList, chipStyle, chipRule);
+        FlowPane quickRow = new FlowPane(8, 6, chipDraftChat, chipCustAsk, chipIdentity, chipList, chipStyle, chipRule);
         quickRow.setPadding(new Insets(0, 18, 8, 18));
 
-        input.setPromptText("Dạy AI (VD: Ghi nhớ: ...), sửa mục, đổi xưng hô hoặc hỏi kiểm tra...");
+        input.setPromptText("Hỏi Gemini bất cứ điều gì, nhờ đọc chat soạn tin, hoặc dạy (VD: Ghi nhớ: ...)...");
         input.getStyleClass().add("zalo-composer-input");
         input.setMinWidth(60);
         VietnameseTelexIme.install(input);
@@ -195,7 +237,7 @@ public class AiAssistantView extends BorderPane {
         HBox composer = new HBox(8, input, askBtn);
         composer.setPadding(new Insets(8, 18, 12, 18));
 
-        VBox bottom = new VBox(6, quickRow, composer);
+        VBox bottom = new VBox(6, linkRow, quickRow, composer);
         bottom.getStyleClass().add("glass-composer");
         bottom.setPadding(new Insets(8, 0, 2, 0));
         return bottom;
@@ -351,17 +393,29 @@ public class AiAssistantView extends BorderPane {
         history.add(new String[]{"user", text});
         askBtn.setDisable(true);
 
-        Label thinking = new Label("Trợ lý AI đang xử lý...");
+        ConversationOption selectedConv = linkedConvBox.getValue();
+        String selectedConvId = selectedConv != null ? selectedConv.id() : "";
+        String selectedConvTitle = (selectedConv != null && !selectedConvId.isBlank()) ? selectedConv.title() : "";
+
+        Label thinking = new Label(!selectedConvId.isBlank()
+                ? "Gemini đang đọc đoạn chat \"" + selectedConvTitle + "\"..."
+                : "Trợ lý AI đang xử lý...");
         thinking.getStyleClass().add("muted");
         feed.getChildren().add(thinking);
         UiKit.scrollToBottom(scroll);
 
         new Thread(() -> {
-            PulseApiClient.PersonalAiReplyDto res = apiClient.chatPersonalAssistant(text, new ArrayList<>(history));
+            PulseApiClient.PersonalAiReplyDto res = apiClient.chatPersonalAssistant(
+                    text, new ArrayList<>(history), selectedConvId, selectedConvTitle
+            );
             Platform.runLater(() -> {
                 feed.getChildren().remove(thinking);
                 askBtn.setDisable(false);
-                addBotBubble(res.reply(), res.actionType(), res.sources());
+                String targetConvId = (res.linkedConversationId() != null && !res.linkedConversationId().isBlank())
+                        ? res.linkedConversationId() : selectedConvId;
+                String targetConvTitle = (res.linkedConversationTitle() != null && !res.linkedConversationTitle().isBlank())
+                        ? res.linkedConversationTitle() : selectedConvTitle;
+                addBotBubble(res.reply(), res.actionType(), res.sources(), targetConvId, targetConvTitle, res.success());
                 if (res.success() && res.reply() != null && !res.reply().isBlank()) {
                     history.add(new String[]{"model", res.reply()});
                 }
@@ -385,13 +439,22 @@ public class AiAssistantView extends BorderPane {
         UiKit.scrollToBottom(scroll);
     }
 
-    private void addBotBubble(String replyText, String actionType, List<String> sources) {
+    private void addBotBubble(
+            String replyText,
+            String actionType,
+            List<String> sources,
+            String linkedConvId,
+            String linkedConvTitle,
+            boolean interactive
+    ) {
         VBox card = new VBox(8);
         card.getStyleClass().add("bubble-ai");
         card.setPadding(new Insets(12, 14, 12, 14));
         card.maxWidthProperty().bind(botBubbleMaxW);
 
         String badgeText = switch (actionType == null ? "" : actionType.toUpperCase(Locale.ROOT)) {
+            case "GEMINI_CHAT" -> "Gemini AI";
+            case "CHAT_DRAFT" -> (!linkedConvTitle.isBlank() ? "Đọc chat: " + linkedConvTitle : "Soạn từ đoạn chat");
             case "LEARNED" -> "Đã ghi nhớ";
             case "UPDATED" -> "Đã cập nhật";
             case "FORGOTTEN" -> "Đã quên mục này";
@@ -405,14 +468,15 @@ public class AiAssistantView extends BorderPane {
             Label badge = new Label(badgeText);
             String chipClass = switch (actionType.toUpperCase(Locale.ROOT)) {
                 case "FORGOTTEN" -> "chip-amber";
-                case "STYLE_UPDATED", "LEARNING_TOGGLED" -> "chip-blue";
+                case "STYLE_UPDATED", "LEARNING_TOGGLED", "GEMINI_CHAT" -> "chip-blue";
                 default -> "chip-green";
             };
             badge.getStyleClass().add(chipClass);
             card.getChildren().add(badge);
         }
 
-        Label body = new Label(replyText == null || replyText.isBlank() ? "Chưa có phản hồi." : replyText);
+        String safeReply = (replyText == null || replyText.isBlank()) ? "Chưa có phản hồi." : replyText;
+        Label body = new Label(safeReply);
         body.setWrapText(true);
         body.setMinHeight(Region.USE_PREF_SIZE);
         body.getStyleClass().add("lg-text-primary");
@@ -435,6 +499,46 @@ public class AiAssistantView extends BorderPane {
             card.getChildren().add(srcBox);
         }
 
+        if (interactive && replyText != null && !replyText.isBlank()) {
+            Button copyBtn = new Button("Sao chép");
+            copyBtn.getStyleClass().add("btn-ghost");
+            copyBtn.setStyle("-fx-font-size: 0.808em; -fx-padding: 3 9;");
+            copyBtn.setOnAction(e -> {
+                ClipboardContent cc = new ClipboardContent();
+                cc.putString(ChatPaneView.extractSendableDraft(safeReply));
+                Clipboard.getSystemClipboard().setContent(cc);
+                copyBtn.setText("Đã chép ✓");
+            });
+
+            FlowPane actRow = new FlowPane(6, 6, copyBtn);
+            if (linkedConvId != null && !linkedConvId.isBlank()) {
+                String lblTitle = (linkedConvTitle != null && !linkedConvTitle.isBlank()) ? linkedConvTitle : "đoạn chat";
+                Button sendBtn = new Button("Gửi vào chat (" + lblTitle + ")");
+                sendBtn.getStyleClass().add("btn-secondary");
+                sendBtn.setStyle("-fx-font-size: 0.808em; -fx-padding: 4 10;");
+                sendBtn.setOnAction(e -> {
+                    String draftText = ChatPaneView.extractSendableDraft(safeReply);
+                    if (draftText.isBlank()) return;
+                    sendBtn.setDisable(true);
+                    sendBtn.setText("Đang gửi...");
+                    String msgId = "ai_pa_" + UUID.randomUUID().toString().substring(0, 8);
+                    new Thread(() -> {
+                        var sendRes = apiClient.sendMessageHttp(linkedConvId, msgId, session, draftText, null);
+                        Platform.runLater(() -> {
+                            if (sendRes.success()) {
+                                sendBtn.setText("Đã gửi vào chat ✓");
+                            } else {
+                                sendBtn.setDisable(false);
+                                sendBtn.setText("Gửi lỗi - Thử lại");
+                            }
+                        });
+                    }, "pulsedesk-personal-send").start();
+                });
+                actRow.getChildren().add(sendBtn);
+            }
+            card.getChildren().add(actRow);
+        }
+
         HBox row = new HBox(card);
         row.setAlignment(Pos.CENTER_LEFT);
         feed.getChildren().add(row);
@@ -446,6 +550,8 @@ public class AiAssistantView extends BorderPane {
         new Thread(() -> {
             List<OrgMemoryDto> mems = apiClient.fetchMyPersonalMemories(session);
             UserHabitProfileDto profile = apiClient.fetchMyHabits();
+            PulseApiClient.GeminiStatusDto gemStatus = apiClient.fetchGeminiStatus();
+            List<ConversationItem> convs = apiClient.fetchConversations();
             Platform.runLater(() -> {
                 cachedMemories = mems != null ? mems : List.of();
                 memoryToggleBtn.setText("Trí nhớ đã dạy (" + cachedMemories.size() + ")");
@@ -453,8 +559,156 @@ public class AiAssistantView extends BorderPane {
                 if (profile != null) {
                     applyProfileToUi(profile);
                 }
+                if (gemStatus != null) {
+                    applyGeminiStatusToUi(gemStatus);
+                }
+                refreshLinkedConversationsCombo(convs);
             });
         }, "pulsedesk-trainer-reload").start();
+    }
+
+    private void refreshLinkedConversationsCombo(List<ConversationItem> convs) {
+        ConversationOption prev = linkedConvBox.getValue();
+        String prevId = prev != null ? prev.id() : "";
+        List<ConversationOption> opts = new ArrayList<>();
+        opts.add(new ConversationOption("", ""));
+        if (convs != null) {
+            for (ConversationItem c : convs) {
+                if (c != null && c.id() != null && !c.id().isBlank()) {
+                    opts.add(new ConversationOption(c.id(), c.title()));
+                }
+            }
+        }
+        linkedConvBox.getItems().setAll(opts);
+        for (ConversationOption opt : opts) {
+            if (opt.id().equals(prevId)) {
+                linkedConvBox.setValue(opt);
+                return;
+            }
+        }
+        linkedConvBox.getSelectionModel().selectFirst();
+    }
+
+    private void applyGeminiStatusToUi(PulseApiClient.GeminiStatusDto status) {
+        this.cachedGeminiStatus = status;
+        geminiStatusBtn.getStyleClass().removeAll("chip-green", "chip-amber", "chip-blue");
+        if (status.configured()) {
+            geminiStatusBtn.getStyleClass().add("chip-green");
+            geminiStatusBtn.setText("Gemini Online • " + status.model());
+        } else {
+            geminiStatusBtn.getStyleClass().add("chip-amber");
+            geminiStatusBtn.setText("Kết nối Gemini Key");
+        }
+    }
+
+    private void openGeminiConfigModal() {
+        Stage dialog = new Stage();
+        dialog.initOwner(ownerStage);
+        dialog.initModality(Modality.APPLICATION_MODAL);
+        dialog.setTitle("Cấu hình Google Gemini AI");
+
+        VBox root = new VBox(10);
+        root.setPadding(new Insets(16));
+        root.setPrefWidth(480);
+
+        String curStatusText = (cachedGeminiStatus != null && cachedGeminiStatus.configured())
+                ? "Đang bật Gemini (" + cachedGeminiStatus.model() + " • " + cachedGeminiStatus.maskedKey() + ")"
+                : "Hiện chưa có Gemini API Key — AI đang chạy chế độ nội bộ offline.";
+        Label infoLbl = new Label(curStatusText
+                + "\nDán GEMINI_API_KEY từ https://aistudio.google.com/apikey để kích hoạt ngay không cần khởi động lại Server.");
+        infoLbl.setWrapText(true);
+        infoLbl.getStyleClass().add("muted");
+
+        Label keyHdr = new Label("Google Gemini API Key:");
+        keyHdr.setStyle("-fx-font-weight: bold;");
+        PasswordField keyField = new PasswordField();
+        keyField.setPromptText("AIzaSy... hoặc AQ.... (bỏ trống nếu chỉ muốn đổi model / giữ offline)");
+
+        Label modelHdr = new Label("Mô hình mặc định:");
+        modelHdr.setStyle("-fx-font-weight: bold;");
+        ComboBox<String> modelBox = new ComboBox<>();
+        modelBox.setEditable(true);
+        modelBox.getItems().addAll("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest");
+        modelBox.setValue(cachedGeminiStatus != null && cachedGeminiStatus.model() != null && !cachedGeminiStatus.model().isBlank()
+                ? cachedGeminiStatus.model() : "gemini-3.5-flash-lite");
+        modelBox.setMaxWidth(Double.MAX_VALUE);
+
+        Label statusLbl = new Label("");
+        statusLbl.getStyleClass().add("caption");
+
+        Button clearBtn = new Button("Xóa Key");
+        clearBtn.getStyleClass().add("btn-danger-soft");
+        clearBtn.setOnAction(e -> {
+            clearBtn.setDisable(true);
+            String m = modelBox.getEditor().getText().trim();
+            new Thread(() -> {
+                var res = apiClient.saveGeminiConfig("", m);
+                Platform.runLater(() -> {
+                    clearBtn.setDisable(false);
+                    if (res.success()) {
+                        applyGeminiStatusToUi(res);
+                        dialog.close();
+                    } else {
+                        statusLbl.setText(res.errorMessage());
+                    }
+                });
+            }, "pulsedesk-gemini-clear").start();
+        });
+
+        Button cancelBtn = new Button("Đóng");
+        cancelBtn.getStyleClass().add("btn-ghost");
+        cancelBtn.setOnAction(e -> dialog.close());
+
+        Button saveBtn = new Button("Lưu & Kích hoạt ngay");
+        saveBtn.getStyleClass().add("btn-primary");
+        saveBtn.setOnAction(e -> {
+            String keyVal = keyField.getText().trim();
+            String modelVal = modelBox.getEditor().getText().trim();
+            if (modelVal.isEmpty() && modelBox.getValue() != null) modelVal = modelBox.getValue().trim();
+            if (keyVal.isBlank()) {
+                statusLbl.setText("Vui lòng dán Gemini API Key (bắt đầu bằng AIza...).");
+                return;
+            }
+            saveBtn.setDisable(true);
+            String finalModel = modelVal;
+            new Thread(() -> {
+                var res = apiClient.saveGeminiConfig(keyVal, finalModel);
+                Platform.runLater(() -> {
+                    saveBtn.setDisable(false);
+                    if (res.success()) {
+                        applyGeminiStatusToUi(res);
+                        dialog.close();
+                        addBotBubble(
+                                "Đã kích hoạt Google Gemini Online (Model: " + res.model()
+                                        + ")! Từ giờ bạn có thể hỏi đáp tự do mọi chủ đề hoặc chọn đoạn chat để AI đọc và soạn tin nhắn.",
+                                "GEMINI_CHAT",
+                                List.of(),
+                                "",
+                                "",
+                                false
+                        );
+                    } else {
+                        statusLbl.setText(res.errorMessage());
+                    }
+                });
+            }, "pulsedesk-gemini-save").start();
+        });
+
+        HBox footer = new HBox(8, clearBtn, new Region(), cancelBtn, saveBtn);
+        HBox.setHgrow(footer.getChildren().get(1), Priority.ALWAYS);
+        footer.setAlignment(Pos.CENTER_RIGHT);
+
+        root.getChildren().addAll(infoLbl, keyHdr, keyField, modelHdr, modelBox, statusLbl, footer);
+        Rectangle2D vb = Screen.getPrimary().getVisualBounds();
+        double[] sz = ResponsiveLayout.clampModalSize(500, 320, vb.getWidth(), vb.getHeight());
+        Scene scene = new Scene(root, sz[0], sz[1]);
+        if (ownerStage != null && ownerStage.getScene() != null) {
+            scene.getStylesheets().addAll(ownerStage.getScene().getStylesheets());
+        }
+        GlassThemeManager.registerScene(scene);
+        dialog.setResizable(true);
+        dialog.setScene(scene);
+        dialog.showAndWait();
     }
 
     private void applyProfileToUi(UserHabitProfileDto profile) {
@@ -605,7 +859,10 @@ public class AiAssistantView extends BorderPane {
                                 (isEdit ? "Đã chỉnh lý lại trí nhớ:\n• " : "Đã học thêm mục mới:\n• ")
                                         + q + "\n→ " + a,
                                 isEdit ? "UPDATED" : "LEARNED",
-                                List.of()
+                                List.of(),
+                                "",
+                                "",
+                                false
                         );
                         reloadTrainerState();
                     } else {

@@ -279,6 +279,8 @@ public class PulseDeskApiController {
         body.put("sqliteDatabase", dbName);
         body.put("mlServiceOnline", mlClassifierClient != null && mlClassifierClient.isHealthy());
         body.put("mlServiceUrl", mlClassifierClient != null ? mlClassifierClient.getBaseUrl() : "");
+        body.put("geminiConfigured", geminiAiService != null && geminiAiService.isConfigured());
+        body.put("geminiModel", geminiAiService != null ? geminiAiService.getActiveModelName() : "gemini-3.5-flash-lite");
         body.put("mongoConnected", dbConnected);
         body.put("mongoLatencyMs", latencyMs);
         body.put("mongoDatabase", dbName);
@@ -2411,77 +2413,14 @@ public class PulseDeskApiController {
 
         String userId = session.preferredSenderId();
         return CompletableFuture.supplyAsync(() -> {
-            List<String> recentLines = new ArrayList<>();
-            String callerNickname = "";
-            String convType = SupportShiftAndLockService.isSupportConversation(conversationId)
-                    ? "SUPPORT"
-                    : ((conversationId.startsWith("grp_") || conversationId.startsWith("group_")) ? "GROUP" : "DM");
-            String effectiveTitle = conversationTitle;
-            if (!conversationId.isBlank()) {
-                Map<String, String> nicknames = Map.of();
-                try {
-                    Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
-                    if (convOpt != null && convOpt.isPresent()) {
-                        ConversationDocument conv = convOpt.get();
-                        if (conv.isGroup()) {
-                            convType = "GROUP";
-                        }
-                        if (effectiveTitle.isBlank() && conv.getCustomerName() != null) {
-                            effectiveTitle = conv.getCustomerName().trim();
-                        }
-                        if (conv.getMemberNicknames() != null) {
-                            nicknames = conv.getMemberNicknames();
-                            Set<String> myKeys = ApiSessionManager.candidateAccountKeys(
-                                    session.email(), session.staffId(), session.userId());
-                            for (Map.Entry<String, String> e : nicknames.entrySet()) {
-                                if (myKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey()))
-                                        && e.getValue() != null && !e.getValue().isBlank()) {
-                                    callerNickname = e.getValue().trim();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-                String myTag = !callerNickname.isBlank() ? callerNickname : session.preferredDisplayName();
-                try {
-                    List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
-                            .get(3, TimeUnit.SECONDS);
-                    if (msgs != null && !msgs.isEmpty()) {
-                        List<MessageDocument> valid = msgs.stream()
-                                .filter(m -> m != null
-                                        && !m.isRecalled()
-                                        && m.getSenderType() != SenderType.SYSTEM
-                                        && m.getSenderType() != SenderType.AI_ASSISTANT
-                                        && ((m.getContent() != null && !m.getContent().isBlank()
-                                                && !com.pulsedesk.server.socket.PulseTcpSocketServer.containsAiMention(m.getContent())
-                                                && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
-                                            || (m.getAttachment() != null && m.getAttachment().getFileName() != null
-                                                && !m.getAttachment().getFileName().isBlank())))
-                                .toList();
-                        int start = Math.max(0, valid.size() - 5000);
-                        for (int i = start; i < valid.size(); i++) {
-                            MessageDocument m = valid.get(i);
-                            boolean mine = isMemberMatchingSession(session, m.getSenderId());
-                            String sender = resolveNicknameLabel(m.getSenderId(), m.getSenderName(), nicknames);
-                            String tsPart = m.getTimestamp() != null
-                                    ? " | " + DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
-                                    .withZone(ZoneId.systemDefault()).format(m.getTimestamp())
-                                    : "";
-                            String idPart = (m.getId() != null && !m.getId().isBlank()) ? " | #" + m.getId().trim() : "";
-                            String bodyText = m.getContent() != null ? m.getContent().trim() : "";
-                            if (m.getAttachment() != null && m.getAttachment().getFileName() != null
-                                    && !m.getAttachment().getFileName().isBlank()) {
-                                String attTag = "[Tệp đính kèm: " + m.getAttachment().getFileName().trim() + "]";
-                                bodyText = bodyText.isBlank() ? attTag : (bodyText + " " + attTag);
-                            }
-                            recentLines.add("[" + (mine ? ("BẠN - " + myTag) : sender) + tsPart + idPart + "]: " + bodyText);
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-            }
+            LoadedTranscriptContext loaded = !conversationId.isBlank()
+                    ? loadTranscriptContextForSession(session, conversationId, conversationTitle, 5000)
+                    : new LoadedTranscriptContext("", conversationTitle, "DM", "", List.of());
+            List<String> recentLines = new ArrayList<>(loaded.lines());
+            String callerNickname = loaded.callerNickname();
+            String convType = loaded.conversationType();
+            String effectiveTitle = loaded.conversationTitle();
+
             if (recentLines.isEmpty() && !reqRecentMessages.isEmpty()) {
                 int start = Math.max(0, reqRecentMessages.size() - 5000);
                 for (int i = start; i < reqRecentMessages.size(); i++) {
@@ -3118,6 +3057,166 @@ public class PulseDeskApiController {
         return ResponseEntity.ok(out);
     }
 
+    private record LoadedTranscriptContext(
+            String conversationId,
+            String conversationTitle,
+            String conversationType,
+            String callerNickname,
+            List<String> lines
+    ) {}
+
+    private LoadedTranscriptContext loadTranscriptContextForSession(
+            ApiSessionManager.ApiSession session,
+            String conversationId,
+            String fallbackTitle,
+            int maxMessages
+    ) {
+        String callerNickname = "";
+        String convType = SupportShiftAndLockService.isSupportConversation(conversationId)
+                ? "SUPPORT"
+                : ((conversationId.startsWith("grp_") || conversationId.startsWith("group_")) ? "GROUP" : "DM");
+        String effectiveTitle = fallbackTitle != null ? fallbackTitle.trim() : "";
+        Map<String, String> nicknames = Map.of();
+        try {
+            Optional<ConversationDocument> convOpt = conversationRepository.findById(conversationId);
+            if (convOpt != null && convOpt.isPresent()) {
+                ConversationDocument conv = convOpt.get();
+                if (conv.isGroup()) {
+                    convType = "GROUP";
+                }
+                if (effectiveTitle.isBlank() && conv.getCustomerName() != null) {
+                    effectiveTitle = conv.getCustomerName().trim();
+                }
+                if (conv.getMemberNicknames() != null) {
+                    nicknames = conv.getMemberNicknames();
+                    Set<String> myKeys = ApiSessionManager.candidateAccountKeys(
+                            session.email(), session.staffId(), session.userId());
+                    for (Map.Entry<String, String> e : nicknames.entrySet()) {
+                        if (myKeys.contains(ApiSessionManager.normalizeAccountKey(e.getKey()))
+                                && e.getValue() != null && !e.getValue().isBlank()) {
+                            callerNickname = e.getValue().trim();
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String myTag = !callerNickname.isBlank() ? callerNickname : session.preferredDisplayName();
+        List<String> lines = new ArrayList<>();
+        try {
+            List<MessageDocument> msgs = databaseService.getConversationMessagesAsync(conversationId)
+                    .get(3, TimeUnit.SECONDS);
+            if (msgs != null && !msgs.isEmpty()) {
+                List<MessageDocument> valid = msgs.stream()
+                        .filter(m -> m != null
+                                && !m.isRecalled()
+                                && m.getSenderType() != SenderType.SYSTEM
+                                && m.getSenderType() != SenderType.AI_ASSISTANT
+                                && ((m.getContent() != null && !m.getContent().isBlank()
+                                        && !com.pulsedesk.server.socket.PulseTcpSocketServer.containsAiMention(m.getContent())
+                                        && !OrgKnowledgeInheritanceService.isAiBoilerplateText(m.getContent()))
+                                    || (m.getAttachment() != null && m.getAttachment().getFileName() != null
+                                        && !m.getAttachment().getFileName().isBlank())))
+                        .toList();
+                int start = Math.max(0, valid.size() - maxMessages);
+                DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneId.systemDefault());
+                for (int i = start; i < valid.size(); i++) {
+                    MessageDocument m = valid.get(i);
+                    boolean mine = isMemberMatchingSession(session, m.getSenderId());
+                    String sender = resolveNicknameLabel(m.getSenderId(), m.getSenderName(), nicknames);
+                    String tsPart = m.getTimestamp() != null ? " | " + fmt.format(m.getTimestamp()) : "";
+                    String idPart = (m.getId() != null && !m.getId().isBlank()) ? " | #" + m.getId().trim() : "";
+                    String bodyText = m.getContent() != null ? m.getContent().trim() : "";
+                    if (m.getAttachment() != null && m.getAttachment().getFileName() != null
+                            && !m.getAttachment().getFileName().isBlank()) {
+                        String attTag = "[Tệp đính kèm: " + m.getAttachment().getFileName().trim() + "]";
+                        bodyText = bodyText.isBlank() ? attTag : (bodyText + " " + attTag);
+                    }
+                    lines.add("[" + (mine ? ("BẠN - " + myTag) : sender) + tsPart + idPart + "]: " + bodyText);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return new LoadedTranscriptContext(conversationId, effectiveTitle, convType, callerNickname, lines);
+    }
+
+    private ConversationDocument findMentionedConversation(ApiSessionManager.ApiSession session, String prompt) {
+        if (session == null || prompt == null || prompt.isBlank() || conversationRepository == null) {
+            return null;
+        }
+        String normPrompt = " " + VietnameseSemanticScorer.normalizeVietnamese(prompt) + " ";
+        boolean hintsChatRead = normPrompt.contains(" doan chat ") || normPrompt.contains(" tin nhan ")
+                || normPrompt.contains(" tra loi ") || normPrompt.contains(" soan ")
+                || normPrompt.contains(" khach hoi ") || normPrompt.contains(" hoi thoai ")
+                || normPrompt.contains(" doc chat ");
+        if (!hintsChatRead) {
+            return null;
+        }
+        try {
+            List<ConversationDocument> all = conversationRepository.findAllOrderByUpdatedAtDesc(60);
+            if (all == null || all.isEmpty()) return null;
+            for (ConversationDocument c : all) {
+                if (c == null || c.getId() == null) continue;
+                if (!canAccessConversationWithGroupCheck(session, c.getId())) continue;
+                String title = c.getCustomerName() != null ? c.getCustomerName().trim() : "";
+                if (title.isBlank()) continue;
+                String normTitle = VietnameseSemanticScorer.normalizeVietnamese(title);
+                if (normTitle.length() >= 3 && normPrompt.contains(" " + normTitle + " ")) {
+                    return c;
+                }
+                String[] parts = normTitle.split("\\s+");
+                String lastWord = parts.length > 0 ? parts[parts.length - 1] : "";
+                if (lastWord.length() >= 3 && normPrompt.contains(" " + lastWord + " ")) {
+                    return c;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    @GetMapping("/ai/gemini-status")
+    public ResponseEntity<Map<String, Object>> getGeminiStatus(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "SUCCESS");
+        out.put("configured", geminiAiService != null && geminiAiService.isConfigured());
+        out.put("model", geminiAiService != null ? geminiAiService.getActiveModelName() : "gemini-3.5-flash-lite");
+        out.put("maskedKey", geminiAiService != null ? geminiAiService.getMaskedApiKey() : "");
+        return ResponseEntity.ok(out);
+    }
+
+    @PostMapping("/ai/gemini-config")
+    public ResponseEntity<Map<String, Object>> updateGeminiConfig(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody(required = false) Map<String, Object> body) {
+        Optional<ApiSessionManager.ApiSession> sessionOpt = getApiSessionManager().resolveAuthorizationHeader(authHeader);
+        if (sessionOpt.isEmpty()) {
+            return unauthorizedResponse();
+        }
+        if (geminiAiService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                    "status", "FAILED",
+                    "error", "GeminiAiService chưa sẵn sàng."
+            ));
+        }
+        String apiKey = body != null && body.get("apiKey") != null ? String.valueOf(body.get("apiKey")).trim() : "";
+        String model = body != null && body.get("model") != null ? String.valueOf(body.get("model")).trim() : "";
+        geminiAiService.updateRuntimeConfig(apiKey, model);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "SUCCESS");
+        out.put("configured", geminiAiService.isConfigured());
+        out.put("model", geminiAiService.getActiveModelName());
+        out.put("maskedKey", geminiAiService.getMaskedApiKey());
+        return ResponseEntity.ok(out);
+    }
+
     @PostMapping("/ai/personal-assistant")
     public ResponseEntity<Map<String, Object>> chatPersonalAssistant(
             @RequestHeader(value = "Authorization", required = false) String authHeader,
@@ -3139,6 +3238,29 @@ public class PulseDeskApiController {
 
         String message = body != null && body.get("message") != null ? String.valueOf(body.get("message")).trim() : "";
         List<Map<String, String>> history = extractHistoryList(body != null ? body.get("history") : null);
+        String reqConvId = body != null && body.get("conversationId") != null ? String.valueOf(body.get("conversationId")).trim() : "";
+        String reqConvTitle = body != null && body.get("conversationTitle") != null ? String.valueOf(body.get("conversationTitle")).trim() : "";
+
+        if (reqConvId.isBlank()) {
+            ConversationDocument mentioned = findMentionedConversation(session, message);
+            if (mentioned != null) {
+                reqConvId = mentioned.getId();
+                if (reqConvTitle.isBlank() && mentioned.getCustomerName() != null) {
+                    reqConvTitle = mentioned.getCustomerName().trim();
+                }
+            }
+        }
+
+        String linkedConvId = "";
+        String linkedConvTitle = "";
+        List<String> linkedConvLines = List.of();
+        if (!reqConvId.isBlank() && canAccessConversationWithGroupCheck(session, reqConvId)) {
+            LoadedTranscriptContext ctx = loadTranscriptContextForSession(session, reqConvId, reqConvTitle, 5000);
+            linkedConvId = ctx.conversationId();
+            linkedConvTitle = ctx.conversationTitle();
+            linkedConvLines = ctx.lines();
+        }
+
         Set<String> callerKeys = resolveViewerKeys(session);
 
         PersonalAiTrainerService.PersonalAiReply res = trainer.handleMessage(
@@ -3149,7 +3271,10 @@ public class PulseDeskApiController {
                 session.role().name(),
                 callerKeys,
                 message,
-                history
+                history,
+                linkedConvId,
+                linkedConvTitle,
+                linkedConvLines
         );
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -3162,6 +3287,10 @@ public class PulseDeskApiController {
         out.put("memoryChanged", res.memoryChanged());
         out.put("habitChanged", res.habitChanged());
         out.put("sources", res.sources());
+        out.put("geminiOnline", geminiAiService != null && geminiAiService.isConfigured());
+        out.put("geminiModel", geminiAiService != null ? geminiAiService.getActiveModelName() : "gemini-3.5-flash-lite");
+        out.put("linkedConversationId", linkedConvId);
+        out.put("linkedConversationTitle", linkedConvTitle);
         return ResponseEntity.ok(out);
     }
 

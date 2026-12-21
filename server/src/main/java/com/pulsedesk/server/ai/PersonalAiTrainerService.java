@@ -121,6 +121,25 @@ public class PersonalAiTrainerService {
             String rawMessage,
             List<Map<String, String>> history
     ) {
+        return handleMessage(
+                userId, displayName, username, email, role, callerKeys,
+                rawMessage, history, "", "", List.of()
+        );
+    }
+
+    public PersonalAiReply handleMessage(
+            String userId,
+            String displayName,
+            String username,
+            String email,
+            String role,
+            Set<String> callerKeys,
+            String rawMessage,
+            List<Map<String, String>> history,
+            String linkedConversationId,
+            String linkedConversationTitle,
+            List<String> linkedConversationLines
+    ) {
         String cleanMsg = rawMessage == null ? "" : rawMessage.trim();
         if (cleanMsg.isBlank()) {
             return simpleReply("Bạn hãy nhập nội dung cần hỏi, dạy hoặc chỉnh lý cho tôi nhé.", "CHAT");
@@ -191,7 +210,15 @@ public class PersonalAiTrainerService {
             return teachRes.get();
         }
 
-        // 8. Kiểm thử / trò chuyện dựa trên trí nhớ đã dạy (tuyệt đối không tự kéo tài liệu hóa đơn/CSKH nếu chưa liên quan)
+        // 8. Nếu có gắn cuộc hội thoại -> ưu tiên đọc toàn bộ đoạn chat để trả lời hoặc soạn tin
+        if (linkedConversationLines != null && !linkedConversationLines.isEmpty()) {
+            return handleLinkedConversationRequest(
+                    cleanMsg, safeUserId, safeName, effectiveKeys, personalMemories, history,
+                    linkedConversationId, linkedConversationTitle, linkedConversationLines
+            );
+        }
+
+        // 9. Trò chuyện Gemini đầy đủ hoặc kiểm tra trí nhớ đã dạy
         return handleTestOrConversation(
                 cleanMsg, norm, safeUserId, safeName, personalMemories, history
         );
@@ -548,6 +575,60 @@ public class PersonalAiTrainerService {
         );
     }
 
+    private PersonalAiReply handleLinkedConversationRequest(
+            String cleanMsg,
+            String userId,
+            String displayName,
+            Set<String> effectiveKeys,
+            List<ConsultationMemoryDocument> personalMemories,
+            List<Map<String, String>> history,
+            String linkedConversationId,
+            String linkedConversationTitle,
+            List<String> linkedConversationLines
+    ) {
+        UserHabitProfileDocument profile = userHabitLearningService.getOrCreateDefaultProfile(userId);
+        String habitSummary = userHabitLearningService.buildPersonalizationHint(userId);
+
+        if (geminiAiService != null && geminiAiService.isConfigured()) {
+            String llm = callGeminiTrainerSafe(
+                    displayName, profile, personalMemories, cleanMsg, history,
+                    linkedConversationTitle, linkedConversationLines
+            );
+            if (!llm.isBlank()) {
+                return simpleReply(llm, "CHAT_DRAFT");
+            }
+        }
+
+        List<OrgKnowledgeInheritanceService.ScoredMemory> scoredMems = List.of();
+        if (orgKnowledgeService != null) {
+            String retrievalQ = GeminiAiService.isDraftReplyRequest(cleanMsg)
+                    ? (!GeminiAiService.extractDraftDirective(cleanMsg).isBlank() ? GeminiAiService.extractDraftDirective(cleanMsg) : cleanMsg)
+                    : cleanMsg;
+            scoredMems = orgKnowledgeService.searchInheritedMemories(
+                    retrievalQ, List.of(), true, 3, effectiveKeys, linkedConversationId
+            );
+        }
+        String convType = (linkedConversationId != null && linkedConversationId.startsWith("grp_")) ? "GROUP" : "DM";
+        GeminiAiService engine = geminiAiService;
+        var future = engine != null
+                ? engine.generateInChatAssistantResponseAsync(
+                cleanMsg, linkedConversationTitle, linkedConversationLines, history,
+                List.of(), scoredMems, displayName, convType, habitSummary, false)
+                : null;
+        if (future == null) {
+            future = new GeminiAiService().generateInChatAssistantResponseAsync(
+                    cleanMsg, linkedConversationTitle, linkedConversationLines, history,
+                    List.of(), scoredMems, displayName, convType, habitSummary, false
+            );
+        }
+        try {
+            String ans = future.get(15, TimeUnit.SECONDS);
+            return simpleReply(ans != null && !ans.isBlank() ? ans.trim() : "Chưa có phản hồi từ Trợ lý AI.", "CHAT_DRAFT");
+        } catch (Exception ex) {
+            return simpleReply("Không thể đọc đoạn chat lúc này: " + ex.getMessage(), "CHAT");
+        }
+    }
+
     private PersonalAiReply handleTestOrConversation(
             String cleanMsg,
             String norm,
@@ -559,23 +640,15 @@ public class PersonalAiTrainerService {
         UserHabitProfileDocument profile = userHabitLearningService.getOrCreateDefaultProfile(userId);
         String salutation = profile.getPreferredSalutation();
 
-        if (isGreeting(norm)) {
-            String greetPrefix = salutation.contains("Anh-Chị") ? "Dạ chào anh/chị " + displayName + "!"
-                    : "Chào " + displayName + "!";
-            String reply = greetPrefix + " Tôi là Trợ lý AI riêng của bạn (hiện đang nhớ "
-                    + personalMemories.size() + " mục).\nBạn có thể dạy tôi bất kỳ điều gì (VD: \"Ghi nhớ: ...\", \"Khi hỏi ... thì trả lời ...\") hoặc hỏi lại để kiểm tra nhé.";
-            return simpleReply(reply, "CHAT");
-        }
-
         // 1. Tìm trực tiếp trong trí nhớ riêng của chính người dùng
         ScoredPersonal bestPersonal = findBestPersonalMatch(cleanMsg, personalMemories);
         if (bestPersonal != null) {
             String answer = bestPersonal.memory().getVerifiedAnswer();
             if (geminiAiService != null && geminiAiService.isConfigured()) {
-                String prompt = "Người dùng đang kiểm tra lại câu hỏi: \"" + cleanMsg + "\". "
-                        + "Hãy trả lời đúng theo trí nhớ đã học và giữ phong cách xưng hô \""
+                String prompt = "Người dùng đang hỏi hoặc kiểm tra lại: \"" + cleanMsg + "\". "
+                        + "Hãy ưu tiên trả lời chuẩn xác theo trí nhớ đã học và giữ phong cách xưng hô \""
                         + (salutation.isBlank() ? "Tự nhiên" : salutation) + "\".";
-                String llm = callGeminiTrainerSafe(displayName, profile, List.of(bestPersonal.memory()), prompt, history);
+                String llm = callGeminiTrainerSafe(displayName, profile, List.of(bestPersonal.memory()), prompt, history, "", List.of());
                 if (!llm.isBlank()) {
                     answer = llm;
                 }
@@ -598,20 +671,27 @@ public class PersonalAiTrainerService {
             );
         }
 
-        // 2. Nếu có Gemini Online, phản hồi hội thoại tự nhiên trong vai Trợ lý cá nhân (chỉ kèm tóm tắt trí nhớ cá nhân)
+        // 2. Nếu có Gemini Online -> trả lời đầy đủ mọi câu hỏi trực tiếp như Gemini thực thụ (không ép train thủ công)
         if (geminiAiService != null && geminiAiService.isConfigured()) {
-            String llm = callGeminiTrainerSafe(displayName, profile, personalMemories, cleanMsg, history);
+            String llm = callGeminiTrainerSafe(displayName, profile, personalMemories, cleanMsg, history, "", List.of());
             if (!llm.isBlank()) {
-                return simpleReply(llm, "CHAT");
+                return simpleReply(llm, "GEMINI_CHAT");
             }
         }
 
-        // 3. Offline & chưa từng được dạy về chủ đề này -> trả lời thẳng thắn, không tự kéo tài liệu hóa đơn/CSKH
+        if (isGreeting(norm)) {
+            String greetPrefix = salutation.contains("Anh-Chị") ? "Dạ chào anh/chị " + displayName + "!"
+                    : "Chào " + displayName + "!";
+            String reply = greetPrefix + " Tôi là Trợ lý AI riêng của bạn (hiện đang nhớ "
+                    + personalMemories.size() + " mục).\nBạn có thể hỏi đáp bất cứ điều gì, chọn đoạn chat để tôi đọc và soạn câu trả lời, hoặc dạy tôi bằng \"Ghi nhớ: ...\".";
+            return simpleReply(reply, "CHAT");
+        }
+
+        // 3. Offline & chưa bật Gemini API Key -> hướng dẫn cả dạy nhanh lẫn nút kết nối Gemini
         String politePrefix = salutation.contains("Anh-Chị") ? "Dạ " : "";
-        String reply = politePrefix + "Nội dung này tôi chưa được bạn dạy nên chưa có câu trả lời chính xác.\n"
-                + "Bạn có thể dạy ngay cho tôi bằng 1 câu:\n"
-                + "• \"Ghi nhớ: <nội dung cần nhớ>\"\n"
-                + "• \"Khi hỏi " + shorten(cleanMsg, 45) + " thì trả lời <câu trả lời chuẩn>\"";
+        String reply = politePrefix + "Nội dung này tôi chưa được bạn dạy và hiện máy chủ chưa kích hoạt Gemini API Key online.\n"
+                + "• Dạy nhanh ngay tại đây: \"Ghi nhớ: <nội dung cần nhớ>\" hoặc \"Khi hỏi " + shorten(cleanMsg, 45) + " thì trả lời <câu trả lời chuẩn>\"\n"
+                + "• Hoặc bấm nút \"Kết nối Gemini Key\" ở góc trên để bật Gemini AI trả lời tự do mọi chủ đề (miễn phí từ Google AI Studio).";
         return simpleReply(reply, "CHAT");
     }
 
@@ -620,7 +700,9 @@ public class PersonalAiTrainerService {
             UserHabitProfileDocument profile,
             List<ConsultationMemoryDocument> memories,
             String userMsg,
-            List<Map<String, String>> history
+            List<Map<String, String>> history,
+            String linkedConvTitle,
+            List<String> linkedConvLines
     ) {
         try {
             String habitSummary = userHabitLearningService.buildPersonalizationHint(profile.getUserId());
@@ -631,9 +713,11 @@ public class PersonalAiTrainerService {
                 memSb.append("- [").append(m.getCanonicalQuestion()).append("]: ")
                         .append(m.getVerifiedAnswer()).append("\n");
             }
-            String out = geminiAiService.generatePersonalTrainerReplyAsync(
-                    displayName, habitSummary, memSb.toString(), userMsg, history != null ? history : List.of()
-            ).get(8, TimeUnit.SECONDS);
+            var future = geminiAiService.generatePersonalTrainerReplyAsync(
+                    displayName, habitSummary, memSb.toString(), userMsg,
+                    history != null ? history : List.of(), linkedConvTitle, linkedConvLines
+            );
+            String out = future != null ? future.get(20, TimeUnit.SECONDS) : "";
             return out != null ? out.trim() : "";
         } catch (Exception ignored) {
             return "";

@@ -356,6 +356,10 @@ class InChatAssistantSpeakerAndFullChatTest {
                     "Gợi ý chung sau 'còn nha b' phải bám ngữ cảnh mate 90: " + genericSuggest.answer());
             assertFalse(genericSuggest.answer().contains("xem giúp"),
                     "Không được lặp câu dập khuôn 'xem giúp tin nhắn trên chưa': " + genericSuggest.answer());
+
+            assertEquals("gemini-3.5-flash-lite", GeminiAiService.resolveEffectiveModelName("gemini-3.5-flash-lite"));
+            assertEquals("gemini-3.5-flash-lite", GeminiAiService.resolveEffectiveModelName(""));
+            assertEquals("gemini-3.1-flash-lite", GeminiAiService.resolveEffectiveModelName("gemini-3.1-flash-lite"));
         }
     }
 }

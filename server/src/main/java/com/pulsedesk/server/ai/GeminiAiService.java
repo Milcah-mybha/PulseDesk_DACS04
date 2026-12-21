@@ -8,10 +8,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import jakarta.annotation.PostConstruct;
+
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -39,19 +44,22 @@ public class GeminiAiService {
     private static final Logger log = LoggerFactory.getLogger(GeminiAiService.class);
 
     private static final String GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+    private static final String DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
     private static final double CONTEXTUAL_RELEVANCE_THRESHOLD = 0.40;
 
     @Value("${pulsedesk.ai.gemini.api-key:}")
-    private String apiKey;
+    private volatile String apiKey;
 
     @Value("${pulsedesk.ai.gemini.model:gemini-3.5-flash-lite}")
-    private String modelName;
+    private volatile String modelName = DEFAULT_GEMINI_MODEL;
 
     @Value("${pulsedesk.ai.gemini.embedding-model:gemini-embedding-001}")
-    private String embeddingModelName;
+    private String embeddingModelName = "gemini-embedding-001";
 
     @Value("${pulsedesk.ai.gemini.temperature:0.2}")
-    private double temperature;
+    private double temperature = 0.2;
+
+    private volatile long googleSearchDisabledUntilMs = 0L;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -60,6 +68,92 @@ public class GeminiAiService {
 
     public record DistilledQa(String question, String answer, String category, List<String> tags) {}
     public record ContextualSuggestionOption(String text, String sourceLabel, double confidence) {}
+
+    public static String resolveEffectiveModelName(String configuredModel) {
+        if (configuredModel == null || configuredModel.isBlank()) {
+            return DEFAULT_GEMINI_MODEL;
+        }
+        return configuredModel.trim();
+    }
+
+    private static boolean isRunningUnderTest() {
+        return System.getProperty("org.gradle.internal.worker.tmpdir") != null;
+    }
+
+    private static Path localOverrideFilePath() {
+        return Path.of(System.getProperty("user.home"), ".pulsedesk-server", "gemini.properties");
+    }
+
+    @PostConstruct
+    void loadLocalOverrideIfNeeded() {
+        modelName = resolveEffectiveModelName(modelName);
+        if (isConfigured() || isRunningUnderTest()) {
+            return;
+        }
+        Path p = localOverrideFilePath();
+        if (!Files.exists(p)) {
+            return;
+        }
+        try {
+            java.util.Properties props = new java.util.Properties();
+            try (var in = Files.newInputStream(p)) {
+                props.load(in);
+            }
+            String savedKey = props.getProperty("apiKey", "").trim();
+            String savedModel = props.getProperty("model", "").trim();
+            if (!savedKey.isBlank()) {
+                this.apiKey = savedKey;
+            }
+            if (!savedModel.isBlank()) {
+                this.modelName = resolveEffectiveModelName(savedModel);
+            }
+            if (isConfigured()) {
+                log.info("Đã nạp cấu hình Gemini API Key từ '{}' (Model: {})", p, this.modelName);
+            }
+        } catch (Exception ex) {
+            log.warn("Không thể đọc cấu hình Gemini cục bộ: {}", ex.getMessage());
+        }
+    }
+
+    public synchronized void updateRuntimeConfig(String newApiKey, String newModel) {
+        this.apiKey = newApiKey == null ? "" : newApiKey.trim();
+        this.googleSearchDisabledUntilMs = 0L;
+        if (newModel != null && !newModel.isBlank()) {
+            this.modelName = resolveEffectiveModelName(newModel);
+        } else {
+            this.modelName = resolveEffectiveModelName(this.modelName);
+        }
+        if (isRunningUnderTest()) {
+            return;
+        }
+        try {
+            Path p = localOverrideFilePath();
+            Files.createDirectories(p.getParent());
+            java.util.Properties props = new java.util.Properties();
+            props.setProperty("apiKey", this.apiKey);
+            props.setProperty("model", this.modelName);
+            try (var out = Files.newOutputStream(p)) {
+                props.store(out, "PulseDesk Gemini runtime config");
+            }
+        } catch (Exception ex) {
+            log.warn("Không thể lưu cấu hình Gemini xuống đĩa: {}", ex.getMessage());
+        }
+    }
+
+    public String getActiveModelName() {
+        return resolveEffectiveModelName(modelName);
+    }
+
+    public String getMaskedApiKey() {
+        if (!isConfigured()) {
+            return "";
+        }
+        String clean = apiKey.trim();
+        if (clean.length() <= 8) {
+            return "••••";
+        }
+        return clean.substring(0, 4) + "••••" + clean.substring(clean.length() - 4);
+    }
 
     public boolean isConfigured() {
         if (apiKey == null) {
@@ -322,10 +416,10 @@ public class GeminiAiService {
                     + "\", KHÔNG trả lời câu hỏi chung chung kiểu 'xem giúp tin nhắn trên chưa'."
                     : "";
 
-            String systemInstruction = "Bạn là Trợ lý AI thông minh tích hợp trong khung chat PulseDesk. "
+            String systemInstruction = "Bạn là Trợ lý AI thông minh (chạy trên Google Gemini) tích hợp trong khung chat PulseDesk. "
                     + subjectRule
                     + toneRule
-                    + "Trả lời NGẮN GỌN 1-3 câu, đi thẳng trọng tâm, KHÔNG dập khuôn hay lặp lại y chang câu cũ một cách máy móc. "
+                    + "Trả lời tự nhiên, đi thẳng trọng tâm; với câu hỏi nhanh thì súc tích 1-3 câu, còn khi người dùng hỏi thông tin sản phẩm, so sánh hoặc nhờ soạn thông số/chi tiết thì trình bày đủ ý, rõ ràng theo gạch đầu dòng. "
                     + "Khi tìm kiếm tin nhắn theo chủ đề, hãy trích đúng nguyên văn câu phù hợp nhất trong ngoặc kép \"...\" kèm tên người gửi và giờ nhắn thay vì ghép nhầm sang tin khác chứa từ 'tin nhắn'. "
                     + "SUY LUẬN THỜI GIAN CHÍNH XÁC: dựa vào mốc thời gian hiện tại và timestamp [Tên | dd/MM/yyyy HH:mm] trên từng tin nhắn để quy đổi các từ như 'hôm nay', 'mai', 'mốt', 'tuần sau', 'thứ mấy' ra đúng ngày lịch thực tế (ví dụ ai đó nhắn 'mai nha' vào 22/12/2026 thì 'mai' là Thứ Tư, 23/12/2026). "
                     + "Nhớ ngữ cảnh các lượt hỏi trước trong Chatbox AI để hiểu câu hỏi nối tiếp ngắn như 'mai là ngày nào', 'nhắn lúc mấy giờ'. "
@@ -349,13 +443,19 @@ public class GeminiAiService {
             contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", userPrompt))));
 
             String normInstrForSearch = normalizeIntentVietnamese(userInstruction);
-            boolean needExternalProductSearch = !draftDirective.isBlank()
+            boolean needExternalProductSearch = !isTranscriptQuestion(userInstruction, cleanedTranscript)
                     && (officialDocs == null || officialDocs.isEmpty())
                     && (inheritedMemories == null || inheritedMemories.isEmpty())
-                    && (normInstrForSearch.contains("thong so") || normInstrForSearch.contains("cau hinh")
-                    || normInstrForSearch.contains("spec") || normInstrForSearch.contains("gia tham khao"));
+                    && (!draftDirective.isBlank()
+                    || normInstrForSearch.contains("thong so")
+                    || normInstrForSearch.contains("cau hinh")
+                    || normInstrForSearch.contains("spec")
+                    || normInstrForSearch.contains("gia tham khao")
+                    || normInstrForSearch.contains("la gi")
+                    || normInstrForSearch.contains("review")
+                    || normInstrForSearch.contains("so sanh"));
 
-            String answer = callGeminiText(systemInstruction, contents, 0.55, 520, 15, needExternalProductSearch);
+            String answer = callGeminiText(systemInstruction, contents, 0.55, 900, 18, needExternalProductSearch);
             if (answer != null && !answer.isBlank()) {
                 return answer.trim();
             }
@@ -451,36 +551,76 @@ public class GeminiAiService {
             int timeoutSeconds,
             boolean enableGoogleSearch
     ) {
-        try {
-            String endpoint = GEMINI_API_BASE + modelName + ":generateContent?key=" + apiKey.trim();
-            java.util.Map<String, Object> requestBody = new java.util.LinkedHashMap<>();
-            requestBody.put("systemInstruction", Map.of("parts", List.of(Map.of("text", systemInstruction))));
-            requestBody.put("contents", contents);
-            requestBody.put("generationConfig", Map.of("temperature", temp, "maxOutputTokens", maxTokens));
-            if (enableGoogleSearch) {
-                requestBody.put("tools", List.of(Map.of("google_search", Map.of())));
-            }
-            String jsonPayload = objectMapper.writeValueAsString(requestBody);
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .header("Content-Type", "application/json")
-                    .timeout(Duration.ofSeconds(timeoutSeconds))
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonPayload))
-                    .build();
+        if (!isConfigured()) {
+            return null;
+        }
+        java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+        candidates.add(resolveEffectiveModelName(modelName));
+        candidates.add("gemini-3.5-flash-lite");
+        candidates.add("gemini-3.1-flash-lite");
+        candidates.add("gemini-flash-lite-latest");
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 200) {
-                JsonNode candidates = objectMapper.readTree(response.body()).path("candidates");
-                if (candidates.isArray() && !candidates.isEmpty()) {
-                    String answer = candidates.get(0).path("content").path("parts").get(0).path("text").asText();
-                    log.info("✅ Google Gemini (Model: {}) đã sinh câu trả lời thành công!", modelName);
-                    return answer;
+        for (String candidateModel : candidates) {
+            boolean useSearch = enableGoogleSearch && System.currentTimeMillis() >= googleSearchDisabledUntilMs;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    String endpoint = GEMINI_API_BASE + candidateModel + ":generateContent?key=" + apiKey.trim();
+                    java.util.Map<String, Object> requestBody = new java.util.LinkedHashMap<>();
+                    requestBody.put("systemInstruction", Map.of("parts", List.of(Map.of("text", systemInstruction))));
+                    requestBody.put("contents", contents);
+                    requestBody.put("generationConfig", Map.of("temperature", temp, "maxOutputTokens", maxTokens));
+                    if (useSearch) {
+                        requestBody.put("tools", List.of(Map.of("google_search", Map.of())));
+                    }
+                    String jsonPayload = objectMapper.writeValueAsString(requestBody);
+                    HttpRequest request = HttpRequest.newBuilder()
+                            .uri(URI.create(endpoint))
+                            .header("Content-Type", "application/json")
+                            .timeout(Duration.ofSeconds(timeoutSeconds))
+                            .POST(HttpRequest.BodyPublishers.ofString(jsonPayload))
+                            .build();
+
+                    HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() == 200) {
+                        JsonNode root = objectMapper.readTree(response.body());
+                        JsonNode parts = root.path("candidates").path(0).path("content").path("parts");
+                        if (parts.isArray() && !parts.isEmpty()) {
+                            StringBuilder sb = new StringBuilder();
+                            for (JsonNode part : parts) {
+                                if (part.path("thought").asBoolean(false)) {
+                                    continue;
+                                }
+                                String t = part.path("text").asText("");
+                                if (!t.isBlank()) {
+                                    if (!sb.isEmpty()) sb.append("\n");
+                                    sb.append(t.trim());
+                                }
+                            }
+                            if (!sb.isEmpty()) {
+                                log.info("Google Gemini (Model: {}) đã sinh câu trả lời thành công.", candidateModel);
+                                return sb.toString();
+                            }
+                        }
+                        break;
+                    }
+                    if (useSearch && (response.statusCode() == 400 || response.statusCode() == 403 || response.statusCode() == 429)) {
+                        if (response.statusCode() == 403 || response.statusCode() == 429) {
+                            googleSearchDisabledUntilMs = System.currentTimeMillis() + 30L * 60_000L;
+                        }
+                        log.info("Model {} trả về {} với google_search, thử gọi lại không kèm search.", candidateModel, response.statusCode());
+                        useSearch = false;
+                        continue;
+                    }
+                    log.warn("Lỗi phản hồi từ Gemini API (Model {}, Status {}): {}", candidateModel, response.statusCode(), response.body());
+                    if (response.statusCode() == 404 || response.statusCode() == 429 || response.statusCode() >= 500) {
+                        break;
+                    }
+                    return null;
+                } catch (Exception e) {
+                    log.warn("Gemini API fallback triggered (Model {}): {}", candidateModel, e.getMessage());
+                    break;
                 }
-            } else {
-                log.warn("Lỗi phản hồi từ Gemini API (Status {}): {}", response.statusCode(), response.body());
             }
-        } catch (Exception e) {
-            log.warn("Gemini API fallback triggered: {}", e.getMessage());
         }
         return null;
     }
@@ -4006,7 +4146,7 @@ public class GeminiAiService {
                 addDistinct(out, "Ai đang phụ trách mục này cập nhật tiến độ giúp " + pronoun + " với" + tail + ".", flowSrc);
                 addDistinct(out, "Nếu mọi người không còn góp ý nào khác thì " + pronoun + " chốt phương án này" + tail + "!", flowSrc);
             } else if (!productSubject.isBlank() && !callerIsAsker) {
-                addDistinct(out, daPrefix + targetRef + " đang quan tâm " + productSubject + " bản cấu hình hay màu nào để " + pronoun + " báo giá chi tiết" + tail + "?", flowSrc);
+                addDistinct(out, capFirst(daPrefix + targetRef + " đang quan tâm " + productSubject + " bản cấu hình hay màu nào để " + pronoun + " báo giá chi tiết" + tail + "?"), flowSrc);
                 addDistinct(out, capPronoun + " có thể gửi thêm thông số, giá bán và ưu đãi hiện tại của " + productSubject + " cho " + targetRef + " tham khảo" + tail + ".", flowSrc);
                 addDistinct(out, otherRef + " có cần " + pronoun + " giữ trước 1 máy " + productSubject + " hay hỗ trợ thêm gì không" + tail + "?", roleSrc);
             } else {
@@ -4237,28 +4377,63 @@ public class GeminiAiService {
             String userMessage,
             List<Map<String, String>> history
     ) {
+        return generatePersonalTrainerReplyAsync(
+                displayName, habitSummary, personalMemoriesSummary, userMessage, history, "", List.of()
+        );
+    }
+
+    public CompletableFuture<String> generatePersonalTrainerReplyAsync(
+            String displayName,
+            String habitSummary,
+            String personalMemoriesSummary,
+            String userMessage,
+            List<Map<String, String>> history,
+            String linkedConversationTitle,
+            List<String> linkedConversationLines
+    ) {
         if (!isConfigured() || userMessage == null || userMessage.isBlank()) {
             return CompletableFuture.completedFuture("");
         }
         String safeName = (displayName != null && !displayName.isBlank()) ? displayName.trim() : "bạn";
-        String safeHabit = (habitSummary != null && !habitSummary.isBlank()) ? habitSummary.trim() : "Chưa có thói quen đặc biệt.";
+        String safeHabit = (habitSummary != null && !habitSummary.isBlank()) ? habitSummary.trim() : "Tự nhiên, ngắn gọn, dễ hiểu.";
         String safeMemories = (personalMemoriesSummary != null && !personalMemoriesSummary.isBlank())
                 ? personalMemoriesSummary.trim()
-                : "Chưa có trí nhớ riêng nào được dạy.";
+                : "Chưa có ghi chú riêng nào.";
+        List<String> cleanLinked = filterCleanConversationLines(linkedConversationLines);
+        boolean hasLinkedChat = !cleanLinked.isEmpty();
+
+        StringBuilder chatBlock = new StringBuilder();
+        if (hasLinkedChat) {
+            String convLabel = (linkedConversationTitle != null && !linkedConversationTitle.isBlank())
+                    ? linkedConversationTitle.trim() : "Cuộc trò chuyện đang chọn";
+            chatBlock.append("\n\nLỊCH SỬ ĐOẠN CHAT ĐANG ĐƯỢC CHỌN (\"").append(convLabel).append("\"):\n");
+            List<Integer> idxs = selectPromptLineIndices(userMessage, cleanLinked, safeName, 80);
+            for (int idx : idxs) {
+                chatBlock.append(formatLineForGeminiPrompt(cleanLinked.get(idx))).append("\n");
+            }
+        }
+
+        String linkedInstruction = hasLinkedChat
+                ? """
+                4. ĐỌC TIN NHẮN ĐOẠN CHAT: Người dùng đã gắn kèm lịch sử đoạn chat bên dưới. Trong đó [BẠN - ...] là tin nhắn của chính %s, còn [<Tên khác>] là của người đối thoại/khách.
+                5. Khi người dùng hỏi về nội dung chat (VD: khách hỏi gì, tôi đã nói gì, tóm tắt), hãy đọc kỹ toàn bộ lịch sử và trả lời chính xác theo đúng chủ thể.
+                6. Khi người dùng nhờ soạn hoặc gợi ý câu trả lời cho đoạn chat này, hãy soạn trực tiếp tin nhắn hoàn chỉnh bằng đúng xưng hô/văn phong của %s (lấy dữ liệu thật từ trí nhớ riêng hoặc kiến thức Gemini nếu cần, KHÔNG bọc lời mở đầu thừa).
+                """.formatted(safeName, safeName)
+                : "4. Nếu người dùng muốn bạn đọc tin nhắn trong một cuộc trò chuyện mà chưa chọn đoạn chat, hãy nhắc nhẹ họ chọn đoạn chat ở thanh 'Đọc đoạn chat' hoặc nêu rõ tên người/nhóm trong câu hỏi.\n";
 
         String systemInstruction = """
-                Bạn là Trợ lý AI cá nhân của %s trong PulseDesk, đóng vai trò trợ lý riêng để người dùng dạy, chỉnh lý cách trả lời, quản lý trí nhớ và kiểm tra lại những gì bạn đã học.
-                NGUYÊN TẮC BẮT BUỘC:
-                1. KHÔNG tự bịa quy trình CSKH, hóa đơn VAT, hoàn tiền hay chuyển tiếp nhân viên nếu người dùng không dạy hoặc không hỏi tới.
-                2. Trả lời bằng tiếng Việt tự nhiên, ngắn gọn, đi thẳng trọng tâm theo đúng văn phong/xưng hô người dùng đã cài.
-                3. Luôn bám sát phần Trí nhớ riêng dưới đây khi người dùng hỏi lại kiến thức hoặc thông tin cá nhân đã dạy. Nếu chưa từng được dạy, nói thẳng là chưa được dạy và gợi ý câu lệnh dạy (VD: 'Ghi nhớ: ...' hoặc 'Khi hỏi ... thì trả lời ...').
-
+                Bạn là Trợ lý AI Google Gemini riêng của %s trong PulseDesk.
+                NGUYÊN TẮC HOẠT ĐỘNG:
+                1. Bạn hoạt động như một trợ lý Gemini đầy đủ: trả lời tự nhiên, thông minh, chính xác mọi câu hỏi (sản phẩm, công nghệ, kiến thức chung, soạn thảo nội dung, gợi ý câu trả lời...) bằng tiếng Việt, KHÔNG từ chối bằng câu "chưa được dạy" khi người dùng hỏi kiến thức mở.
+                2. NẾU trong phần TRÍ NHỚ RIÊNG ĐÃ DẠY có thông tin cá nhân, quy tắc hoặc giá bán/chính sách riêng do %s tự lưu thì ƯU TIÊN tuân thủ theo dữ liệu đó.
+                3. Luôn giữ giọng điệu tự nhiên, gọn gàng và phù hợp xưng hô trong THÓI QUEN GIAO TIẾP; KHÔNG tự bịa quy trình hóa đơn VAT hay CSKH nội bộ nếu không liên quan.
+                %s
                 THÓI QUEN GIAO TIẾP CỦA NGƯỜI DÙNG:
                 %s
 
                 TRÍ NHỚ RIÊNG ĐÃ DẠY:
-                %s
-                """.formatted(safeName, safeHabit, safeMemories);
+                %s%s
+                """.formatted(safeName, safeName, linkedInstruction, safeHabit, safeMemories, chatBlock.toString());
 
         return CompletableFuture.supplyAsync(() -> {
             List<Map<String, Object>> contents = new ArrayList<>();
@@ -4273,7 +4448,7 @@ public class GeminiAiService {
                 }
             }
             contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", userMessage.trim()))));
-            String out = callGeminiText(systemInstruction, contents, 0.35, 500, 10, false);
+            String out = callGeminiText(systemInstruction, contents, 0.55, 1024, 18, true);
             return out != null ? out.trim() : "";
         });
     }
@@ -4295,7 +4470,9 @@ public class GeminiAiService {
     );
     private static final java.util.Set<String> NON_PRODUCT_SUBJECTS = java.util.Set.of(
             "no", "nay", "cai nay", "do", "cai do", "gi", "j", "hang", "may", "sp", "san pham",
-            "di", "lam", "gui", "xem", "duoc", "dc", "dk", "phai", "bi", "nen", "can", "muon", "biet", "dung", "thay"
+            "di", "lam", "gui", "xem", "duoc", "dc", "dk", "phai", "bi", "nen", "can", "muon", "biet", "dung", "thay",
+            "nha", "nhe", "a", "ha", "luon", "roi", "chua", "dau", "day", "ne", "ngay", "nua", "hon",
+            "khong", "ko", "kh", "b", "ban", "anh", "chi", "em", "minh", "toi", "ay", "kia", "voi", "ma"
     );
 
     static boolean isVietnameseQuestion(String latestClean, String normLatest) {

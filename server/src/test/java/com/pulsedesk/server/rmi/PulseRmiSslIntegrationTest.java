@@ -30,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.*;
         "pulsedesk.tcp-server.port=0",
         "pulsedesk.udp-server.port=0",
         "pulsedesk.rmi.port=0",
-        "pulsedesk.discovery.enabled=false"
+        "pulsedesk.discovery.enabled=false",
+        "pulsedesk.ai.gemini.api-key="
 })
 class PulseRmiSslIntegrationTest {
 
