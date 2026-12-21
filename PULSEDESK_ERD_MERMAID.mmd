@@ -1,148 +1,226 @@
 erDiagram
-    %% Entities (Collections) - PulseDesk SME System (MongoDB Atlas)
+%% Entities (Tables) - PulseDesk SME System (SQLite WAL - 12 Tables)
 
-    USERS ||--o{ CONVERSATIONS : mo_ho_tro_hoac_phu_trach
-    USERS ||--o{ MESSAGES : gui_tin_nhan
-    USERS ||--o{ CONSULTATION_MEMORY : dong_gop_hoac_phe_duyet
-    USERS ||--o{ CHATBOT_QUERY_LOG : thuc_hien_truy_van_ai
-    USERS ||--o{ INVOICE_REQUEST : lap_hoac_duyet_hoa_don
+USERS ||--o{ CONVERSATION_MEMBERS : tham_gia
+USERS ||--o{ USER_SPAM_CONVERSATIONS : co_lap_spam
+USERS ||--o{ MESSAGES : gui_tin_nhan
+USERS ||--o{ CONSULTATION_MEMORIES : dong_gop_tri_thuc
+USERS ||--o{ CHATBOT_QUERY_LOGS : truy_van_ai
+USERS ||--|| USER_HABIT_PROFILES : ho_so_thoi_quen
 
-    CONVERSATIONS ||--o{ MESSAGES : chua_tin_nhan
-    CONVERSATIONS ||--o{ CONSULTATION_MEMORY : chung_cat_tri_thuc
-    CONVERSATIONS ||--o{ INVOICE_REQUEST : phat_sinh_yeu_cau_hoa_don
+CONVERSATIONS ||--o{ CONVERSATION_MEMBERS : gom_thanh_vien
+CONVERSATIONS ||--o{ USER_SPAM_CONVERSATIONS : bi_danh_dau_spam
+CONVERSATIONS ||--o{ MESSAGES : chua_tin_nhan
+CONVERSATIONS ||--o{ CONSULTATION_MEMORIES : chung_cat_tri_thuc
+CONVERSATIONS ||--o{ INVOICE_REQUESTS : phat_sinh_hoa_don
+CONVERSATIONS ||--o{ MODERATION_REVIEWS : kiem_duyet_noi_dung
 
-    MESSAGES ||--o| FILE_ATTACHMENT : dinh_kem_tep
+MESSAGES ||--o{ ATTACHMENTS : dinh_kem_tep
+MESSAGES ||--o{ MODERATION_REVIEWS : canh_bao_kiem_duyet
 
-    CONSULTATION_MEMORY }o--o{ CHATBOT_QUERY_LOG : tham_chieu_rag_memory
-    KNOWLEDGE_BASE }o--o{ CHATBOT_QUERY_LOG : tham_chieu_rag_kb
+CONSULTATION_MEMORIES }o--o{ CHATBOT_QUERY_LOGS : tham_chieu_rag_memory
+KNOWLEDGE_BASE }o--o{ CHATBOT_QUERY_LOGS : tham_chieu_rag_kb
 
-    USERS {
-        String userId PK
-        String email UK
-        String staffId
-        String fullName
-        String passwordHash
-        String role
-        Boolean active
-        String avatarUrl
-        Date createdAt
-        Date updatedAt
-    }
+USERS {
+    TEXT id PK
+    TEXT email UK
+    TEXT username UK
+    TEXT full_name
+    TEXT password_hash
+    INTEGER active
+    TEXT avatar_url
+    INTEGER created_at
+    INTEGER updated_at
+}
 
-    CONVERSATIONS {
-        String conversationId PK
-        String customerId FK
-        String assignedStaffId FK
-        String customerName
-        String customerEmail
-        String status
-        String lockState
-        String assignedRole
-        String assignedShiftCode
-        Number lockVersion
-        Boolean isGroup
-        String groupCode
-        Array memberIds
-        Boolean spam
-        String spamReason
-        Number spamScore
-        String spamMarkedBy
-        Date spamMarkedAt
-        Date lastMessageAt
-        Date createdAt
-        Date updatedAt
-    }
+CONVERSATIONS {
+    TEXT id PK
+    TEXT customer_id FK
+    TEXT customer_name
+    TEXT customer_email
+    TEXT status
+    TEXT issue_type
+    TEXT last_message_snippet
+    INTEGER last_message_at
+    INTEGER unread_count
+    INTEGER is_group
+    TEXT group_code
+    TEXT member_ids_json
+    TEXT member_nicknames_json
+    TEXT owner_id FK
+    TEXT member_roles_json
+    TEXT muted_members_json
+    INTEGER only_admins_can_send
+    INTEGER only_admins_can_edit_info
+    INTEGER only_admins_can_add_members
+    TEXT pinned_message_id
+    INTEGER spam
+    TEXT spam_reason
+    INTEGER spam_score
+    INTEGER spam_marked_at
+    TEXT spam_marked_by
+    INTEGER created_at
+    INTEGER updated_at
+}
 
-    MESSAGES {
-        String messageId PK
-        String conversationId FK
-        String senderId FK
-        String senderName
-        String senderType
-        String content
-        Object attachment
-        Date timestamp
-    }
+CONVERSATION_MEMBERS {
+    TEXT conversation_id PK, FK
+    TEXT user_id PK, FK
+}
 
-    FILE_ATTACHMENT {
-        String attachmentId PK
-        String messageId FK
-        String fileName
-        String fileType
-        Number fileSizeBytes
-        String fileUrl
-        String sha256
-    }
+USER_SPAM_CONVERSATIONS {
+    TEXT owner_key PK, FK
+    TEXT conversation_id PK, FK
+    INTEGER spam
+    TEXT reason
+    INTEGER spam_score
+    INTEGER marked_at
+    TEXT marked_by
+}
 
-    CONSULTATION_MEMORY {
-        String memoryId PK
-        String contributorId FK
-        String sourceConversationId FK
-        String sourceMessageId FK
-        String canonicalQuestion
-        String verifiedAnswer
-        String category
-        String department
-        Array tags
-        String scope
-        String approvalStatus
-        Number version
-        String supersedesMemoryId
-        Boolean piiRedacted
-        Number reuseCount
-        Number helpfulCount
-        Number unhelpfulCount
-        String reviewedBy
-        Date reviewedAt
-        Date updatedAt
-    }
+MESSAGES {
+    TEXT id PK
+    TEXT conversation_id FK
+    TEXT sender_id FK
+    TEXT sender_name
+    TEXT content
+    TEXT attachment_json
+    TEXT reply_to_message_id FK
+    TEXT reply_to_sender_name
+    TEXT reply_to_snippet
+    INTEGER forwarded
+    TEXT forwarded_from_name
+    INTEGER edited
+    INTEGER edited_at
+    INTEGER recalled
+    TEXT recalled_by
+    INTEGER pinned
+    INTEGER timestamp
+}
 
-    KNOWLEDGE_BASE {
-        String knowledgeId PK
-        String title
-        String content
-        String category
-        String source
-        Boolean internalOnly
-        Array tags
-        Array embeddingVector
-        Number viewCount
-        Number helpfulCount
-        Date createdAt
-        Date updatedAt
-    }
+ATTACHMENTS {
+    TEXT file_id PK
+    TEXT conversation_id FK
+    TEXT message_id FK
+    TEXT sender_id FK
+    TEXT sender_name
+    TEXT original_file_name
+    TEXT mime_type
+    INTEGER file_size_bytes
+    TEXT sha256_hash
+    TEXT storage_path
+    INTEGER uploaded_at
+}
 
-    CHATBOT_QUERY_LOG {
-        String queryLogId PK
-        String userId FK
-        String userRole
-        String question
-        String answerPreview
-        Number confidenceScore
-        String routingDecision
-        Array matchedMemoryIds FK
-        Array matchedKbIds FK
-        String feedback
-        Date createdAt
-    }
+CONSULTATION_MEMORIES {
+    TEXT id PK
+    TEXT canonical_question
+    TEXT verified_answer
+    TEXT category
+    TEXT department
+    TEXT tags_json
+    TEXT contributor_id FK
+    TEXT contributor_name
+    TEXT source_conversation_id FK
+    TEXT source_message_id FK
+    TEXT owner_user_id FK
+    TEXT target_conversation_id FK
+    TEXT scope
+    TEXT approval_status
+    INTEGER version
+    TEXT supersedes_memory_id FK
+    TEXT conflict_with_memory_id FK
+    REAL conflict_similarity
+    TEXT embedding_json
+    INTEGER reuse_count
+    INTEGER helpful_count
+    INTEGER unhelpful_count
+    INTEGER pii_redacted
+    TEXT reviewed_by
+    INTEGER reviewed_at
+    INTEGER created_at
+    INTEGER updated_at
+}
 
-    INVOICE_REQUEST {
-        String invoiceRequestId PK
-        String conversationId FK
-        String requestedById FK
-        String approvedById FK
-        String orderCode
-        String buyerName
-        String taxCode
-        String buyerEmail
-        String itemSummary
-        Number subtotalVnd
-        Number vatPercent
-        Number vatAmountVnd
-        Number totalVnd
-        String status
-        String invoiceNumber
-        String pdfSha256
-        Date createdAt
-        Date updatedAt
-    }
+USER_HABIT_PROFILES {
+    TEXT user_id PK, FK
+    INTEGER learning_enabled
+    TEXT preferred_salutation
+    TEXT topic_counts_json
+    TEXT phrase_counts_json
+    TEXT active_hours_json
+    INTEGER message_count
+    INTEGER updated_at
+}
+
+KNOWLEDGE_BASE {
+    TEXT id PK
+    TEXT title
+    TEXT content
+    TEXT source
+    TEXT category
+    TEXT source_url
+    INTEGER internal_only
+    TEXT tags_json
+    TEXT embedding_json
+    INTEGER view_count
+    INTEGER helpful_count
+    INTEGER created_at
+    INTEGER updated_at
+}
+
+CHATBOT_QUERY_LOGS {
+    TEXT id PK
+    TEXT user_id FK
+    TEXT question
+    TEXT answer_preview
+    REAL confidence_score
+    TEXT routing_decision
+    TEXT matched_memory_ids_json
+    TEXT matched_kb_ids_json
+    TEXT contributor_names_json
+    TEXT feedback
+    INTEGER created_at
+}
+
+INVOICE_REQUESTS {
+    TEXT id PK
+    TEXT conversation_id FK
+    TEXT order_code
+    TEXT buyer_name
+    TEXT tax_code
+    TEXT buyer_email
+    TEXT item_summary
+    INTEGER subtotal_vnd
+    INTEGER vat_percent
+    INTEGER vat_amount_vnd
+    INTEGER total_vnd
+    TEXT status
+    TEXT requested_by_id FK
+    TEXT requested_by_name
+    INTEGER requested_at
+    TEXT reviewed_by_name
+    INTEGER reviewed_at
+    TEXT reject_reason
+    TEXT invoice_number
+    TEXT pdf_file_id FK
+    TEXT pdf_file_name
+    TEXT pdf_sha256
+    INTEGER pdf_size_bytes
+    TEXT digital_signature
+    TEXT signer_key_fingerprint
+}
+
+MODERATION_REVIEWS {
+    TEXT id PK
+    TEXT message_id FK
+    TEXT conversation_id FK
+    TEXT sender_id FK
+    TEXT content
+    TEXT predicted_label
+    REAL confidence
+    TEXT model_source
+    TEXT review_status
+    TEXT reviewed_by
+    INTEGER created_at
+}
