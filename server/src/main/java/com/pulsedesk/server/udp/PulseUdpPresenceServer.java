@@ -48,6 +48,7 @@ public class PulseUdpPresenceServer {
         serverThread.start();
     }
 
+    // Mở socket UDP cổng 8889 nhận gói nhịp tim và đẩy sang worker pool để không nghẽn vòng lặp
     private void listenUdpPackets() {
         try {
             udpSocket = new DatagramSocket(port);
@@ -77,6 +78,7 @@ public class PulseUdpPresenceServer {
         }
     }
 
+    // Giải mã gói UDP 91 bytes, kiểm tra chống phát lại theo sequenceNumber rồi cập nhật trạng thái Online và gửi ACK
     private void handleIncomingPacket(byte[] data, DatagramPacket rawPacket) {
         try {
             PresencePacket presencePacket = PresencePacket.fromBytes(data, data.length);

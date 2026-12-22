@@ -7,6 +7,7 @@ from sklearn.pipeline import FeatureUnion, Pipeline
 from dataset import SPAM_DATASET, TOPIC_DATASET, TOXIC_DATASET
 
 
+# Pipeline học máy chung: ghép TF-IDF từ (1-2 từ) và cụm ký tự (3-5 ký tự) rồi phân loại bằng LogisticRegression
 def _build_pipeline() -> Pipeline:
     return Pipeline([
         ("features", FeatureUnion([
@@ -74,6 +75,7 @@ class PulseMlModels:
             "testSize": len(x_test),
         }
 
+    # Dự đoán tin nhắn rác/spam dựa trên ngưỡng xác suất >= 0.55
     def predict_spam(self, text: str) -> dict:
         clean = (text or "").strip()
         if not clean:
@@ -92,6 +94,7 @@ class PulseMlModels:
             "reason": reason,
         }
 
+    # Phân loại tin nhắn vào 1 trong 5 nhóm chủ đề CSKH kèm điểm tự tin từng lớp
     def classify_topic(self, text: str) -> dict:
         clean = (text or "").strip()
         if not clean:
@@ -106,6 +109,7 @@ class PulseMlModels:
             "scores": scores,
         }
 
+    # Dự đoán dấu hiệu ngôn từ xúc phạm (ngưỡng >= 0.58) và luôn gắn cảnh báo để kiểm duyệt viên xác nhận
     def predict_toxic(self, text: str) -> dict:
         disclaimer = "Kết quả dự đoán xác suất từ mô hình TF-IDF + LogisticRegression, cần kiểm duyệt viên xác nhận."
         clean = (text or "").strip()

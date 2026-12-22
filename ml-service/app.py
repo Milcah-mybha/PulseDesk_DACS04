@@ -47,6 +47,7 @@ def create_server(host: str = "127.0.0.1", port: int = 5001, models: PulseMlMode
             else:
                 self._send_json(404, {"error": "Not found"})
 
+        # Định tuyến 3 endpoint dự đoán học máy: /predict-spam, /predict-toxic và /classify-topic
         def do_POST(self):
             route = self.path.split("?", 1)[0]
             try:

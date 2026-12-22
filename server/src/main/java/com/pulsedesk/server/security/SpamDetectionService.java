@@ -185,6 +185,7 @@ public class SpamDetectionService {
      * Đánh giá tin nhắn gửi đi có phải spam hay không.
      * Áp dụng bình đẳng cho mọi vai trò (CUSTOMER, STAFF, ADMIN).
      */
+    // Chấm điểm spam theo tốc độ gửi, lặp nội dung, link rác và Python ML để cô lập theo từng tài khoản
     public SpamCheckResult evaluateIncomingMessage(
             String conversationId,
             String senderId,

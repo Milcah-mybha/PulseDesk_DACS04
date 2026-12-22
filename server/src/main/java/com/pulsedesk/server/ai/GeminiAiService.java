@@ -116,6 +116,7 @@ public class GeminiAiService {
         }
     }
 
+    // Cập nhật nóng Gemini API Key và tên model lúc Server đang chạy, lưu cấu hình không cần restart
     public synchronized void updateRuntimeConfig(String newApiKey, String newModel) {
         this.apiKey = newApiKey == null ? "" : newApiKey.trim();
         this.googleSearchDisabledUntilMs = 0L;
@@ -4441,6 +4442,7 @@ public class GeminiAiService {
         list.add(new ContextualSuggestionOption(text.trim(), sourceLabel, 0.0));
     }
 
+    // Gửi prompt kèm trí nhớ cá nhân, danh mục sản phẩm và lịch sử chat sang Google Gemini API bất đồng bộ
     public CompletableFuture<String> generatePersonalTrainerReplyAsync(
             String displayName,
             String habitSummary,

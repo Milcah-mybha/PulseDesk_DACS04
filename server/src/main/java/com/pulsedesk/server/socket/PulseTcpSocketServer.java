@@ -823,6 +823,7 @@ public class PulseTcpSocketServer {
             }
         }
 
+        // Điểm tiếp nhận gói tin TCP từ Client: lọc DoS theo IP, giải mã SECURE_PAYLOAD rồi định tuyến theo action
         private void handleIncomingPacket(String rawJson) {
             try {
                 // 1. Kiểm tra phòng vệ DoS (Rate Limiting Filter)
@@ -1544,6 +1545,7 @@ public class PulseTcpSocketServer {
             });
         }
 
+        // Gửi gói JSON xuống Client (tự động mã hóa AES-256-GCM nếu phiên bảo mật đã bật)
         private void sendJson(Map<String, Object> data) {
             try {
                 sendRaw(objectMapper.writeValueAsString(data));

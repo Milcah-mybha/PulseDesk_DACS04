@@ -18,6 +18,7 @@ public final class ResponsiveLayout {
     private ResponsiveLayout() {
     }
 
+    // Phân loại kích thước cửa sổ thành 3 ngưỡng (COMPACT / MEDIUM / WIDE) để tự co giãn bố cục
     public static Breakpoint breakpointForWidth(double width) {
         if (width > 0 && width < COMPACT_MAX_WIDTH) {
             return Breakpoint.COMPACT;
@@ -28,6 +29,7 @@ public final class ResponsiveLayout {
         return Breakpoint.WIDE;
     }
 
+    // Tính bề rộng cột danh sách hội thoại theo kích thước cửa sổ (tự ẩn về 0 ở chế độ COMPACT)
     public static double sidebarWidthFor(double totalWidth) {
         Breakpoint bp = breakpointForWidth(totalWidth);
         return switch (bp) {

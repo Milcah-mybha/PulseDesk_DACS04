@@ -117,6 +117,7 @@ public class PersonalAiTrainerService {
         this.geminiAiService = geminiAiService;
     }
 
+    // Luồng xử lý chính của Trợ lý AI cá nhân: dạy trí nhớ, chỉnh xưng hô, tự lưu danh mục sản phẩm và hỏi đáp Gemini
     public PersonalAiReply handleMessage(
             String userId,
             String displayName,
@@ -656,6 +657,7 @@ public class PersonalAiTrainerService {
         return savePersonalFact(userId, displayName, role, candidateFact);
     }
 
+    // Tách danh sách/giá sản phẩm người dùng khai báo tự nhiên rồi lưu hoặc gộp bổ sung vào danh mục riêng
     private PersonalAiReply saveCatalogDeclaration(
             String rawText,
             String userId,
@@ -1012,6 +1014,7 @@ public class PersonalAiTrainerService {
         return simpleReply(reply, "CHAT");
     }
 
+    // Bóc các thẻ ẩn [[SAVE_MEMORY | ...]] do Gemini sinh ra để lưu xuống SQLite rồi xóa thẻ khỏi câu trả lời
     private PersonalAiReply applyGeminiMemoryDirectives(
             String rawReply,
             String userId,

@@ -3065,6 +3065,7 @@ public class PulseDeskApiController {
             List<String> lines
     ) {}
 
+    // Đọc tối đa 5.000 tin hợp lệ từ SQLite, gắn nhãn [BẠN] vs người đối thoại kèm mốc giờ và ID tin gốc
     private LoadedTranscriptContext loadTranscriptContextForSession(
             ApiSessionManager.ApiSession session,
             String conversationId,
@@ -3217,6 +3218,7 @@ public class PulseDeskApiController {
         return ResponseEntity.ok(out);
     }
 
+    // Điểm tiếp nhận hội thoại trong tab "Trợ lý AI của tôi" (hỗ trợ gắn thêm đoạn chat để Gemini đọc và soạn trả lời)
     @PostMapping("/ai/personal-assistant")
     public ResponseEntity<Map<String, Object>> chatPersonalAssistant(
             @RequestHeader(value = "Authorization", required = false) String authHeader,
@@ -4114,6 +4116,7 @@ public class PulseDeskApiController {
 
     // ==================== KIỂM DUYỆT NGÔN TỪ ML & DUYỆT CẢNH BÁO ====================
 
+    // Ghi nhận cảnh báo kiểm duyệt (từ Rule hoặc Python ML /predict-toxic) ở trạng thái PENDING vào moderation_reviews
     private void recordModerationReviewBestEffort(
             String messageId,
             String conversationId,

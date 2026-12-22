@@ -54,6 +54,7 @@ public class MessageModerationService {
             "stupid", "idiot", "scam", "trash", "useless"
     );
 
+    // Kiểm duyệt ngôn từ theo bộ quy tắc phía Server trước khi phát tán và gợi ý câu viết lại lịch sự
     public ModerationResult evaluateOutgoingMessage(String content, UserRole senderRole, String conversationId) {
         if (content == null || content.isBlank()) {
             return new ModerationResult(true, false, "OK", "Hợp lệ", content != null ? content : "", List.of(), "");

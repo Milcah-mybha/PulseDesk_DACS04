@@ -57,6 +57,7 @@ public class PulseRmiServerRegistry {
         this.auditRemoteService = auditRemoteService;
     }
 
+    // Khởi tạo Java RMI Registry cổng 1099 bọc SSL/TLS và đăng ký 3 dịch vụ quản trị từ xa
     @PostConstruct
     public void initRmiRegistry() {
         if (!enabled) {

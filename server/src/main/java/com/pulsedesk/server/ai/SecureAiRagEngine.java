@@ -683,6 +683,7 @@ public class SecureAiRagEngine {
                 || norm.contains("so sanh");
     }
 
+    // Nạp ưu tiên danh mục sản phẩm riêng của nhân viên vào ngữ cảnh RAG khi khách hàng hỏi mua/so sánh sản phẩm
     private List<OrgKnowledgeInheritanceService.ScoredMemory> mergePersonalCatalogMemories(
             List<OrgKnowledgeInheritanceService.ScoredMemory> base,
             OrgKnowledgeInheritanceService.RetrievalContext scopeCtx,

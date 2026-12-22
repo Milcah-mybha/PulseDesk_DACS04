@@ -74,6 +74,7 @@ public class UdpHeartbeatClient {
         }
     }
 
+    // Đóng gói bản tin nhịp tim UDP 91 bytes gồm header, CRC32 kiểm lỗi và chữ ký HMAC-SHA256
     private byte[] buildPacket(byte type, int seq, String userId, byte status) throws Exception {
         ByteBuffer buf = ByteBuffer.allocate(PACKET_SIZE_V2);
         buf.put(MAGIC);
@@ -97,6 +98,7 @@ public class UdpHeartbeatClient {
         return buf.array();
     }
 
+    // Xác thực gói ACK trả về từ Server bằng cách kiểm tra lại magic bytes, CRC32 và chữ ký HMAC-SHA256
     private boolean verifyAck(byte[] data, int length) {
         try {
             if (length < PACKET_SIZE_V2) return false;

@@ -111,6 +111,7 @@ public class PulseLanDiscoveryServer {
         listenerThread.start();
     }
 
+    // Lắng nghe gói UDP broadcast cổng 8891 trong mạng LAN để phản hồi IP và các cổng dịch vụ của Server
     private void listenLoop() {
         try {
             DatagramSocket ds = new DatagramSocket(null);

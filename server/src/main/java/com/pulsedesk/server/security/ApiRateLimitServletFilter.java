@@ -70,6 +70,7 @@ public class ApiRateLimitServletFilter extends OncePerRequestFilter {
         return !path.startsWith("/api/");
     }
 
+    // Kiểm soát tần suất gọi REST API theo IP (chống brute-force đăng nhập và spam yêu cầu HTTP)
     @Override
     protected void doFilterInternal(
             HttpServletRequest request,

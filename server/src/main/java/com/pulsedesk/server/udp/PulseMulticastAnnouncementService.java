@@ -180,6 +180,7 @@ public class PulseMulticastAnnouncementService {
         );
     }
 
+    // Đẩy thông báo tổ chức tới nhóm UDP Multicast (cổng 8892) kèm chữ ký HMAC và lưu lịch sử trên Server
     public MulticastAnnouncement sendAnnouncement(
             String rawChannel,
             String rawPriority,

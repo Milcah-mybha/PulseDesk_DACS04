@@ -71,6 +71,7 @@ public class FileTransferHandler implements Runnable {
         }
     }
 
+    // Nhận tệp theo từng khối 8KB vào file tạm .part, băm SHA-256 song song và chỉ lưu chính thức khi khớp mã băm
     private void handleUpload(DataInputStream in, DataOutputStream out) throws IOException {
         String conversationId = in.readUTF();
         String senderId = in.readUTF();
@@ -192,6 +193,7 @@ public class FileTransferHandler implements Runnable {
         }
     }
 
+    // Kiểm tra tệp đính kèm trên kho lưu trữ Server rồi truyền luồng byte nhị phân về Client
     private void handleDownload(DataInputStream in, DataOutputStream out) throws IOException {
         String requestedFileId = in.readUTF().trim();
 

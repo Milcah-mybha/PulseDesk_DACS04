@@ -63,6 +63,7 @@ public final class ClientSafetyFilter {
 
     private ClientSafetyFilter() {}
 
+    // Lọc tức thì 0ms ngay khi người dùng gõ tin nhắn (chặn từ thô tục và nhắc cảnh báo OTP/số thẻ)
     public static Advisory evaluate(String text, boolean isCustomerRole, boolean isSupportChannel) {
         if (text == null || text.isBlank()) return Advisory.none();
 
@@ -95,6 +96,7 @@ public final class ClientSafetyFilter {
         return Advisory.none();
     }
 
+    // Chuẩn hóa tiếng Việt NFC, gom ký tự lặp và khử dấu để bắt các biến thể lách từ cấm
     public static List<String> detectOffensiveTerms(String text) {
         if (text == null || text.isBlank()) return List.of();
         String nfcLower = Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT).trim();

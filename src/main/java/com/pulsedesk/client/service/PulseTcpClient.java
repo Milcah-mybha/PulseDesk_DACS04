@@ -467,6 +467,7 @@ public class PulseTcpClient {
                 .put("senderName", sender.bestDisplayName()));
     }
 
+    // Bắt tay RSA-2048: sinh khóa phiên AES-256 ngẫu nhiên rồi mã hóa bằng Public Key Server để gửi lên
     private void initiateSessionKeyExchange(String serverRsaPublicKeyB64) {
         try {
             byte[] keyBytes = new byte[32];
@@ -503,6 +504,7 @@ public class PulseTcpClient {
         }
     }
 
+    // Tự động bọc mọi gói tin gửi đi vào SECURE_PAYLOAD (AES-256-GCM) khi phiên mã hóa đã kích hoạt
     private synchronized boolean sendJson(JSONObject obj) {
         if (!connected || writer == null || obj == null) return false;
         String action = obj.optString("action", "").toUpperCase();
@@ -536,6 +538,7 @@ public class PulseTcpClient {
         }
     }
 
+    // Mã hóa gói tin bằng AES-256-GCM kèm IV 12 bytes ngẫu nhiên và Auth Tag 128-bit
     static String encryptAesGcm(String plainText, byte[] secretKey256) {
         try {
             byte[] iv = new byte[GCM_IV_LENGTH];
@@ -552,6 +555,7 @@ public class PulseTcpClient {
         }
     }
 
+    // Tách 12 bytes IV đầu và giải mã bản mã AES-256-GCM trả về JSON gốc
     static String decryptAesGcm(String base64CipherText, byte[] secretKey256) {
         try {
             byte[] combined = Base64.getDecoder().decode(base64CipherText);

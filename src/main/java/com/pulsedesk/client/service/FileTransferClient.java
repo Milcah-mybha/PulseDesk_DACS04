@@ -75,6 +75,7 @@ public final class FileTransferClient {
                 ep.host(), ep.filePort(), MAX_FILE_SIZE_BYTES, onProgress);
     }
 
+    // Tính trước mã SHA-256 của tệp cục bộ rồi mở luồng TCP cổng 8890 tải tệp lên Server
     public static ChatMessageItem.AttachmentItem uploadFile(
             File file,
             String conversationId,
@@ -193,6 +194,7 @@ public final class FileTransferClient {
         return downloadFile(fileId, targetDirectory, ep.host(), ep.filePort(), MAX_FILE_SIZE_BYTES, onProgress);
     }
 
+    // Kết nối kênh File cổng 8890 để tải tệp về máy và đối soát lại mã SHA-256 trước khi lưu
     public static File downloadFile(
             String fileId,
             File targetDirectory,

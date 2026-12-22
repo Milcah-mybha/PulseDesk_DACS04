@@ -64,6 +64,7 @@ public class SqliteDatabaseManager {
         return databaseName;
     }
 
+    // Mở kết nối SQLite và bật WAL mode, khóa ngoại cùng thời gian chờ khóa 5 giây cho truy cập đồng thời
     public Connection openConnection() throws SQLException {
         Connection conn = DriverManager.getConnection(jdbcUrl);
         try (Statement stmt = conn.createStatement()) {
@@ -75,6 +76,7 @@ public class SqliteDatabaseManager {
         return conn;
     }
 
+    // Đồng bộ mọi giao dịch ghi SQLite qua writeLock để tránh xung đột ghi giữa REST, TCP và RMI
     public <T> T withWriteConnection(SqlFunction<Connection, T> action) {
         synchronized (writeLock) {
             try (Connection conn = openConnection()) {
