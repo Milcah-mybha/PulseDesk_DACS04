@@ -142,16 +142,16 @@ Nguyễn Văn Vũ
 | Hình 2.2 | Biểu đồ lớp (Class Diagram) | Cấu trúc thực thể lõi (User, Conversation, Message, Attachment, Knowledge, Memory, ModerationReview, InvoiceRequest) |
 | Hình 2.3 | Biểu đồ hoạt động Quản lý Nhóm chat & Phân quyền thành viên | Luồng phân quyền `OWNER`/`ADMIN`/`MEMBER`, cấu hình nhóm và đồng bộ qua TCP `AES-256-GCM` |
 | Hình 2.4 | Biểu đồ hoạt động kiểm duyệt ngôn từ, ML & chống Spam | Luồng lọc Client 0ms, Server ML (`/predict-toxic`, `/predict-spam`), lưu `moderation_reviews` và cô lập `user_spam_conversations` |
-| Hình 2.5 | Biểu đồ hoạt động kế thừa tri thức tổ chức (AI RAG) | Luồng ghi nhận từ chat/menu 3 chấm, ẩn danh PII (`PiiRedactor`), duyệt và truy xuất RAG |
+| Hình 2.5 | Biểu đồ hoạt động Trí nhớ AI cá nhân & Tự lưu Danh mục SP | Luồng ghi nhận từ chat tự nhiên/`"lưu vào trí nhớ đi"`/menu 3 chấm, ẩn danh PII (`PiiRedactor`), phân nhánh Văn phong & Danh mục sản phẩm phục vụ Gemini |
 | Hình 2.6 | Biểu đồ tuần tự đăng nhập, Nonce AP 4.0 & bắt tay TCP AES-256-GCM | Xác thực BCrypt, cấp Bearer Token, nhận `serverRsaPublicKey` và trao đổi khóa phiên AES-256-GCM |
 | Hình 2.7 | Biểu đồ tuần tự kiểm duyệt ngôn từ, ML Toxic/Spam & AI viết lại | Chặn/che từ ngữ, ghi `moderation_reviews` (`PENDING`), phản hồi Spam và đồng bộ TCP |
 | Hình 2.8 | Biểu đồ tuần tự truyền tệp SHA-256 & HTTP HEAD / ETag | Kênh truyền tệp cổng `8890` đối soát SHA-256 và kiểm tra cache `304 Not Modified` |
 | Hình 2.9 | Lược đồ cơ sở dữ liệu SQLite WAL tập trung phía Server | Thiết kế 12 bảng trong `pulsedesk_server.db` (bật `journal_mode=WAL`, `busy_timeout=5000ms`) |
 | Hình 3.1 | Giao diện Đăng nhập/Đăng ký hợp nhất (`USER`) & Tìm Server LAN | Chọn/tìm máy chủ LAN (`8891`), đăng nhập Email/`@username` và đăng ký nhanh |
-| Hình 3.2 | Không gian làm việc Liquid Glass, Floating Dock & AI Orb | Bố cục 2 cột, thanh Dock 4 tab (`Chat \| AI \| Tri thức \| Cài đặt`), 6 theme Aurora & UI Scale |
-| Hình 3.3 | Giao diện Trò chuyện 1-1, Nhóm chat & Menu 3 chấm In-Scene | Reply nhảy tới tin gốc, forward, ghim tin, `@mention`/`@AI`, menu In-Scene Glass & phân quyền `OWNER`/`ADMIN`/`MEMBER` |
-| Hình 3.4 | Giao diện Chatbox AI cạnh hội thoại & Đề xuất theo Trí nhớ AI | Nhúng trợ lý AI ngay cạnh khung chat, chèn/gửi nhanh gợi ý và viết lại câu lịch sự |
-| Hình 3.5 | Giao diện Trung tâm Tri thức AI & Thống kê lỗ hổng | 4 tab (`Đang hoạt động`, `Chờ duyệt`, `Tài liệu chuẩn`, `Hiệu quả & Lỗ hổng`), thử hỏi AI và chèn nhanh vào chat |
+| Hình 3.2 | Không gian làm việc Liquid Glass, Floating Dock & AI Orb | Bố cục Responsive 2 cột/overlay, thanh Dock 3 tab (`Chat \| AI \| Cài đặt`), 6 theme Aurora & UI Scale |
+| Hình 3.3 | Giao diện Trò chuyện 1-1, Nhóm chat & Menu 3 chấm In-Scene | Reply nhảy tới tin gốc, forward, ghim tin, `@mention`/`@AI`, menu In-Scene Glass, thông báo `notify-send` & phân quyền `OWNER`/`ADMIN`/`MEMBER` |
+| Hình 3.4 | Giao diện Chatbox AI cạnh hội thoại & Đề xuất theo Trí nhớ AI | Đọc toàn bộ đoạn chat phân biệt `[BẠN]`/`[Khách]`, thẻ nhảy tới tin gốc, gợi ý từ danh mục sản phẩm & viết lại lịch sự |
+| Hình 3.5 | Giao diện Trợ lý AI của tôi (`AiAssistantView`) & Trí nhớ cá nhân | Chat Google Gemini (`gemini-3.5-flash-lite`), tự lưu danh mục sản phẩm, học văn phong & chọn đoạn chat để soạn tin |
 | Hình 3.6 | Giao diện Cài đặt hợp nhất 3 tab & Kiểm thử Java RMI-SSL | Tab Tài khoản, Liquid Glass và Kết nối & Kiểm thử đa giao thức (`RMI-SSL 1099`, Health Check DB/ML) |
 
 ---
@@ -169,7 +169,7 @@ Hệ quả của sự phân mảnh này bao gồm:
 
 Xuất phát từ nhu cầu thực tiễn đó, đề tài **“Xây dựng hệ thống Chăm sóc Khách hàng và Tư vấn Nội bộ PulseDesk cho Doanh nghiệp SME”** được thực hiện nhằm xây dựng một ứng dụng Desktop hiện đại bằng **Java 17 + JavaFX 17.0.12 (Liquid Glass UI)** kết nối tới **máy chủ Spring Boot 3.2.5 đa giao thức**, **SQLite WAL tập trung phía Server (`pulsedesk_server.db`)** và **microservice Python Machine Learning**. PulseDesk tích hợp đồng bộ 4 trụ cột:
 1. **Nhắn tin thời gian thực hợp nhất (`USER`), Nhóm phân quyền (`OWNER`/`ADMIN`/`MEMBER`) & Điều phối phiên CSKH**: Hỗ trợ chat 1-1, nhóm mã phòng, tương tác tin nhắn đầy đủ (trích dẫn trả lời, chuyển tiếp, chỉnh sửa, thu hồi, ghim tin, menu 3 chấm In-Scene Glass) cùng API khóa/chuyển giao hội thoại theo ca trực ở tầng dịch vụ Backend.
-2. **Trợ lý AI RAG, AI Orb & Kho Tri thức ẩn PII**: Tích hợp Google Gemini API, nút cầu `AI Orb`, `Chatbox AI` cạnh đoạn chat, thanh `Đề xuất theo Trí nhớ AI`, tự động che thông tin nhạy cảm (`PiiRedactor`) và chèn nhanh tài liệu vào cuộc trò chuyện.
+2. **Trợ lý AI Google Gemini, Trí nhớ cá nhân & Danh mục sản phẩm**: Tích hợp Google Gemini (`gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite` / `gemini-flash-lite-latest`, embedding `gemini-embedding-001` 3072 chiều), `Trợ lý AI của tôi` (`PersonalAiTrainerService`) tự lưu danh mục sản phẩm và đọc đoạn chat, nút cầu `AI Orb`, `Chatbox AI` đọc toàn bộ lịch sử chat (tối đa 5.000 tin) phân biệt `[BẠN]`/`[Người đối thoại]` kèm thẻ trích dẫn nhảy tới tin gốc và thanh `Đề xuất theo Trí nhớ AI` gợi ý trực tiếp từ danh mục sản phẩm hiện có.
 3. **Kiểm duyệt ngôn từ, Chống Spam kết hợp Machine Learning (`Rule + ML`)**: Kiểm duyệt 0ms phía Client, kiểm duyệt REST/TCP phía Server kèm nút `AI viết lại lịch sự`, kết hợp 3 mô hình `TF-IDF + LogisticRegression` (`/predict-spam`, `/predict-toxic`, `/classify-topic`), lưu cảnh báo xác suất vào bảng `moderation_reviews` và cô lập mục Spam riêng cho từng người dùng (`user_spam_conversations`).
 4. **Kiến trúc mạng bảo mật đa giao thức & Ký số PDF**: Bảo vệ API bằng `ApiRateLimitServletFilter`, hỗ trợ `HTTP HEAD/ETag`, bắt tay **RSA-2048 + mã hóa TCP AES-256-GCM hai chiều** (`8888`), truyền tệp đối soát **SHA-256** (`8890`), **UDP Heartbeat CRC32+HMAC** (`8889`), **UDP LAN Discovery** (`8891`), **UDP Multicast** (`8892`), **Java RMI over SSL/TLS** (`1099`) và ký số **RSA-2048 (`SHA256withRSA`)** cho hóa đơn PDF.
 
@@ -181,7 +181,7 @@ Xuất phát từ nhu cầu thực tiễn đó, đề tài **“Xây dựng hệ
 - **Đăng nhập hợp nhất (`USER`) & Bảo mật đa tầng**: Đăng ký/đăng nhập bằng Email, `@username` hoặc mã tài khoản (`BCrypt` + `Bearer Token` + `Nonce AP 4.0`), cấu hình/tự dò máy chủ LAN (`UDP 8891`) ngay tại `AuthView`, kiểm soát truy cập chặt chẽ theo tư cách thành viên hội thoại.
 - **Nhóm chat phân quyền & Điều phối xử lý hội thoại**: Tạo/tham gia nhóm bằng mã phòng, phân quyền `OWNER` / `ADMIN` / `MEMBER` (thăng/hạ cấp, chuyển trưởng nhóm, tắt tiếng, khóa cấu hình), đặt biệt danh, tìm kiếm người dùng theo tên/`@username`; đồng thời hỗ trợ API trực ca và khóa độc quyền hội thoại ở tầng dịch vụ (`SupportShiftAndLockService`).
 - **Nhắn tin đa phương tiện, Tệp SHA-256 & Cache HTTP ETag**: Gõ tiếng Việt chuẩn qua `VietnameseTelexIme`, thanh công cụ hover với menu 3 chấm In-Scene Glass tránh lỗi mất focus, truyền tệp nhị phân cổng `8890` đối soát `SHA-256` và kiểm tra cache qua `HEAD /api/files/{fileId}` (`ETag` / `304 Not Modified`).
-- **Trợ lý AI RAG, AI Orb & Trung tâm Tri thức dùng chung**: Giao tiếp qua `AiAssistantView`, `AI Orb`, `Chatbox AI` cạnh hội thoại, gọi `@AI` trong nhóm, thanh Đề xuất theo Trí nhớ AI và 4 tab Tri thức (`Đang hoạt động`, `Chờ duyệt`, `Tài liệu chuẩn`, `Hiệu quả & Lỗ hổng`) có tự động ẩn PII (`PiiRedactor`).
+- **Trợ lý AI Google Gemini, Trí nhớ riêng & Danh mục sản phẩm**: Giao tiếp qua **Trợ lý AI của tôi** (`AiAssistantView` + `PersonalAiTrainerService`, cấu hình API Key động qua `GET/POST /api/ai/gemini-*` không cần khởi động lại Server, tự fallback bỏ `google_search` khi `429`), tự lưu danh mục sản phẩm đang bán và chỉ thị `[[SAVE_MEMORY]]`, học văn phong (`user_habit_profiles`), `AI Orb`, `Chatbox AI` đọc toàn bộ đoạn chat phân biệt chủ thể kèm thẻ nhảy tới tin gốc, gọi `@AI` trong nhóm, gợi ý trả lời từ danh mục sản phẩm hiện có và kho tri thức 4 phạm vi ẩn PII (`PiiRedactor`).
 - **Kiểm duyệt ngôn từ & Chống Spam thông minh (Rule + ML)**: Ngăn chặn từ ngữ thô tục/lách luật kèm nút `AI viết lại lịch sự`; gọi `/predict-toxic` lưu cảnh báo xác suất vào `moderation_reviews` (cùng API `/api/moderation/reviews/{id}/decision`) và `/predict-spam` cô lập hội thoại Spam riêng theo tài khoản (`user_spam_conversations`).
 - **Hóa đơn điện tử PDF ký số RSA-2048 & Truyền thông LAN**: Bóc tách yêu cầu hóa đơn bằng AI (`/api/invoices/extract`), phát hành tệp `HoaDon_<MaDon>.pdf` ký số `SHA256withRSA` (`RsaKeyManager`), xác thực toàn vẹn qua `ClientDigitalSignatureVerifier`, kết hợp thông báo `UDP Multicast` (`8892`) và `Java RMI-SSL` (`1099`).
 
@@ -191,8 +191,8 @@ Xuất phát từ nhu cầu thực tiễn đó, đề tài **“Xây dựng hệ
 - **Phân tích yêu cầu & Kiến trúc Client–Server hợp nhất**: Chuẩn hóa mô hình tài khoản thống nhất `USER`, phân quyền nội bộ nhóm (`OWNER`/`ADMIN`/`MEMBER`), luồng bảo mật đa giao thức, đường ống AI RAG ẩn PII và bài toán phân loại văn bản tiếng Việt bằng Machine Learning.
 - **Thiết kế cơ sở dữ liệu tập trung Server-side (SQLite WAL — 12 bảng)**: Toàn bộ dữ liệu lưu duy nhất tại máy chủ (`pulsedesk_server.db` với `journal_mode=WAL`, `busy_timeout=5000ms`), loại bỏ SQLite cục bộ ở Client để tránh phân mảnh dữ liệu khi triển khai nhiều máy LAN.
 - **Xây dựng Backend đa giao thức (`:server`, `:rmi-api`) & Python ML (`ml-service`)**: Triển khai HTTP REST (`8080`, `ApiRateLimitServletFilter`, `HEAD/ETag`), TCP Chat AES-256-GCM hai chiều (`8888`), UDP Presence (`8889`), TCP File SHA-256 (`8890`), UDP LAN Discovery (`8891`), UDP Multicast (`8892`), Java RMI-SSL (`1099`) và Python Flask/scikit-learn (`5001`).
-- **Xây dựng Desktop Client JavaFX 17.0.12 (Liquid Glass UI) & Đóng gói `jpackage`**: Giao diện hợp nhất với Floating Dock 4 mục, AI Orb, 6 theme Aurora Sáng/Tối, tùy biến ảnh nền, thanh Scale `80%–140%`, `VietnameseTelexIme` và đóng gói `jpackage` tự kết nối máy chủ LAN mặc định (`ServerEndpointConfig`).
-- **Kiểm thử tự động & Đánh giá mô hình**: Chạy đầy đủ bộ kiểm thử JUnit 5 trên Server, Client và unittest Python ML với tổng cộng **116 ca kiểm thử tự động**.
+- **Xây dựng Desktop Client JavaFX 17.0.12 (Liquid Glass Responsive UI) & Đóng gói `jpackage`**: Giao diện hợp nhất với Floating Dock **3 mục** (`Chat | AI | Cài đặt`), `AI Orb`, `ResponsiveLayout` co giãn linh hoạt (overlay trên cửa sổ hẹp), 6 theme Aurora Sáng/Tối, thanh Scale `80%–140%`, `VietnameseTelexIme`, thông báo đẩy Linux (`LinuxDesktopNotifier` via `notify-send`) và đóng gói `jpackage` tự kết nối máy chủ LAN mặc định (`ServerEndpointConfig`).
+- **Kiểm thử tự động & Đánh giá mô hình**: Chạy đầy đủ bộ kiểm thử JUnit 5 trên Server, Client và unittest Python ML với tổng cộng **156 ca kiểm thử tự động** (`40` suite — đạt 100%).
 
 ### 3.2. Kế hoạch thực hiện
 
@@ -202,16 +202,16 @@ Xuất phát từ nhu cầu thực tiễn đó, đề tài **“Xây dựng hệ
 | **Tuần thứ 2 – 3** | Xây dựng lược đồ **SQLite WAL tập trung phía Server (12 bảng)**; hoàn thiện đăng ký/đăng nhập BCrypt, Bearer Token, hợp nhất tài khoản `USER` và bảo vệ REST bằng `ApiRateLimitServletFilter`. |
 | **Tuần thứ 4 – 5** | Hiện thực hóa TCP Socket (`8888`), kênh truyền tệp `SHA-256` (`8890`), UDP Heartbeat 91-byte CRC32+HMAC (`8889`), UDP LAN Discovery (`8891`) và dịch vụ khóa/ca trực Backend. |
 | **Tuần thứ 6 – 7** | Chuyển đổi hoàn chỉnh Desktop Client sang **Java 17 + JavaFX 17.0.12 (Liquid Glass, Floating Dock, 6 theme Aurora, UI Scale, Telex)**; hoàn thiện nhóm phân quyền `OWNER`/`ADMIN`/`MEMBER`, trích dẫn trả lời, chuyển tiếp, ghim tin và menu 3 chấm In-Scene. |
-| **Tuần thứ 8 – 9** | Tích hợp **Google Gemini AI RAG**, nút cầu `AI Orb`, `Chatbox AI` cạnh hội thoại, thanh `Đề xuất theo Trí nhớ AI`, kho tri thức 4 tab tự động ẩn PII (`PiiRedactor`) và chèn tài liệu vào chat. |
+| **Tuần thứ 8 – 9** | Tích hợp **Google Gemini AI RAG**, nút cầu `AI Orb`, `Chatbox AI` cạnh hội thoại, thanh `Đề xuất theo Trí nhớ AI`, trí nhớ cá nhân 4 phạm vi tự động ẩn PII (`PiiRedactor`) tích hợp trực tiếp trong **Trợ lý AI của tôi**. |
 | **Tuần thứ 10 – 11** | Tích hợp **Python ML Service (`5001`)** (Spam/Topic/Toxic + bảng `moderation_reviews`), khôi phục **Java RMI over SSL/TLS (`1099`)**, bật mã hóa **TCP AES-256-GCM hai chiều**, **UDP Multicast (`8892`)**, **HTTP HEAD/ETag** và **chữ ký số RSA-2048** cho hóa đơn PDF. |
-| **Tuần thứ 12** | Đóng gói bộ cài Client-only bằng **`jpackage`** tự kết nối LAN; chạy kiểm thử tự động toàn hệ thống đạt **116/116 ca** (`85` Server, `26` Client, `5` Python ML) và hoàn thiện báo cáo bảo vệ. |
+| **Tuần thứ 12** | Nâng cấp Trợ lý AI Google Gemini (`gemini-3.5-flash-lite`) tự lưu danh mục sản phẩm & đọc toàn bộ chat phân biệt chủ thể, bố cục `ResponsiveLayout`, thông báo Linux `notify-send`, đóng gói `jpackage` LAN; chạy kiểm thử tự động đạt **156/156 ca** (`118` Server, `33` Client, `5` Python ML) và hoàn thiện báo cáo bảo vệ. |
 
 ## 4. Bố cục báo cáo
 
 Sau phần Mở đầu, báo cáo được trình bày trong 3 chương:
 - **Chương 1: Tổng quan về hệ thống CSKH và Tư vấn Nội bộ PulseDesk.** Trình bày bối cảnh thực tiễn, khảo sát hiện trạng, cấu trúc nghiệp vụ và các yêu cầu chức năng/phi chức năng.
 - **Chương 2: Phân tích và thiết kế hệ thống.** Trình bày chi tiết các quy trình nghiệp vụ, đặc tả Use Case, biểu đồ UML, cơ sở dữ liệu **SQLite WAL 12 bảng** và kiến trúc công nghệ đa giao thức + Machine Learning.
-- **Chương 3: Xây dựng ứng dụng và kết quả.** Trình bày giao diện Liquid Glass hợp nhất của Desktop Client, bảng đánh giá định lượng 3 mô hình Python ML, kết quả 116 ca kiểm thử tự động và đánh giá sản phẩm.
+- **Chương 3: Xây dựng ứng dụng và kết quả.** Trình bày giao diện Liquid Glass Responsive hợp nhất của Desktop Client, bảng đánh giá định lượng 3 mô hình Python ML, kết quả **156 ca kiểm thử tự động** và đánh giá sản phẩm.
 - Cuối cùng là **Kết luận và hướng phát triển**, cùng **Tài liệu tham khảo**.
 
 ---
@@ -223,9 +223,9 @@ Sau phần Mở đầu, báo cáo được trình bày trong 3 chương:
 Tại các doanh nghiệp vừa và nhỏ (SME), đội ngũ nhân sự vừa phải tiếp nhận và phản hồi nhanh các yêu cầu từ khách hàng (hỏi chính sách đổi trả, bảo hành, kiểm tra đơn hàng, xuất hóa đơn VAT) vừa phải phối hợp chặt chẽ giữa các bộ phận nội bộ (Kế toán, Kỹ thuật, Kho vận). Khi thiếu phần mềm tập trung có cơ chế điều phối, kiểm duyệt và lưu giữ tri thức, doanh nghiệp rất dễ gặp tình trạng phản hồi thiếu nhất quán, bỏ sót hội thoại và khó kiểm soát chất lượng giao tiếp.
 
 Hệ thống **PulseDesk** giải quyết trực tiếp bài toán này trên một ứng dụng Desktop hợp nhất theo phong cách Liquid Glass, mang lại các lợi ích thiết thực:
-- **Hỗ trợ nhanh chóng & Giao tiếp tập trung**: Người dùng và khách hàng trao đổi 1-1/nhóm ngay trên giao diện hợp nhất hoặc hỏi Trợ lý AI RAG 24/7 qua Floating Dock / `AI Orb` dựa trên kho tri thức đã chuẩn hóa.
+- **Hỗ trợ nhanh chóng & Giao tiếp tập trung**: Người dùng trao đổi 1-1/nhóm ngay trên giao diện hợp nhất hoặc hỏi **Trợ lý AI Google Gemini (`gemini-3.5-flash-lite`)** qua Floating Dock / `AI Orb` kèm đọc trực tiếp đoạn chat để soạn tin trả lời.
 - **Phối hợp nhóm phân quyền & Điều phối không chồng chéo**: Tổ chức nhóm phòng ban rõ ràng (`OWNER` / `ADMIN` / `MEMBER`) kết hợp API điều phối ca trực và khóa độc quyền hội thoại ở tầng dịch vụ Backend (`SupportShiftAndLockService`) để tránh trả lời trùng lặp.
-- **Giữ gìn & Tái sử dụng kinh nghiệm bằng AI**: Câu trả lời chuẩn mực được lưu thành tri thức dùng chung (tự động ẩn thông tin cá nhân qua `PiiRedactor`), tự động gợi ý phản hồi trên khung soạn tin qua thanh `Đề xuất theo Trí nhớ AI`.
+- **Giữ gìn, tự lưu Danh mục sản phẩm & Tái sử dụng kinh nghiệm bằng AI**: Tự động lưu danh mục sản phẩm đang bán, hồ sơ văn phong (`user_habit_profiles`) và câu trả lời chuẩn vào trí nhớ AI (ẩn thông tin cá nhân qua `PiiRedactor`), giúp AI ưu tiên gợi ý đúng sản phẩm hiện có khi khách hàng hỏi mua trên thanh `Đề xuất theo Trí nhớ AI`.
 - **Bảo vệ chuẩn mực giao tiếp & Xác thực chứng từ số**: Chặn ngôn từ thiếu chuẩn mực kèm nút `AI viết lại lịch sự`, kết hợp Python ML phát hiện Spam và ngôn từ xúc phạm (`moderation_reviews`), cô lập hội thoại Spam theo từng người dùng và ký số `RSA-2048` cho hóa đơn PDF.
 
 ## 1.2. Khảo sát thực trạng và đề xuất xây dựng hệ thống
@@ -249,18 +249,18 @@ Hệ thống **PulseDesk** được thiết kế theo kiến trúc **Client–Se
 - Đăng ký, đăng nhập hợp nhất (Email / `@username` / mã tài khoản) với xác thực `BCrypt`, `Nonce AP 4.0` và kết nối máy chủ qua **UDP LAN Discovery (`8891`)** hoặc cấu hình mặc định khi đóng gói `jpackage`.
 - Nhắn tin thời gian thực 1-1 và Nhóm chat mã phòng (mã hóa **AES-256-GCM hai chiều** trên TCP `8888`), tương tác trích dẫn trả lời nhảy tới tin gốc, chuyển tiếp, chỉnh sửa, thu hồi, ghim tin, đặt biệt danh và truyền tệp đối soát **SHA-256** (`8890`) kèm cache **HTTP HEAD / ETag**.
 - Hỗ trợ điều phối ca trực và khóa xử lý hội thoại ở Backend (`SupportShiftAndLockService`) cùng hệ thống phân quyền nhóm nội bộ (`OWNER` / `ADMIN` / `MEMBER`, tắt tiếng và khóa cấu hình nhóm).
-- Trợ lý AI RAG (tab `AI` trên Floating Dock, nút cầu `AI Orb`, `Chatbox AI` cạnh hội thoại, gọi `@AI` trong nhóm), thanh `Đề xuất theo Trí nhớ AI`, Trung tâm Tri thức ẩn PII 4 tab và chèn nhanh tài liệu vào cuộc trò chuyện.
-- Kiểm duyệt ngôn từ thiếu chuẩn mực kèm nút `AI viết lại lịch sự`, dự đoán xác suất xúc phạm/Spam bằng Python ML (lưu `moderation_reviews`), cô lập mục Spam riêng theo người dùng, thông báo **UDP Multicast (`8892`)**, dịch vụ xuất hóa đơn PDF ký số **RSA-2048** và kiểm thử 3 dịch vụ **Java RMI-SSL (`1099`)**.
+- Trợ lý AI Google Gemini (`gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite` / `gemini-flash-lite-latest`, cấu hình API Key động qua `GET/POST /api/ai/gemini-*`), **Trợ lý AI của tôi** (`PersonalAiTrainerService`) tự lưu danh mục sản phẩm và đọc đoạn chat, nút cầu `AI Orb` (`Alt+A`), `Chatbox AI` đọc toàn bộ lịch sử chat (tối đa `5.000` tin) phân biệt `[BẠN]`/`[Người đối thoại]` kèm suy luận ngày lịch và thẻ trích dẫn nhảy tới tin gốc, thanh `Đề xuất theo Trí nhớ AI` gợi ý đúng sản phẩm hiện có và kho tri thức 4 phạm vi ẩn PII (`PiiRedactor`).
+- Kiểm duyệt ngôn từ thiếu chuẩn mực kèm nút `AI viết lại lịch sự`, dự đoán xác suất xúc phạm/Spam bằng Python ML (lưu `moderation_reviews`), cô lập mục Spam riêng theo người dùng, thông báo đẩy Desktop Linux (`notify-send`), **UDP Multicast (`8892`)**, dịch vụ xuất hóa đơn PDF ký số **RSA-2048** và kiểm thử 3 dịch vụ **Java RMI-SSL (`1099`)**.
 
 ### 1.3.2. Đối tượng sử dụng
-- **Người dùng giao tiếp & Khách hàng**: Nhắn tin hỗ trợ trực tuyến, tìm kiếm người dùng theo tên hoặc `@username`, tham gia nhóm phòng ban, hỏi Trợ lý AI 24/7 qua Floating Dock / `AI Orb` và tùy biến giao diện Liquid Glass.
-- **Tư vấn viên & Trưởng/Phó nhóm (`OWNER` / `ADMIN`)**: Quản lý thành viên và quyền trong nhóm chat, sử dụng `Chatbox AI` và thanh `Đề xuất theo Trí nhớ AI` ngay trong hội thoại, đóng góp/chưng cất tri thức chuẩn (đã ẩn PII), xử lý mục Spam cá nhân.
-- **Vận hành & Quản trị hệ thống**: Kiểm thử kết nối đa giao thức (`RMI-SSL 1099`, Health Check Server / SQLite WAL / ML), theo dõi lỗ hổng tri thức, rà soát cảnh báo `moderation_reviews`, vận hành API hóa đơn PDF ký số RSA-2048 và phát thông báo `UDP Multicast` LAN.
+- **Người dùng giao tiếp & Khách hàng**: Nhắn tin hỗ trợ trực tuyến, tìm kiếm người dùng theo tên hoặc `@username`, tham gia nhóm phòng ban, sử dụng **Trợ lý AI của tôi** (Gemini, tự lưu danh mục sản phẩm, đọc đoạn chat soạn tin) qua Floating Dock / `AI Orb` và tùy biến giao diện Liquid Glass Responsive.
+- **Tư vấn viên & Trưởng/Phó nhóm (`OWNER` / `ADMIN`)**: Quản lý thành viên và quyền trong nhóm chat, sử dụng `Chatbox AI` (đọc toàn đoạn chat, nhảy tới tin gốc) và thanh `Đề xuất theo Trí nhớ AI` gợi ý từ danh mục sản phẩm hiện có, đóng góp/chưng cất tri thức chuẩn (đã ẩn PII), xử lý mục Spam cá nhân.
+- **Vận hành & Quản trị hệ thống**: Kiểm thử kết nối đa giao thức (`RMI-SSL 1099`, Health Check Server / SQLite WAL / ML), cấu hình Gemini API Key động, theo dõi lỗ hổng tri thức, rà soát cảnh báo `moderation_reviews`, vận hành API hóa đơn PDF ký số RSA-2048 và phát thông báo `UDP Multicast` LAN.
 
 ### 1.3.3. Giao diện người dùng
 Giao diện Desktop JavaFX `17.0.12` được thiết kế theo phong cách **Liquid Glass** (`pulsedesk.css`):
-- **Thanh điều hướng nổi Floating Dock**: 4 mục thống nhất (`Chat | AI | Tri thức | Cài đặt`) kèm nút cầu **`AI Orb`** (`Alt+A`) kích hoạt nhanh Trợ lý AI ở bất kỳ đâu.
-- **Tùy biến linh hoạt**: 6 chủ đề **Aurora Sáng/Tối**, chọn ảnh nền tùy biến, thanh thu phóng tỉ lệ giao diện (`80% – 140%`), bộ gõ tiếng Việt tích hợp (`VietnameseTelexIme`) và **menu 3 chấm In-Scene Glass** cố định trong Scene để loại bỏ triệt để lỗi mất hover khi di chuột trên Linux/Wayland hoặc macOS.
+- **Thanh điều hướng nổi Floating Dock & Bố cục Responsive**: 3 mục thống nhất gọn gàng (`Chat | AI | Cài đặt`) kèm nút cầu **`AI Orb`** (`Alt+A`) kích hoạt nhanh Trợ lý AI; lớp `ResponsiveLayout` tự động co giãn tỷ lệ và chuyển ngăn phụ sang dạng overlay khi thu hẹp cửa sổ.
+- **Tùy biến & Tiện ích Desktop**: 6 chủ đề **Aurora Sáng/Tối**, chọn ảnh nền tùy biến, thanh thu phóng tỉ lệ giao diện (`80% – 140%`), bộ gõ tiếng Việt tích hợp (`VietnameseTelexIme`), thông báo đẩy Desktop Linux (`LinuxDesktopNotifier` via `notify-send`) và **menu 3 chấm In-Scene Glass** cố định trong Scene để loại bỏ triệt để lỗi mất hover khi di chuột trên Linux/Wayland hoặc macOS.
 
 ### 1.3.4. Yêu cầu phi chức năng
 - **Hiệu năng & Phản hồi nhanh**: Truyền tin nhắn TCP độ trễ thấp; bộ lọc từ ngữ phía Client phản hồi 0ms; truy cập SQLite phía Server với `journal_mode=WAL` và `busy_timeout=5000ms` giúp đọc/ghi đồng thời không nghẽn cổ chai; `HTTP HEAD + ETag` giảm tải băng thông truyền tệp lặp lại.
@@ -308,12 +308,13 @@ Hệ thống PulseDesk triển khai đồng bộ 10 nhóm quy trình nghiệp v�
 - `SpamDetectionService` theo dõi hành vi gửi dồn dập (`>= 5` tin / 10 giây), lặp nội dung, URL rác kết hợp chấm điểm xác suất từ mô hình Python ML (`POST /predict-spam`, ngưỡng `0.55`).
 - Khi vi phạm, Server chặn gửi kèm cooldown 15 giây (giữ thanh công cụ ổn định), cập nhật trạng thái Spam riêng cho người nhận trong bảng `user_spam_conversations` (việc đánh dấu/khôi phục Spam trên tài khoản này không ảnh hưởng tài khoản khác) và đồng bộ qua TCP sang tab `Spam (N)`.
 
-### 2.1.8. Quy trình Kế thừa Tri thức Tổ chức & Ẩn thông tin nhạy cảm (`PiiRedactor`)
-- Từ menu 3 chấm trên tin nhắn (`Lưu vào Trí nhớ AI...`) hoặc tab **Tri thức** (4 tab: `Đang hoạt động`, `Chờ duyệt`, `Tài liệu chuẩn`, `Hiệu quả & Lỗ hổng`), người dùng đóng góp kinh nghiệm tư vấn mới hoặc nạp tài liệu chuẩn.
-- `PiiRedactor` tự động che SĐT, email, CCCD, mã đơn hàng trước khi lưu bảng `consultation_memories`, kèm tính năng `Thử hỏi AI`, theo dõi lỗ hổng và `Chèn vào Chat`.
+### 2.1.8. Quy trình Kế thừa Tri thức 4 phạm vi, Tự lưu Danh mục sản phẩm & Ẩn thông tin nhạy cảm (`PiiRedactor`)
+- Hệ thống vận hành kiến trúc tri thức 4 phạm vi (`PERSONAL`, `GROUP`, `PUBLIC_CUSTOMER`, `INTERNAL_ONLY`) kết hợp hồ sơ thói quen `user_habit_profiles` và bộ lọc `PiiRedactor` tự động che SĐT, email, CCCD, mã đơn hàng trước khi lưu bảng `consultation_memories`.
+- Trên giao diện hợp nhất mới, tab `Tri thức` rời được ẩn khỏi thanh Dock và quản lý trí nhớ riêng được tích hợp thẳng vào **Trợ lý AI của tôi** (`PersonalAiTrainerService`): tự động nhận diện khai báo danh mục sản phẩm, gộp nối tiếp khi thêm sản phẩm mới, hỗ trợ lệnh lưu hội thoại (`"lưu vào trí nhớ đi"` / `"luư vào trí nhớ đi"`) và chỉ thị `[[SAVE_MEMORY | ...]]`, kèm cơ chế chặn ghi đè chéo khác đời máy (`Collections.disjoint` trong `evolveOrTouchScopedMemory`); đồng thời các API RAG tổ chức vẫn hoạt động đầy đủ phía Server.
 
-### 2.1.9. Quy trình Trợ lý AI RAG, AI Orb & Xuất hóa đơn PDF ký số RSA-2048
-- `SecureAiRagEngine` kết hợp `VietnameseSemanticScorer` và `GeminiAiService` (Google Gemini API) phục vụ hỏi đáp tại `AiAssistantView`, `AI Orb`, `Chatbox AI` cạnh đoạn chat và thanh `Đề xuất theo Trí nhớ AI` trên khung soạn tin.
+### 2.1.9. Quy trình Trợ lý AI Google Gemini, Đọc toàn bộ Chat & Xuất hóa đơn PDF ký số RSA-2048
+- `PersonalAiTrainerService` và `SecureAiRagEngine` kết hợp `VietnameseSemanticScorer` với **Google Gemini API** (`gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite` / `gemini-flash-lite-latest`, embedding `gemini-embedding-001` 3072 chiều; cấu hình Key động qua `GET/POST /api/ai/gemini-*`; tự thử lại không kèm `google_search` + cooldown 30 phút khi gặp `400`/`403`/`429`) phục vụ cả `AiAssistantView` lẫn `Chatbox AI` / `AI Orb` / thanh `Đề xuất theo Trí nhớ AI`.
+- Phía trong đoạn chat, AI đọc toàn bộ lịch sử từ SQLite (tối đa `5.000` tin, bỏ tin thu hồi & `@AI`), phân biệt rạch ròi `[BẠN]` và `[Người đối thoại]`, suy luận ngày lịch thực tế từ timestamp tin nhắn, tìm kiếm tiếng Việt không dấu/đồng nghĩa kèm thẻ trích dẫn nhảy tới tin gốc (`sourceMessageId`) và tự động nạp danh mục sản phẩm riêng (`listPersonalCatalogMemories`) để ưu tiên gợi ý sản phẩm đang bán (cả online Gemini lẫn offline `tryBuildCatalogSuggestions`).
 - Dịch vụ hóa đơn (`InvoiceWorkflowService`) hỗ trợ AI bóc tách yêu cầu (`POST /api/invoices/extract`), phát hành tệp `HoaDon_<MaDon>.pdf` (`POST /api/invoices/{requestId}/issue`) kèm chữ ký số **RSA-2048 (`SHA256withRSA`)** từ `RsaKeyManager`, lưu `digital_signature` và `signer_key_fingerprint` vào bảng `invoice_requests`, cho phép xác thực toàn vẹn qua `ClientDigitalSignatureVerifier` hoặc `POST /api/invoices/{requestId}/verify-signature`.
 
 ### 2.1.10. Tổng quan tác nhân & Hệ thống đa giao thức
@@ -327,8 +328,8 @@ flowchart LR
         UC1["Đăng nhập, Đăng ký & Tự tìm LAN (UDP 8891)"]
         UC2["Cài đặt Liquid Glass, Telex & RMI-SSL (1099)"]
         UC3["Nhắn tin 1-1 / Nhóm, Menu 3 chấm & Tệp SHA-256 (8888 / 8890)"]
-        UC4["Trung tâm Tri thức AI (4 tab), Ẩn PII & Chèn Chat"]
-        UC5["Trợ lý AI 24/7, Chatbox AI, AI Orb & Đề xuất Trí nhớ"]
+        UC4["Trí nhớ riêng 4 phạm vi, Tự lưu Danh mục SP & Ẩn PII"]
+        UC5["Trợ lý AI Gemini (gemini-3.5-flash-lite), Đọc toàn đoạn chat & Gợi ý SP"]
         UC6["Kiểm duyệt 0ms, AI viết lại, ML Toxic/Spam & Mục Spam cá nhân"]
         UC7["Quản lý Nhóm chat & Phân quyền OWNER / ADMIN / MEMBER"]
     end
@@ -397,25 +398,25 @@ flowchart LR
 | **Luồng chính** | 1. Mở biểu tượng `⋯` góc phải header để hiển thị ngăn `Thông tin nhóm`.<br>2. Cập nhật tên/chủ đề nhóm, đặt biệt danh thành viên, thêm hoặc xóa thành viên.<br>3. Bật/tắt `Mute` thành viên hoặc bật khóa chỉ `OWNER`/`ADMIN` được gửi tin, đổi thông tin, thêm thành viên.<br>4. Server xác thực quyền tại `conversation_members` (SQLite WAL) và đồng bộ tức thời cho cả phòng. |
 | **Luồng thay thế** | A1. Quyền riêng của Trưởng nhóm (`OWNER`): Bổ nhiệm/hạ cấp Phó nhóm (`ADMIN`), chuyển quyền Trưởng nhóm (`/transfer-owner`) hoặc giải tán nhóm (`DELETE /api/groups/{id}`).<br>E1. Thành viên thường (`MEMBER`) thực hiện thao tác quản trị bị chặn ở cả UI và Backend (`403 Forbidden`). |
 
-### 2.2.4. Use Case Trợ lý AI 24/7, AI Orb & Gợi ý Trí nhớ AI
+### 2.2.4. Use Case Trợ lý AI của tôi (Gemini), Đọc toàn bộ Chat & Gợi ý theo Danh mục Sản phẩm
 
 | Hạng mục | Nội dung |
 | :--- | :--- |
-| **Tên ca sử dụng** | Trợ lý AI 24/7, Chatbox AI, AI Orb & Đề xuất Trí nhớ AI |
-| **Tác nhân** | Người dùng PulseDesk (`USER`), Google Gemini API |
-| **Mục tiêu** | Cung cấp Trợ lý AI toàn cục (`AiAssistantView`), Chatbox AI cạnh hội thoại (`AI Orb` / `Alt+A`), lệnh `@AI` trong nhóm và thanh `Đề xuất theo Trí nhớ AI` trên khung soạn tin. |
-| **Điều kiện tiên quyết** | Đã đăng nhập; kho Tài liệu chuẩn hoặc Trí nhớ tổ chức đã có dữ liệu. |
-| **Luồng chính** | 1. Mở tab `AI`, bấm `Trợ lý AI` / `AI Orb` (`Alt+A`) hoặc xem thanh `Đề xuất theo Trí nhớ AI` phía trên ô nhập tin.<br>2. `SecureAiRagEngine` chấm điểm `VietnameseSemanticScorer` trên Kho tri thức và Tài liệu chuẩn.<br>3. Hệ thống gửi ngữ cảnh liên quan tới Google Gemini API để tổng hợp câu trả lời kèm nguồn trích dẫn.<br>4. Người dùng bấm `Chèn`/`Gửi` gợi ý, dùng nút nhanh (`Tóm tắt đoạn chat`, `Gợi ý trả lời`, `Đầu việc cần làm`, `Soạn lịch sự`) hoặc đánh giá `Hữu ích`. |
+| **Tên ca sử dụng** | Trợ lý AI của tôi (Gemini), Chatbox AI, AI Orb & Gợi ý theo Danh mục Sản phẩm |
+| **Tác nhân** | Người dùng PulseDesk (`USER`), Google Gemini API (`gemini-3.5-flash-lite`) |
+| **Mục tiêu** | Hỏi đáp tự do với Gemini, cấu hình Key động, tự lưu danh mục sản phẩm, đọc toàn bộ lịch sử chat (tối đa `5.000` tin) phân biệt `[BẠN]`/`[Khách]` kèm nhảy tới tin gốc và gợi ý trả lời từ danh mục sản phẩm hiện có. |
+| **Điều kiện tiên quyết** | Đã đăng nhập; có danh mục/trí nhớ cá nhân hoặc lịch sử hội thoại trên Server (Gemini Key có thể cấu hình nóng qua UI). |
+| **Luồng chính** | 1. Mở tab `AI` (`Trợ lý AI của tôi`), chọn đoạn chat ở `Đọc đoạn chat` hoặc bấm `AI Orb` (`Alt+A`) / thanh `Đề xuất theo Trí nhớ AI` cạnh ô soạn tin.<br>2. Với Chatbox AI, hệ thống đọc tối đa `5.000` tin từ SQLite, tách `[BẠN]` và `[Người đối thoại]`, suy luận ngày lịch thực tế từ timestamp và nạp danh mục sản phẩm cá nhân (`listPersonalCatalogMemories`).<br>3. `GeminiAiService` gọi `gemini-3.5-flash-lite` (tự fallback `gemini-3.1-flash-lite` / bỏ `google_search` khi `429`) hoặc chế độ nội bộ để tổng hợp trả lời kèm thẻ trích dẫn nguồn.<br>4. Bấm thẻ nguồn để nhảy thẳng tới tin nhắn gốc, `Chèn vào chat` / `Gửi vào chat` / `Sao chép`, hoặc dùng nút nhanh (`Tóm tắt đoạn chat`, `Gợi ý trả lời`, `Đầu việc cần làm`, `Soạn lịch sự`). |
 
-### 2.2.5. Use Case Quản lý Trung tâm Tri thức AI & Chèn tài liệu vào Chat
+### 2.2.5. Use Case Quản lý Trí nhớ cá nhân, Tự lưu Danh mục sản phẩm & Ẩn thông tin PII
 
 | Hạng mục | Nội dung |
 | :--- | :--- |
-| **Tên ca sử dụng** | Quản lý Trung tâm Tri thức Tổ chức (4 tab) & Chèn tài liệu vào Chat |
+| **Tên ca sử dụng** | Quản lý Trí nhớ riêng, Danh mục sản phẩm (4 phạm vi) & Ẩn thông tin PII |
 | **Tác nhân** | Người dùng PulseDesk (`USER`), Google Gemini API & Server |
-| **Mục tiêu** | Chuẩn hóa kinh nghiệm tư vấn thành kho tri thức dùng chung có tự động ẩn thông tin nhạy cảm PII, quản lý 4 tab tri thức và chèn nhanh vào khung soạn Chat. |
-| **Điều kiện tiên quyết** | Đã đăng nhập và truy cập tab `Tri thức` (hoặc chọn `Lưu vào Trí nhớ AI...` từ khung chat). |
-| **Luồng chính** | 1. Lưu từ tin nhắn chat hoặc bấm `+ Dạy AI mới` (hỗ trợ `AI Chuẩn hóa` & `Mô phỏng trả lời`).<br>2. `PiiRedactor` tự động ẩn `<SĐT>`, `<EMAIL>`, `<CCCD>`, `<MÃ_ĐƠN>` trước khi lưu `consultation_memories`.<br>3. Quản lý 4 tab (`Đang hoạt động`, `Chờ duyệt` — `Duyệt`/`Từ chối`, `Tài liệu chuẩn` — `+ Nạp tài liệu chuẩn mới`/`Xóa`, `Hiệu quả & Lỗ hổng`).<br>4. Bấm `Chèn vào Chat` (hoặc nút ghim trong Chat) để điền nhanh nội dung chuẩn vào khung soạn. |
+| **Mục tiêu** | Tự động lưu danh mục sản phẩm, quy tắc tư vấn và thói quen giao tiếp cá nhân vào 4 phạm vi (`PERSONAL`/`GROUP`/`PUBLIC_CUSTOMER`/`INTERNAL_ONLY`) có ẩn PII ngay trong **Trợ lý AI của tôi**. |
+| **Điều kiện tiên quyết** | Đã đăng nhập và truy cập tab `AI` (hoặc chọn `Lưu vào Trí nhớ AI...` từ khung chat). |
+| **Luồng chính** | 1. Khai báo tự nhiên danh sách/giá sản phẩm, gõ `Ghi nhớ: ...`, lệnh nối tiếp `"lưu vào trí nhớ đi"` (kể cả gõ Telex `"luư"`), bấm `+ Dạy nhanh` hoặc để Gemini phát thẻ ẩn `[[SAVE_MEMORY | ...]]`.<br>2. `PiiRedactor` tự động ẩn `<SĐT>`, `<EMAIL>`, `<CCCD>`, `<MÃ_ĐƠN>` trước khi lưu `consultation_memories`; cơ chế `Collections.disjoint` đảm bảo khác đời máy (`Mate 80` vs `Mate 90`) không ghi đè nhầm nhau.<br>3. Sửa/xóa mục trí nhớ, đổi xưng hô và bật/tắt `Tự động học thói quen khi chat` (`user_habit_profiles`) ở ngăn bên phải.<br>4. Khi khách hàng hỏi trong khung chat, AI ưu tiên gợi ý trực tiếp các sản phẩm hiện có trong danh mục (hoặc gợi ý thay thế nếu mẫu khách hỏi chưa có). |
 
 ### 2.2.6. Use Case Kiểm duyệt ngôn từ, AI viết lại lịch sự & Mục Spam cá nhân
 
@@ -600,20 +601,20 @@ flowchart TD
 
 *Hình 2.4. Biểu đồ hoạt động kiểm duyệt ngôn từ, dự đoán ML & chống Spam cô lập theo người dùng*
 
-### 2.4.3. Biểu đồ hoạt động Kế thừa Tri thức Tổ chức (AI RAG)
+### 2.4.3. Biểu đồ hoạt động Trí nhớ AI cá nhân & Tự lưu Danh mục SP
 
 ```mermaid
 flowchart TD
-    Source(["Lưu từ menu 3 chấm / + Dạy AI mới / Nạp tài liệu"]) --> Pii["PiiRedactor ẩn SĐT, Email, CCCD, Mã đơn"]
-    Pii --> SaveDraft["Lưu bảng consultation_memories"]
-    SaveDraft --> Status["Quản lý trong tab Đang hoạt động / Chờ duyệt / Tài liệu chuẩn"]
-    Status --> Query(["Người dùng hỏi AI Orb / Chatbox AI / @AI"])
-    Query --> Score["VietnameseSemanticScorer xếp hạng ngữ nghĩa"]
-    Score --> GeminiGen["GeminiAiService tổng hợp câu trả lời kèm nguồn"]
-    GeminiGen --> Log["Ghi chatbot_query_logs phân tích Hiệu quả & Lỗ hổng"]
+    Source(["Khai báo SP / 'Lưu vào trí nhớ đi' / + Dạy nhanh / Văn phong"]) --> Pii["PiiRedactor ẩn PII & PersonalAiTrainerService chống ghi đè khác mã model"]
+    Pii --> Kind{"Phân loại nội dung"}
+    Kind -- "Văn phong / Trí nhớ" --> Habit["Lưu user_habit_profiles & consultation_memories (4 phạm vi)"]
+    Kind -- "Danh mục sản phẩm" --> Catalog["Gộp bổ sung Danh mục SP cá nhân (listPersonalCatalogMemories)"]
+    Habit --> Serve(["Phục vụ Trợ lý AI của tôi, Chatbox AI & Đề xuất Trí nhớ"])
+    Catalog --> Serve
+    Serve --> Gemini["Google Gemini gemini-3.5-flash-lite đọc tối đa 5.000 tin, trích nguồn nhảy tin gốc & gợi ý đúng SP"]
 ```
 
-*Hình 2.5. Biểu đồ hoạt động kế thừa tri thức tổ chức (AI RAG)*
+*Hình 2.5. Biểu đồ hoạt động Trí nhớ AI cá nhân & Tự lưu Danh mục SP*
 
 ---
 
@@ -751,13 +752,13 @@ erDiagram
 
 | Thành phần | Công nghệ / Thư viện | Vai trò trong hệ thống |
 | :--- | :--- | :--- |
-| **Desktop Client** | **Java 17 (LTS) & JavaFX `17.0.12`** | Giao diện **Liquid Glass** (`Floating Dock`, `AI Orb`, `6` theme Aurora Sáng/Tối, UI Scale `80–140%`, menu 3 chấm In-Scene Glass, `VietnameseTelexIme`), đóng gói `jpackage` (`.rpm`/`.exe`/app-image). |
-| **Backend Server** | **Java 17 & Spring Boot `3.2.5`** | Cung cấp REST API (`8080`, `ApiRateLimitServletFilter`, `HEAD/ETag`), quản lý phiên và tích hợp đa giao thức. |
-| **Cơ sở dữ liệu** | **SQLite JDBC (`xerial`) — WAL Server-side** | Lưu trữ tập trung `11` bảng tại `pulsedesk_server.db` (`journal_mode=WAL`, `busy_timeout=5000ms`), loại bỏ SQLite ở Client. |
+| **Desktop Client** | **Java 17 (LTS) & JavaFX `17.0.12`** | Giao diện **Liquid Glass** (`Floating Dock` **3 mục**, `AI Orb`, `ResponsiveLayout`, thông báo đẩy Linux `notify-send`, `6` theme Aurora Sáng/Tối, UI Scale `80–140%`, menu 3 chấm In-Scene Glass, `VietnameseTelexIme`), đóng gói `jpackage`. |
+| **Backend Server** | **Java 17 & Spring Boot `3.2.5`** | Cung cấp REST API (`8080`, `ApiRateLimitServletFilter`, `HEAD/ETag`, `/api/ai/gemini-*`, `/api/ai/personal-assistant`), quản lý phiên và tích hợp đa giao thức. |
+| **Cơ sở dữ liệu** | **SQLite JDBC (`xerial`) — WAL Server-side** | Lưu trữ tập trung `12` bảng tại `pulsedesk_server.db` (`journal_mode=WAL`, `busy_timeout=5000ms`), loại bỏ SQLite ở Client. |
 | **Mạng đa giao thức** | **TCP Socket, UDP, Java RMI-SSL** | HTTP REST (`8080`), TCP Chat `AES-256-GCM` (`8888`), UDP Presence (`8889`), TCP File `SHA-256` (`8890`), UDP LAN Discovery (`8891`), UDP Multicast (`8892`), **Java RMI-SSL (`1099`)**. |
 | **Bảo mật & Ký số** | **BCrypt, Nonce AP 4.0, RSA-2048, AES-256-GCM, HMAC-SHA256** | Băm mật khẩu, trao đổi khóa phiên TCP hai chiều, chống brute-force Servlet Filter, ký số `SHA256withRSA` hóa đơn PDF và kiểm chứng toàn vẹn ở Client. |
-| **AI & Machine Learning** | **Google Gemini API + Python `scikit-learn` (`ml-service`)** | RAG ẩn PII (`PiiRedactor` + `VietnameseSemanticScorer`), AI viết lại lịch sự, bóc tách hóa đơn và 3 mô hình `TF-IDF + LogisticRegression` tại cổng `5001`. |
-| **Kiểm thử tự động** | **JUnit 5, Spring MockMvc, Python `unittest`** | `116` ca kiểm thử tự động (`85` Server + `26` Client + `5` Python ML). |
+| **AI & Machine Learning** | **Google Gemini API + Python `scikit-learn` (`ml-service`)** | `gemini-3.5-flash-lite` + `gemini-embedding-001` (3072 chiều), `PersonalAiTrainerService` tự lưu danh mục sản phẩm, đọc toàn bộ chat phân biệt `[BẠN]`/`[Khách]`, suy luận ngày lịch & 3 mô hình `TF-IDF + LogisticRegression` tại cổng `5001`. |
+| **Kiểm thử tự động** | **JUnit 5, Spring MockMvc, Python `unittest`** | `156` ca kiểm thử tự động (`118` Server + `33` Client + `5` Python ML — `40` suite). |
 
 ### 2.7.1. Java 17 & Giao diện JavaFX 17.0.12 (Liquid Glass UI & `jpackage`)
 - Dùng chung **Java 17** trên cả Client, Server và module hợp đồng `:rmi-api` giúp tái sử dụng trực tiếp DTO/Interface RMI và tận dụng đầy đủ API chuẩn JCA (`RSA-2048`, `AES-256-GCM`, `SHA-256`, `HMAC-SHA256`).
@@ -797,11 +798,11 @@ Chương 2 đã trình bày đầy đủ phân tích 10 quy trình nghiệp vụ
 
 *(Hình 3.1: Giao diện Đăng nhập/Đăng ký hợp nhất & Tìm Server LAN)*
 
-### 3.1.2. Không gian làm việc Liquid Glass, Floating Dock & Nút cầu `AI Orb`
-- Giao diện chính (`MainWorkspaceView`) sử dụng bố cục 2 cột trong suốt hiệu ứng Liquid Glass, kết hợp thanh điều hướng nổi **Floating Dock** 4 mục (`Chat` | `AI` | `Tri thức` | `Cài đặt`) và nút cầu **`AI Orb`** (`Alt+A`) để bật trợ lý AI tức thời.
-- Thanh bên cột trái hỗ trợ lọc gọn **Tất cả / Nhóm / Spam (`N`)** (cô lập Spam theo từng tài khoản), tìm kiếm người dùng theo tên hoặc `@username` và hiển thị chấm trạng thái trực tuyến.
+### 3.1.2. Không gian làm việc Liquid Glass, Floating Dock 3 mục, Responsive & Nút cầu `AI Orb`
+- Giao diện chính (`MainWorkspaceView`) sử dụng bố cục trong suốt hiệu ứng Liquid Glass kết hợp lớp **`ResponsiveLayout`** (co giãn linh hoạt theo kích thước cửa sổ, tự chuyển ngăn phụ sang dạng overlay khi thu hẹp), thanh điều hướng nổi **Floating Dock 3 mục** (`Chat` | `AI` | `Cài đặt`) và nút cầu **`AI Orb`** (`Alt+A`) để bật trợ lý AI tức thời (ẩn tab Tri thức riêng khỏi thanh Dock để gọn không gian).
+- Thanh bên cột trái hỗ trợ lọc gọn **Tất cả / Nhóm / Spam (`N`)** (cô lập Spam theo từng tài khoản), tìm kiếm người dùng theo tên hoặc `@username`, hiển thị chấm xanh trực tuyến UDP và đẩy thông báo Desktop Linux (`LinuxDesktopNotifier` via `notify-send`) khi có tin nhắn mới.
 
-*(Hình 3.2: Không gian làm việc Liquid Glass, Floating Dock & AI Orb)*
+*(Hình 3.2: Không gian làm việc Liquid Glass Responsive, Floating Dock 3 mục & AI Orb)*
 
 ### 3.1.3. Giao diện Trò chuyện 1-1, Nhóm chat phân quyền & Menu 3 chấm In-Scene
 - Khung chat (`ChatPaneView`) hỗ trợ đầy đủ thao tác hiện đại: trích dẫn trả lời nhảy tới tin gốc, chuyển tiếp, chỉnh sửa, thu hồi, ghim tin nhắn đầu phòng, nhắc tên `@mention`, gọi `@AI` trong nhóm, gửi tệp đính kèm đối soát `SHA-256` (`HEAD/ETag` cache) và thanh công cụ hover với **menu 3 chấm In-Scene Glass**.
@@ -809,17 +810,17 @@ Chương 2 đã trình bày đầy đủ phân tích 10 quy trình nghiệp vụ
 
 *(Hình 3.3: Giao diện Trò chuyện 1-1, Nhóm phân quyền & Menu 3 chấm In-Scene)*
 
-### 3.1.4. Giao diện Chatbox AI cạnh đoạn chat, Đề xuất Trí nhớ AI & Kiểm duyệt ngôn từ
-- Ngay bên cạnh đoạn chat có thể bật **`Chatbox AI`** hỏi đáp theo ngữ cảnh hiện tại; phía trên ô nhập liệu tích hợp thanh **`Đề xuất theo Trí nhớ AI`** giúp chèn hoặc gửi nhanh gợi ý chuẩn mực.
+### 3.1.4. Giao diện Chatbox AI đọc toàn đoạn chat, Đề xuất Danh mục SP & Kiểm duyệt ngôn từ
+- Ngay bên cạnh đoạn chat có thể bật **`Chatbox AI`** đọc toàn bộ lịch sử từ SQLite (tối đa `5.000` tin), phân biệt rạch ròi **`[BẠN]`** và **`[Người đối thoại]`**, suy luận ngày lịch từ mốc giờ và gắn thẻ nguồn trích dẫn bấm để nhảy thẳng tới tin gốc; phía trên ô nhập liệu tích hợp thanh **`Đề xuất theo Trí nhớ AI`** tự nạp danh mục sản phẩm cá nhân để gợi ý đúng các mẫu hiện có khi khách hàng hỏi mua.
 - Khi người dùng nhập từ ngữ thiếu chuẩn mực, `ClientSafetyFilter` hiển thị banner cảnh báo tức thì (0ms) kèm nút **`AI viết lại lịch sự`**.
 
-*(Hình 3.4: Giao diện Chatbox AI cạnh hội thoại, Đề xuất Trí nhớ AI & AI viết lại lịch sự)*
+*(Hình 3.4: Giao diện Chatbox AI đọc toàn đoạn chat, Gợi ý theo Danh mục SP & AI viết lại lịch sự)*
 
-### 3.1.5. Giao diện Trung tâm Tri thức AI (`KnowledgeHubView`)
-- Cung cấp 4 tab hợp nhất: **Đang hoạt động**, **Chờ duyệt**, **Tài liệu chuẩn** và **Hiệu quả & Lỗ hổng**.
-- Hỗ trợ `+ Dạy AI mới`, `Lưu vào Trí nhớ AI...` từ menu 3 chấm tin nhắn (tự động ẩn PII bằng `PiiRedactor`), `Thử hỏi AI` trực tiếp và nút `Chèn vào Chat`.
+### 3.1.5. Giao diện Trợ lý AI của tôi (`AiAssistantView`) & Trí nhớ cá nhân
+- Chuyển đổi màn hình AI chuyên dụng thành **Trợ lý AI của tôi** kết nối trực tiếp Google Gemini (`gemini-3.5-flash-lite`), có nút **Kết nối Gemini Key** cấu hình nóng không cần khởi động lại Server và hộp chọn **Đọc đoạn chat** để đọc hội thoại và soạn/gửi thẳng tin trả lời.
+- Ngăn bên phải (**Văn phong & Tự học / Trí nhớ riêng đã dạy**) hỗ trợ chọn xưng hô, bật tắt tự học (`user_habit_profiles`), thêm/sửa/xóa mục trí nhớ và **tự động lưu danh mục sản phẩm đang bán** (qua khai báo tự nhiên, lệnh `"lưu vào trí nhớ đi"` hoặc thẻ `[[SAVE_MEMORY]]`), phục vụ ngay luồng gợi ý sản phẩm trong khung chat khách hàng.
 
-*(Hình 3.5: Giao diện Trung tâm Tri thức AI 4 tab & Thống kê lỗ hổng)*
+*(Hình 3.5: Giao diện Trợ lý AI của tôi, Kết nối Gemini Key & Trí nhớ Danh mục sản phẩm)*
 
 ### 3.1.6. Giao diện Cài đặt hợp nhất 3 tab (`SettingsView`) & Kiểm thử Java RMI-SSL
 - Hợp nhất gọn thành 3 tab rõ ràng:
@@ -845,32 +846,32 @@ Toàn bộ 3 mô hình sử dụng `FeatureUnion` (`word` n-gram 1–2 + `char_w
 
 > *Lưu ý học thuật & vận hành:* Đối với bài toán phát hiện ngôn từ xúc phạm (`/predict-toxic`), kết quả của mô hình chỉ đóng vai trò **dự đoán xác suất hỗ trợ cảnh báo**, lưu vào bảng `moderation_reviews` với trạng thái `PENDING` để người kiểm duyệt xem xét và xác nhận (`CONFIRM` / `DISMISS`).
 
-### 3.2.2. Kết quả kiểm thử tự động toàn hệ thống (`116` ca kiểm thử)
+### 3.2.2. Kết quả kiểm thử tự động toàn hệ thống (`156` ca kiểm thử)
 
 Hệ thống được xác minh đồng bộ trên cả Backend Server, Desktop Client và Python ML Service:
 
 | Module | Lệnh thực thi & Bộ kiểm thử | Số suite | Số ca kiểm thử | Kết quả |
 | :--- | :--- | :---: | :---: | :---: |
-| **Backend Server (`:server:test`)** | `./gradlew :server:test` (`PulseDeskApiControllerSecurityTest`, `PulseDeskComprehensiveSecurityTest`, `SqliteServerPersistenceTest`, `PulseRmiSslIntegrationTest`, `ApiRateLimitServletFilterTest`, `PulseUdpSecurityTest`, `PulseMulticastAnnouncementServiceTest`, `PulseLanDiscoveryServerTest`, `PulseFileTransferIntegrationTest`, `InvoiceDigitalSignatureAndHeadTest`, `ModerationReviewWorkflowTest`, `MlClassifierClientTest`, `MessageModerationServiceTest`, `SpamDetectionServiceTest`, `TcpSpamSyncTest`, `GroupAndWorkflowApiTest`, `SupportShiftAndLockServiceTest`, `OrgKnowledgeInheritanceTest`, `PulseAiInteractiveClientTest`, `LoginRbacVerificationTest`, `MessageIdPreservationTest`) | `21` | **85** | **85/85 PASSED** |
-| **Desktop Client (`:test`)** | `./gradlew :test` (`PulseTcpClientEncryptionTest`, `PulseTcpClientDispatchTest`, `FileTransferClientTest`, `ClientDigitalSignatureVerifierTest`, `ClientSafetyFilterTest`, `ConversationVisibilityTest`, `VietnameseTelexImeTest`, `ServerEndpointConfigTest`, `LocalClientConfigTest`, `GlassThemeTest`, `ChatPaneMenuPositionTest`, `UserSessionTest`) | `12` | **26** | **26/26 PASSED** |
+| **Backend Server (`:server:test`)** | `./gradlew :server:test` (`PersonalAiTrainerServiceTest`, `InChatAssistantSpeakerAndFullChatTest`, `ConsultantKnowledgeAndCopilotTest`, `ScopedKnowledgeAndHabitTest`, `OrgKnowledgeInheritanceTest`, `PulseAiInteractiveClientTest`, `GroupAndWorkflowApiTest`, `PulseDeskApiControllerSecurityTest`, `PulseDeskComprehensiveSecurityTest`, `SqliteServerPersistenceTest`, `PulseRmiSslIntegrationTest`, `ApiRateLimitServletFilterTest`, `PulseUdpSecurityTest`, `PulseMulticastAnnouncementServiceTest`, `PulseLanDiscoveryServerTest`, `PulseFileTransferIntegrationTest`, `InvoiceDigitalSignatureAndHeadTest`, `ModerationReviewWorkflowTest`, `MlClassifierClientTest`, `MessageModerationServiceTest`, `SpamDetectionServiceTest`, `TcpSpamSyncTest`, `SupportShiftAndLockServiceTest`, `LoginRbacVerificationTest`, `MessageIdPreservationTest`) | `25` | **118** | **118/118 PASSED** |
+| **Desktop Client (`:test`)** | `./gradlew :test` (`PulseTcpClientEncryptionTest`, `PulseTcpClientDispatchTest`, `FileTransferClientTest`, `ClientDigitalSignatureVerifierTest`, `ClientSafetyFilterTest`, `ConversationVisibilityTest`, `VietnameseTelexImeTest`, `LinuxDesktopNotifierTest`, `ResponsiveLayoutTest`, `ServerEndpointConfigTest`, `LocalClientConfigTest`, `GlassThemeTest`, `ChatPaneMenuPositionTest`, `UserSessionTest`) | `14` | **33** | **33/33 PASSED** |
 | **Python ML (`ml-service`)** | `python3 -m unittest discover -s ml-service -v` (`test_datasets_are_balanced_and_deduplicated`, `test_model_metrics_and_health_endpoint`, `test_predict_spam_endpoint`, `test_predict_toxic_endpoint`, `test_classify_topic_endpoint`) | `1` | **5** | **5/5 PASSED** |
-| **Tổng cộng** | **Toàn bộ hệ thống PulseDesk** | **34** | **116** | **116/116 PASSED (100%)** |
+| **Tổng cộng** | **Toàn bộ hệ thống PulseDesk** | **40** | **156** | **156/156 PASSED (100%)** |
 
 ### 3.2.3. Đánh giá tổng thể
 
 **Điểm mạnh:**
-- **Hợp nhất trải nghiệm & Triển khai LAN nhanh gọn**: Giao diện JavaFX Liquid Glass hợp nhất tài khoản `USER`, tách gọn hội thoại/nhóm/Spam theo từng người dùng và có thể đóng gói bộ cài độc lập `jpackage` tự động kết nối Server LAN.
+- **Hợp nhất trải nghiệm & Triển khai LAN nhanh gọn**: Giao diện JavaFX Liquid Glass Responsive (`3` mục gọn gàng `Chat | AI | Cài đặt`), đẩy thông báo Desktop Linux `notify-send`, tách gọn hội thoại/nhóm/Spam theo từng người dùng và đóng gói `jpackage` tự động kết nối Server LAN.
 - **Bảo mật đa tầng thực chất trên nhiều giao thức**: Bảo vệ REST bằng `ApiRateLimitServletFilter`, mã hóa TCP hai chiều `RSA-2048 + AES-256-GCM`, đối soát tệp `SHA-256` kèm `HTTP HEAD/ETag`, gói UDP `CRC32+HMAC-SHA256`, `Java RMI-SSL (1099)` và ký số `RSA-2048` hóa đơn PDF.
-- **Kết hợp hài hòa AI tạo sinh & Machine Learning có kiểm chứng**: Google Gemini RAG ẩn danh PII đi cùng 3 mô hình `TF-IDF + LogisticRegression` nội bộ (`F1-Score` từ `0.9331` đến `0.9655`), hoạt động ngay cả khi tách biệt mạng ngoài cho tác vụ phân loại cục bộ.
-- **Độ ổn định được chứng minh bằng `116/116` test tự động**: Bao phủ toàn bộ logic nghiệp vụ, giao thức mạng, bảo mật và giao diện.
+- **Trợ lý AI Google Gemini thông minh & Học máy có kiểm chứng**: **Trợ lý AI của tôi** (`gemini-3.5-flash-lite`) tự lưu danh mục sản phẩm, gợi ý đúng sản phẩm hiện có cho khách hàng, đọc toàn bộ lịch sử chat phân biệt `[BẠN]`/`[Khách]` kèm nhảy tới tin gốc, ẩn PII tự động và kết hợp 3 mô hình `TF-IDF + LogisticRegression` nội bộ (`F1-Score` từ `0.9331` đến `0.9655`).
+- **Độ ổn định được chứng minh bằng `156/156` test tự động**: Bao phủ toàn bộ logic nghiệp vụ, trợ lý AI, giao thức mạng, bảo mật và giao diện Responsive.
 
 **Điểm yếu / Hạn chế:**
-- Các tác vụ AI tạo sinh (Gemini RAG, AI Copilot, viết lại lịch sự, bóc tách hóa đơn) phụ thuộc kết nối Internet và hạn mức API Key (hệ thống đã có fallback `VietnameseSemanticScorer` và Python ML chạy offline để giảm ảnh hưởng).
+- Các tác vụ AI tạo sinh (Gemini chat, đọc đoạn chat, AI Copilot, viết lại lịch sự, bóc tách hóa đơn) phụ thuộc kết nối Internet và hạn mức API Key (hệ thống đã có fallback `tryBuildCatalogSuggestions`, `VietnameseSemanticScorer` và Python ML chạy offline để giảm ảnh hưởng).
 - Hiện chỉ phát hành ứng dụng Desktop (Linux/Windows/macOS), chưa có bản trình duyệt Web và ứng dụng di động.
 
 ## 3.3. Kết chương 3
 
-Chương 3 đã trình bày các màn hình giao diện Liquid Glass hợp nhất của PulseDesk, bảng đánh giá định lượng 3 mô hình Python Machine Learning cùng kết quả **116/116 ca kiểm thử tự động** đạt 100%, khẳng định tính ổn định và khả năng ứng dụng thực tế tại doanh nghiệp SME.
+Chương 3 đã trình bày các màn hình giao diện Liquid Glass Responsive của PulseDesk, khả năng Trợ lý AI Google Gemini tự lưu danh mục sản phẩm & đọc toàn bộ đoạn chat, bảng đánh giá định lượng 3 mô hình Python Machine Learning cùng kết quả **156/156 ca kiểm thử tự động** đạt 100%, khẳng định tính ổn định và khả năng ứng dụng thực tế tại doanh nghiệp SME.
 
 ---
 
@@ -879,9 +880,9 @@ Chương 3 đã trình bày các màn hình giao diện Liquid Glass hợp nhấ
 ## 1. Kết quả đạt được
 
 **Về mặt thực nghiệm:**
-- Xây dựng thành công hệ thống **PulseDesk** hoàn chỉnh theo kiến trúc Client–Server tách biệt gồm Desktop Client **Java 17 + JavaFX `17.0.12` (Liquid Glass UI)**, máy chủ Backend **Spring Boot `3.2.5`** trên **SQLite WAL tập trung (`pulsedesk_server.db` — 12 bảng)** và microservice **Python Machine Learning (`ml-service`)**.
-- Hiện thực hóa trọn vẹn các chức năng cốt lõi: đăng nhập hợp nhất `USER`, chat 1-1 và nhóm phân quyền (`OWNER`/`ADMIN`/`MEMBER`), truyền tệp `SHA-256` kèm `HTTP HEAD/ETag`, Trung tâm Tri thức AI RAG (ẩn danh PII, `AI Orb`, `Chatbox AI`, thanh `Đề xuất theo Trí nhớ AI`), kiểm duyệt + chống Spam kết hợp ML (`moderation_reviews`, `user_spam_conversations`), hóa đơn PDF ký số `RSA-2048`, `UDP Multicast`, `Java RMI-SSL` và đóng gói `jpackage` tự kết nối LAN.
-- Đạt **116/116 ca kiểm thử tự động** (`85` Server, `26` Client, `5` Python ML) với tỷ lệ thành công 100%.
+- Xây dựng thành công hệ thống **PulseDesk** hoàn chỉnh theo kiến trúc Client–Server tách biệt gồm Desktop Client **Java 17 + JavaFX `17.0.12` (Liquid Glass Responsive UI + `notify-send`)**, máy chủ Backend **Spring Boot `3.2.5`** trên **SQLite WAL tập trung (`pulsedesk_server.db` — 12 bảng)** và microservice **Python Machine Learning (`ml-service`)**.
+- Hiện thực hóa trọn vẹn các chức năng cốt lõi: đăng nhập hợp nhất `USER`, chat 1-1 và nhóm phân quyền (`OWNER`/`ADMIN`/`MEMBER`), truyền tệp `SHA-256` kèm `HTTP HEAD/ETag`, **Trợ lý AI của tôi** (Google Gemini `gemini-3.5-flash-lite`, cấu hình Key động, tự lưu danh mục sản phẩm, học văn phong, gợi ý khách hàng từ danh mục hiện có, `Chatbox AI` đọc toàn đoạn chat phân biệt chủ thể kèm nhảy tới tin gốc, `AI Orb`), kiểm duyệt + chống Spam kết hợp ML (`moderation_reviews`, `user_spam_conversations`), hóa đơn PDF ký số `RSA-2048`, `UDP Multicast`, `Java RMI-SSL` và đóng gói `jpackage` tự kết nối LAN.
+- Đạt **156/156 ca kiểm thử tự động** (`118` Server, `33` Client, `5` Python ML — tổng `40` suite) với tỷ lệ thành công 100%.
 
 **Về mặt lý thuyết:**
 - Làm chủ lập trình mạng đa giao thức bằng Java (`HTTP REST Servlet Filter/ETag`, `TCP Socket AES-256-GCM`, `UDP Heartbeat/Discovery/Multicast`, `TCP File Transfer SHA-256`, `Java RMI over SSL/TLS`) và mật mã ứng dụng (`BCrypt`, `Nonce AP 4.0`, `RSA-2048`, `HMAC-SHA256`, chữ ký số `SHA256withRSA`).
